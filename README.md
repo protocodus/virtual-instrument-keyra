@@ -51,6 +51,16 @@ committed; `Docs/decisions.md` records the verdicts. The
 
 ## Version history
 
+### 2.25.0 — 2026-11-29 — finite-width dampers, darker early reflections and smoothed bass stretch
+
+Refinements to dampers, early room reflections, bass stretch and low-bass partials across all five pianos:
+
+- **Finite-width damper felt:** the dampers now average their contact across an estimated width along the string instead of touching at a point, damping released partials near nodes of `0.115` of the string faster (on middle C, the ninth partial from `0.21` to `0.34` of full damper weight and the seventeenth from `0.22` to `0.56`) while keeping fundamentals and the 7–12 s full-pedal decay intact; upper partials under a grazing pedal damp faster too.
+- **Darker early wall reflections:** each microphone's five first reflections off the walls and ceiling now roll off high frequencies through a first-order shelf matching the room's decay ratio (a shelf turning over at 4.5 kHz, 3.8 dB down at the top of the band).
+- **Smoothed scale-break stretch:** the tuner's downward octave chain now blends across each break over an estimated three-semitone half-width, turning the 1.2 to 4.2 cent jumps into small local dips (0.21 to 1.22 cents) while leaving A4 exact.
+- **Stronger stray on single bass strings:** wound monochords now draw 3.2 cents of partial stray against 1.5 cents on wound pairs, set against the Salamander's ~3 cents on A0 to D♯1.
+- **Voicing and playing levels:** each piano's key voicing and output scale are pinned again so every default sound remains at −9.00 VU.
+
 ### 2.24.4 — 2026-11-20 — lower CPU with multiple microphones
 
 The strings reuse each partial’s motion when calculating the bridge force,
@@ -1347,9 +1357,10 @@ up to six longitudinal modes of each string ring with it (Bank
 and Sujbert 2005), each tuned midway between the tones that drive it: the
 phantom partials of a bass note. The same stretching raises the string's
 tension, so a hard blow starts up to 0.4 cents sharp and settles as it
-dies. A plain string's partials stray 0.45 cents of their own up to C5,
-and the hammer meets a unison's strings up to a tenth unevenly; both are
-estimates.
+dies. Each wound string's partials stray on their own (3.2 cents on single
+strings, 1.5 cents on wound pairs); a plain string's partials stray 0.45 cents
+of their own up to C5, and the hammer meets a unison's strings up to a tenth
+unevenly; the plain-string stray and hammer unevenness are estimates.
 
 **Soundboard.** The bridge drives the modes of a ribbed plate smeared into
 one orthotropic plate, up to 224 of them under 2.6 kHz, with a point
@@ -1484,12 +1495,13 @@ against what the Salamander grand's treble notes leave after the knock under
 them) and the distant pair most, so with every microphone down nothing
 sounds (2.18.0). Each hears it from where it stands: under its own row of
 signs across the lines, so no two microphones' rooms correlate and none in
-the opposite polarity cancels another's; with its own first reflections off
-the room's four walls and ceiling, timed and weighed from its position and
-its pattern; its two channels as alike as their spacing makes them in a
-diffuse field (about 0.855 for grand XY and 0.75 for upright XY, alike only
-in the bass for a spaced pair); and darker inside the case, for the close pair and the tube
-(an estimate). Room is the room's size, the owner's choice
+the opposite polarity cancels another's; with its own first reflections off the
+room's four walls and ceiling, timed and weighed from its position and its
+pattern and softened above 4.5 kHz by a first-order wall-absorption shelf
+matching the room's decay ratio; its two channels as alike as their spacing
+makes them in a diffuse field (about 0.855 for grand XY and 0.75 for upright XY,
+alike only in the bass for a spaced pair); and darker inside the case, for the
+close pair and the tube (an estimate). Room is the room's size, the owner's choice
 (2.18.0): it scales the lines and the walls with the decay time, as rooms of
 one shape and one surface do (Sabine), from a small room ringing 0.29 s at
 Room 0 (0.16 s at 5 kHz) through 0.8 s at 0.5 to a hall's 2.2 s at 1
@@ -1712,12 +1724,15 @@ is written independently of it.
   put it 9.1 under; which is right for it is not measured.
 - **Steps in the stretch where the strings change.** Octaves tuned on the
   strings' own partials step where the scale passes from wound strings to
-  plain ones or from one string to two: 4.2 cents between C3 and C♯3 on
-  the baby grand, 2.6 between A♯2 and B2 on the parlor grand, 1.8 between
-  E2 and F2 on the concert grand and 1.5 on the studio grand, and about
-  half as much an octave lower; 1.2 between D3 and D♯3 on the upright
-  (2.5 through 2.13.0) and 0.8 an octave and two below. A tuner smooths a
-  break by ear; the model's does not.
+  plain ones or from one string to two (previously 4.2 cents between C3 and
+  C♯3 on the baby grand, 2.6 between A♯2 and B2 on the parlor grand, 1.8
+  between E2 and F2 on the concert grand and 1.5 on the studio grand, and
+  about half as much an octave lower; 1.2 between D3 and D♯3 on the upright
+  and 0.8 an octave and two below). The model now smooths each break and its
+  octave-below echo inside the downward octave chain over an estimated
+  three-semitone half-width, turning those steps into small local dips (0.21
+  to 1.22 cents across the five pianos), with the smoothing width not yet
+  measured against the recordings.
   Against a second recorded upright (MAPS, ENSTDkCl) the notes from C6 up
   stand 1 to 4 dB louder beside the middle ones than recorded, and the
   thump arrives up to 10 ms later.

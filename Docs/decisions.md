@@ -6414,3 +6414,124 @@ note regressions, all `level_db`, 0.57 to 0.75 dB, on notes 33 to 78, which the
 trim does not touch: they are the concert grand's re-pin (0.75 dB down) read
 at the baseline's gain, reported as the tool lists them. The Upright's
 Helsinki benchmark is run on the owner's machine with the build.
+
+## 2026-11-29 — 2.25.0 (candidate): damper felt width, early wall shelf, break stretch smoothing and monochord stray
+
+Five realism and fidelity proposals spanning all five pianos were audited with
+Claude Opus against `PianoModel.cpp`, `KeyraEngine.cpp`, `CLAUDE.md`,
+`README.md` (Known gaps), this log and the test suites before any code was
+written.
+
+**Rejected by the audit (not implemented):**
+
+- **Full Stulov hereditary hammer felt:** with the proposed `eps = 0.6` and
+  `tau`, the short-memory limit gives an effective hysteresis 8–25× the fitted
+  `hammerSeconds` (which 2.5.0 found degraded noise between partials when doubled)
+  and invents `K_inst` pinning; changing the felt law requires refitting against
+  the Salamander's 16 layers.
+- **Extended sympathetic bass partials (20 slots) and compliance-scaled whisper:**
+  expanding the 3-vector bank loop breaks Reason's 3-vector register pinning
+  (`bankSlots == 12`), adds ~22% bank work to pedalled playing already above U12's
+  10% budget, and worsens the documented excess of lower-string sympathetic ring
+  under C♯4+ notes. Scaling `whisper()` by `w_d * L / T` invents damper widths,
+  raises the 300–1000 Hz band already fitted globally, and misses the
+  different mechanism behind the 25–35 dB sub-150 Hz shortfall.
+
+**Held for the owner's listening verdict (not changed in code):**
+
+- **Baby Grand bass octaves (`bassOctave = 6`):** already posed as option C of
+  the unanswered 2026-11-13 listening set (`A` ladder, `B` 4:2, `C` 6:3 below A2).
+
+**Approved with refinements and implemented (2.25.0):**
+
+- **Finite-width damper felt (`damperWidth`, `damperFelt`):** replaces the
+  zero-width `sin^2(n pi 0.115)` contact in `build()` and `tuneBank()` with the
+  exact spatial average `0.2 + 0.8 * 0.5 * (1 - cos(2 n pi 0.115) * sinc(n pi w / L))`,
+  preserving the `[0.2, 1.0]` mapping, fundamentals, and the passing 7–12 s
+  `Keyra.Engine` grazing-pedal check while damping partials near nodes of
+  `0.115 L` faster (e.g. C4's 9th partial from 0.21 to 0.34 and 17th from 0.22
+  to 0.56); upper partials under a grazing pedal damp faster too. Porous HF
+  damping and graded fall times were dropped. Damper widths (`55–22 mm` grands,
+  `40–18 mm` upright) are labelled as estimates beside the code, not
+  measurements.
+- **Early-reflection wall absorption shelf (`sizeRoom`, `radiate`):** applies a
+  first-order bilinear shelf at the room's 4476 Hz crossover (`roomA1`) to each
+  channel's 5 shoebox early reflections, with DC gain `1.0` (retaining the
+  existing Sabine `wallReflection = 0.854` = √0.73) and Nyquist bounce ratio
+  `~0.644` (−3.82 dB, derived from the FDN's own `highRate / lowRate` ratio,
+  not from wall measurements). Separate filter state (`earlyShelfIn`,
+  `earlyShelfState`) is kept in `Radiation` for mix and direct stems, cleared in
+  `clearRadiation()` and on `!mixHeard[m]` or `!roomHeard`, and flushed in
+  `flushTiny()`.
+- **Tuner-smoothed scale-break stretch (`designStrings`):** runs 3 symmetric
+  `[0.25, 0.5, 0.25]` passes over `breakHalf = 3` semitones around each design's
+  distinct breaks (`plain`, `plain - 12`, `trichords`, `monochords`) **inside**
+  the downward octave chain so lower octaves inherit the smooth break without an
+  echo step, leaving A4 exact (`< 0.01` cents). Maximum adjacent bass step drops
+  across all five pianos (`0.62 c` Concert, `0.70 c` Studio, `0.96 c` Parlor,
+  `1.41 c` Baby Grand, `0.39 c` Upright; max break curvature `0.19–0.64 c`),
+  turning the break steps into small local dips (0.21 to 1.22 cents).
+  `breakHalf = 3` is an estimate pending measurement with
+  `Tools/measure_tuner_octaves.py`.
+- **Monochord vs. bichord wound-string partial stray (`designStrings`):** sets
+  wound monochords (`k.strings == 1`) to `3.2` cents drawn (expected to read
+  about `2.8` cents under `Tools/measure_partial_stray.py` at 2.11.0's `0.87x`
+  ratio, not yet measured; Salamander reads ~3 c on A0–D♯1) while wound pairs
+  keep `1.5` cents (2.11.0's renders read `1.31` cents; Salamander reads
+  `1.0–1.9` c on F♯1–D♯2 and `1.54` c median over A0–B2).
+
+**Levels, CPU and tests (post-edit, Apple M1 Max):**
+
+- `KeyVoicing.h` regenerated via `KeyraLevels --write-keys`; `pascalScale`
+  re-pinned (`0.177215, 0.140934, 0.103440, 0.169494, 0.156547`), bringing all
+  five pianos' default sounds to `-9.00 VU` (`KeyraLevels --report`: presets
+  `-10.45` to `-8.59 VU`, furthest key `<= 1.57 dB`).
+- During development, a newly added mic-unmute click check failed
+  `Keyra.PianoModel` at 21:55:32 because `levelNow[m]` slews exponentially (a
+  quarter of the remaining distance per 32-sample chunk rather than per sample);
+  it was replaced by a finite-output smoke test of the `!mixHeard` reset path
+  and a sleep-silence check with the room on. No existing test threshold was
+  loosened.
+- `unit` (9/9), `audio` (2/2), `perf` (2/2, `realtime_factor` `0.0538–0.1227` in
+  `build-dsp/cpu.json`), and `KeyraDSPCxx17` (`-Wall -Wextra -Wpedantic`) all
+  pass.
+- Alternating paired same-machine CPU comparison (`RenderKeyraPresetDemos --cpu`,
+  Apple M1 Max, 3 alternating rounds of 5 repeats = 15 repeats per engine across
+  all 8 demos and stress phrases): `main` min-of-15 `0.0534–0.1031x` realtime vs.
+  candidate `0.0522–0.1012x` (`-5.41%` to `+1.17%` per demo/stress; `Open Strings`
+  demo `0.0969x` vs. `0.0964x`, `-0.51%`).
+- Negative-test verification against a temporary `main` (2.24.4) worktree: all
+  five new discriminating checks in `Tests/piano_model_tests.cpp` (nine failing
+  assertion calls on `main`, as curvature runs per piano) fail on `main`
+  (`maxBassCurvature` `1.51–4.83` c vs. `< 1.0`, `A0` stray `1.21` c rms
+  vs. `> 2.0`, `A0 > C2` `1.21` vs. `2.08` c, `C4` 17th partial 50 ms damped drop
+  `9.55` dB vs. `> 16`, Distant early-reflection `> 6 kHz` delta `-0.68` dB vs.
+  `< -1.0`) and pass on the candidate (`0.19–0.64` c, `2.58` c, `2.58 > 2.08` c,
+  `21.68` dB, `-1.51` dB).
+- Listening sets rendered outside the checkout and RMS-matched to `A` on
+  whole-file stereo RMS (with `key.md` beside each):
+  - `2026-11-29-early-wall-shelf`: all three built on shipping `2.24.4` (`main`)
+    with only the early-reflection filter changed — `A` (flat), `B` (`main` +
+    4476 Hz wall shelf), `C` (`main` + ISO-like air absorption per extra path
+    metre) on `concert-live`, `concert-distant` and `upright-distant` (8.0 s
+    top-heavy phrase; B trims `+0.1136`, `+0.0279`, `+0.0063` dB; C trims
+    `+0.0486`, `+0.0097`, `+0.0026` dB; `concert-distant` and `upright-distant`
+    reach the `-1.50 dBFS` output limiter ceiling on loud treble peaks).
+  - `2026-11-29-baby-grand-bass-octaves`: all three rendered from the same
+    2.25.0 candidate build tree — `A` (`bassOctave = 8`), `B` (`4`), `C` (`6`)
+    on Baby Grand (12.0 s low-octave phrase; B trim `+0.2278` dB, C trim
+    `+0.0378` dB).
+  - `2026-11-29-ab-songs`: 6-song A/B comparison across all five pianos
+    (3 simple: `01-simple-ballad`, `02-simple-parlor-waltz`,
+    `03-simple-upright-lullaby`; 3 complex: `04-complex-romantic-etude`,
+    `05-complex-jazz-ballad`, `06-complex-impressionist-prelude`) comparing
+    previous `2.24.4` (`A`) vs. `2.25.0` (`B`), matched on whole-file stereo RMS
+    within `< 0.001` dB (`B` trims `-0.1990` to `+0.0248` dB, `B−A` delta
+    `-20.3` to `-6.6` dB).
+- **Owner verdict (2026-11-29):** after auditioning `2026-11-29-ab-songs`, the
+  owner chose **B** (`2.25.0`) by ear and directed to push `2.25.0` to `main`.
+- **Remaining unverified recording gates:** `out/salamander`, `out/helsinki` and
+  `out/yamaha-c3` symlinks point into a missing directory, so
+  `Tools/benchmark_recordings.py`, `Tools/benchmark_releases.py`,
+  `Tools/measure_partial_stray.py`, and `Tools/measure_tuner_octaves.py` still
+  need to run once those recordings are restored.

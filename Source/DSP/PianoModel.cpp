@@ -192,6 +192,21 @@ constexpr Design designs[bodyCount]{
   // below C4, eleven notes at one layer; the rest is typical of the size.
   {false,1.60,8,26,26,1.43,1.22,{.86,.11},{.20,.82},69,true,.97,1.08,62,.014,.011,.25,19.5,6500,3800,.64,.47,.12,8},
 };
+// The width of damper felt along the string, metres: an estimate from typical
+// grand wedge/flat dampers and upright strips, not a measurement.
+double damperWidth(const Design& d,int key) noexcept {
+  const double t=clamp(key/static_cast<double>(std::max(1,d.undamped)),0,1);
+  return d.upright?mix(.040,.018,t):mix(.055,.022,t);
+}
+// Spatial average of sin^2(n pi x / L) over a damper of width damperWidth
+// centred at 0.115 L, mapped onto the existing [0.2, 1.0] floor so the
+// fundamentals and the full pedal's 7-12 s decay hold; upper partials under
+// the grazing felt damp faster.
+double damperFelt(const Design& d,int key,double length,int partialNumber) noexcept {
+  const double a=partialNumber*pi*damperWidth(d,key)/length;
+  const double sinc=std::abs(a)<1e-6?1-a*a/6:std::sin(a)/a;
+  return .2+.8*.5*(1-std::cos(2*partialNumber*pi*.115)*sinc);
+}
 // The bridge's bending waves are bridgeWave / sqrt(f) m long (maple 33 mm
 // high).
 constexpr double bridgeWave=16.3;
@@ -686,12 +701,15 @@ void designStrings(Tables& t,int body) noexcept {
     k.partials=count;
     // A wound string's winding is not even along its length, so each
     // string's partials stray from the ideal stiff string's n sqrt(1 + B n^2)
-    // its own way: 1.5 cents for one deviation, from the second partial up.
+    // its own way: 3.2 cents on monochord wound strings (expected to read about
+    // 2.8 cents under Tools/measure_partial_stray.py at 2.11.0's 0.87x ratio,
+    // not yet measured; Salamander reads about 3 cents on A0 to D#1) and
+    // 1.5 cents on wound pairs (2.11.0's renders read 1.31 cents; Salamander
+    // reads 1.0 to 1.9 cents on F#1 to D#2 and 1.54 cents median over A0 to
+    // B2; Docs/decisions.md, 2026-11-12), from the second partial up.
     // Shared by a unison's strings, as through 2.10.0, a stray left them one
     // ratio apart at every partial, each partial beat at a rate in proportion
-    // to its frequency, and a held bass chord swept like a flanger. Set
-    // against the Salamander grand's stray from A0 to B2, a median of 1.54
-    // cents, where 2.10.0's stood at 0.40 (Tools/measure_partial_stray.py).
+    // to its frequency, and a held bass chord swept like a flanger.
     // A plain string strays less, 0.45 cents, and only as far as Detune
     // leaves its unison out of tune (tune), so a unison tuned pure stays
     // pure; above C5 it fades and is gone by C6, where it put the treble's
@@ -699,9 +717,10 @@ void designStrings(Tables& t,int body) noexcept {
     // Salamander's partials from C3 to B4, which stand 0.59 cents from the
     // stiff string's (the concert grand's 0.27 without this, 0.63 with).
     const double plainStray=.45*(1-clamp((i-51)/12.,0,1));
+    const double woundStray=k.strings==1?3.2:1.5;
     for(int j=0;j<3;++j){Rng q=seeded(body,i,57+j);
       k.stray[j][0]=1;
-      for(int n=2;n<=maxKv;++n)k.stray[j][n-1]=static_cast<float>(std::pow(2.,(k.wound?1.5:plainStray)*q.normal()/1200));}
+      for(int n=2;n<=maxKv;++n)k.stray[j][n-1]=static_cast<float>(std::pow(2.,(k.wound?woundStray:plainStray)*q.normal()/1200));}
     // Nor does a wound string sit the same on its bridge pins along the
     // bridge as down into it: each partial's two polarisations stand a hair
     // apart, 0.5 cents for one deviation, and beat. With one split for all
@@ -742,10 +761,40 @@ void designStrings(Tables& t,int body) noexcept {
   pitch[36]=pitch[48]*partial(48,2)/partial(36,4);
   for(int i=37;i<48;++i)pitch[i]=pitch[36]*std::pow(pitch[48]/pitch[36],(i-36)/12.);
   for(int i=49;i<keyCount;++i)pitch[i]=pitch[i-12]*partial(i-12,4)/partial(i,2);
+  // Collect distinct scale-transition breaks (plain/wound, string-count changes,
+  // and the octave-below echo of the plain/wound stiffness jump) so the tuner
+  // smooths each step inside the downward octave chain before lower octaves
+  // read pitch[lo..hi]. Including monochords is harmless when B is continuous
+  // there and protects any future design where monochord winding changes B.
+  // Window width (breakHalf = 3) is an estimate pending measurement with
+  // Tools/measure_tuner_octaves.py.
+  const int rawBreaks[4]{t.design.plain,t.design.plain>=12?t.design.plain-12:0,t.design.trichords,t.design.monochords};
+  int breaks[4]{},breakCount=0;
+  for(int raw:rawBreaks){
+    if(raw<=0||raw>35)continue;
+    bool seen=false;
+    for(int c=0;c<breakCount;++c)if(breaks[c]==raw)seen=true;
+    if(!seen)breaks[breakCount++]=raw;
+  }
+  constexpr int breakHalf=3;
   for(int i=35;i>=0;--i){
     const double steps=std::min((t.design.bassOctave-4)/2.,(36-i)/12.); // octave types past 4:2
     const int lower=4+2*static_cast<int>(steps);
     pitch[i]=steps>=2?octaveUnder(i,8):octaveUnder(i,lower)*std::pow(octaveUnder(i,lower+2)/octaveUnder(i,lower),steps-std::floor(steps));
+    for(int bIdx=0;bIdx<breakCount;++bIdx){
+      const int b=breaks[bIdx];
+      const int lo=std::max(0,b-breakHalf),hi=std::min(35,b+breakHalf-1);
+      if(i!=std::max(0,lo-1)||lo>hi)continue;
+      const int left=std::max(0,lo-1),right=std::min(keyCount-1,hi+1);
+      double s[keyCount]{};
+      for(int k=left;k<=right;++k)s[k]=1200*std::log2(pitch[k]*partial(k,1)/t.keys[k].hertz);
+      for(int pass=0;pass<3;++pass){
+        double next[keyCount]{};
+        for(int k=lo;k<=hi;++k)next[k]=.25*s[std::max(left,k-1)]+.5*s[k]+.25*s[std::min(right,k+1)];
+        for(int k=lo;k<=hi;++k)s[k]=next[k];
+      }
+      for(int k=lo;k<=hi;++k)pitch[k]=t.keys[k].hertz*std::pow(2.,s[k]/1200.)/partial(k,1);
+    }
   }
   for(int i=0;i<keyCount;++i)t.keys[i].stretchCents=1200*std::log2(pitch[i]*partial(i,1)/t.keys[i].hertz);
 }
@@ -1482,6 +1531,7 @@ struct Piano::Impl {
   // pole over its room, and their states.
   float roomOwn[micCount]{},roomCross[micCount]{},roomBond[micCount]{},roomTop[micCount]{};
   float roomB0[roomLines]{},roomB1[roomLines]{},roomA1=0;
+  float earlyB0=1,earlyB1=0,earlyA1=0;
   // Each receiver path needs its own history: piano voicing precedes the
   // board, its radiation and reflections, and each microphone's nonlinear
   // circuit. The hammer, strings, sympathetic bank and case are shared.
@@ -1496,6 +1546,7 @@ struct Piano::Impl {
     std::unique_ptr<float[]> roomRing;
     float roomIn[roomLines]{},roomState[roomLines]{};
     float roomBondState[micCount][3]{},roomTopState[micCount][2]{};
+    float earlyShelfIn[2*micCount]{},earlyShelfState[2*micCount]{};
     MicCircuit circuit[micCount][2];
     bool computed[micCount]{};
     void clear(int ringSize) noexcept {
@@ -1503,6 +1554,7 @@ struct Piano::Impl {
       std::memset(line,0,sizeof(line));std::memset(lineBeside,0,sizeof(lineBeside));
       std::fill_n(roomRing.get(),ringSize,0.f);
       std::memset(roomBondState,0,sizeof(roomBondState));std::memset(roomTopState,0,sizeof(roomTopState));
+      std::memset(earlyShelfIn,0,sizeof(earlyShelfIn));std::memset(earlyShelfState,0,sizeof(earlyShelfState));
       std::memset(roomIn,0,sizeof(roomIn));std::memset(roomState,0,sizeof(roomState));
       for(auto& point:highpass)for(auto& stage:point)stage.z1=stage.z2=0;
       for(auto& point:besideFilter)for(auto& stage:point)stage.z1=stage.z2=0;
@@ -1515,6 +1567,8 @@ struct Piano::Impl {
       for(auto& point:besideFilter)for(auto& stage:point){if(std::abs(stage.z1)<still)stage.z1=0;if(std::abs(stage.z2)<still)stage.z2=0;}
       for(float& x:roomState)if(std::abs(x)<still)x=0;
       for(float& x:roomIn)if(std::abs(x)<still)x=0;
+      for(float& x:earlyShelfIn)if(std::abs(x)<still)x=0;
+      for(float& x:earlyShelfState)if(std::abs(x)<still)x=0;
     }
   };
   // Each direct pair has its own solo-calibrated force, board and room.
@@ -1706,8 +1760,8 @@ struct Piano::Impl {
       const double w=2*pi*f0*key.ratio[k];
       const double loss=stringLoss(key,w);
       // Dampers hold a partial the less the nearer one of its nodes lies to
-      // the felt, and the bass's lowest partials least.
-      const double felt=.2+.8*std::pow(std::sin((k+1)*pi*.115),2);
+      // the felt, averaged across the damper's physical width along the string.
+      const double felt=damperFelt(table->design,index,key.length,k+1);
       v.open[k]=static_cast<float>(std::exp(-loss/sampleRate));
       v.damped[k]=static_cast<float>(std::exp(-(loss+key.damper*felt)/sampleRate));
       // The string's pull on the bridge is its tension times its slope
@@ -2164,7 +2218,7 @@ struct Piano::Impl {
           // 80 dB/s under a treble note where the recording's take 8 to 35.
           const double split=apart*w/std::max(1e-9,static_cast<double>(key.couplingRe[slot]));
           loss=stringLoss(key,w)+(1+(key.strings-1)*std::sqrt(std::max(0.,1-split*split)))*key.couplingRe[slot];
-          damper=key.damper*(.2+.8*std::pow(std::sin((slot+1)*pi*.115),2));
+          damper=key.damper*damperFelt(table->design,i,key.length,slot+1);
           pull=key.tension*(slot+1)*pi/key.length*(1+key.inharmonicity*(slot+1)*(slot+1))*((slot&1)?-1:1);
           drive=2/(key.density*key.length*w)*pull;
           pull*=key.strings;
@@ -2376,6 +2430,16 @@ struct Piano::Impl {
     const double scale=roomScale(room),low=60/(roomMiddleT60*scale),high=highRate/scale;
     const double w=std::tan(pi*std::min(crossover,.45*sampleRate)/sampleRate),a1=(w-1)/(w+1);
     roomA1=static_cast<float>(a1);
+    // First-order wall absorption shelf on the five early reflections, sharing
+    // the room's 4476 Hz crossover (a1) and the Eyring high-to-low bounce ratio
+    // implied by the FDN's highRate / (60 / roomMiddleT60) ratio (~0.644,
+    // -3.8 dB at Nyquist; DC gain 1.0 since wallReflection is in earlyGain).
+    // Derived from the FDN's shelf ratio, not from wall measurements.
+    constexpr double lowRate=60/roomMiddleT60;
+    const double wallHighOverLow=std::exp(-.5*(highRate/lowRate)*(-std::log(wallReflection*wallReflection)))/wallReflection;
+    earlyA1=static_cast<float>(a1);
+    earlyB0=static_cast<float>(.5*(1+a1+wallHighOverLow*(1-a1)));
+    earlyB1=static_cast<float>(.5*(1+a1-wallHighOverLow*(1-a1)));
     int target[roomLines];double furthest=0;
     for(int k=0;k<roomLines;++k){
       target[k]=roomLineLength(k,scale*sampleRate);
@@ -2590,7 +2654,10 @@ struct Piano::Impl {
       auto& stem=radiation[m];
       stemHeard[m]=stem.computed[m]||(mics&&(mics[2*m]||mics[2*m+1]));
       if(stemHeard[m])activeStems[stemCount++]=m;
-      if(mixRadiation.computed[m]&&!mixHeard[m])for(auto& c:mixRadiation.circuit[m])c.clear();
+      if(mixRadiation.computed[m]&&!mixHeard[m]){
+        for(auto& c:mixRadiation.circuit[m])c.clear();
+        for(int ch=0;ch<2;++ch){mixRadiation.earlyShelfIn[2*m+ch]=0;mixRadiation.earlyShelfState[2*m+ch]=0;}
+      }
       mixRadiation.computed[m]=mixHeard[m];stem.computed[m]=stemHeard[m];
     }
     // `bridged` is `struck` with each key at its pull at the default mix: what
@@ -3024,13 +3091,20 @@ struct Piano::Impl {
       const int earlyMask=earlySize-1;
       for(int c=2*firstMic;c<2*endMic;++c)earlyHistory[c][earlyAt&earlyMask]=heard[c/2]?o[c][s]:0.f;
       float early[2*micCount]{};
-      if(controls.roomHeard)for(int m=firstMic;m<endMic;++m)if(heard[m])for(int ch=0;ch<(m==micTube?1:2);++ch){const int c=2*m+ch;
-        float sum=0;
-        for(int w=0;w<earlyWalls;++w){
-          const float at=earlyDelay[c][w];const int whole=static_cast<int>(at);const float part=at-whole;
-          const float a=earlyHistory[c][(earlyAt-whole)&earlyMask],b=earlyHistory[c][(earlyAt-whole-1)&earlyMask];
-          sum+=earlyGain[c][w]*(a+(b-a)*part);}
-        early[c]=sum;}
+      if(controls.roomHeard){
+        for(int m=firstMic;m<endMic;++m)if(heard[m])for(int ch=0;ch<(m==micTube?1:2);++ch){const int c=2*m+ch;
+          float sum=0;
+          for(int w=0;w<earlyWalls;++w){
+            const float at=earlyDelay[c][w];const int whole=static_cast<int>(at);const float part=at-whole;
+            const float a=earlyHistory[c][(earlyAt-whole)&earlyMask],b=earlyHistory[c][(earlyAt-whole-1)&earlyMask];
+            sum+=earlyGain[c][w]*(a+(b-a)*part);}
+          const float y=earlyB0*sum+earlyB1*path.earlyShelfIn[c]-earlyA1*path.earlyShelfState[c];
+          path.earlyShelfIn[c]=sum;path.earlyShelfState[c]=y;
+          early[c]=y;}
+      }else{
+        for(int m=firstMic;m<endMic;++m)for(int ch=0;ch<2;++ch){
+          const int c=2*m+ch;path.earlyShelfIn[c]=path.earlyShelfState[c]=0;}
+      }
       // Each microphone: what it hears and its room, through its circuit;
       // then the mix, each at its level and polarity.
       double l=0,r=0;

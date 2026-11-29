@@ -191,19 +191,27 @@ int main(){
   {
     // What each piano's keys are built as.
     for(int body=0;body<keyra::model::bodyCount;++body){
-      bool ordered=true,built=true;
+      bool ordered=true,built=true;double maxBassCurvature=0;
+      double prevStretch=0,prevStep=0;
       for(int key=0;key<keyra::model::keyCount;++key){const auto k=piano.report(static_cast<Body>(body),key);
         built=built&&k.strings>=1&&k.strings<=3&&k.partials>=1&&k.length>.04&&k.length<2.8&&k.tension>200&&k.tension<2500
               &&k.inharmonicity>0&&k.inharmonicity<.05&&k.hammerMass>.0015&&k.hammerMass<.012;
         if(key){const auto under=piano.report(static_cast<Body>(body),key-1);
-          ordered=ordered&&k.hertz>under.hertz&&k.length<=under.length&&k.strings>=under.strings&&k.hammerMass<=under.hammerMass;}
+          ordered=ordered&&k.hertz>under.hertz&&k.length<=under.length&&k.strings>=under.strings&&k.hammerMass<=under.hammerMass;
+          const double step=k.stretchCents-prevStretch;
+          if(key>=2&&key<=35)maxBassCurvature=std::max(maxBassCurvature,std::abs(step-prevStep));
+          prevStep=step;}
+        prevStretch=k.stretchCents;
       }
       const auto a0=piano.report(static_cast<Body>(body),0),a4=piano.report(static_cast<Body>(body),48),c8=piano.report(static_cast<Body>(body),87);
       std::cout<<"body "<<body<<": A0 "<<a0.length<<" m, "<<a0.tension<<" N, B "<<a0.inharmonicity<<", "<<a0.partials<<" partials; A4 "
                <<a4.length<<" m, "<<a4.tension<<" N, B "<<a4.inharmonicity<<"; C8 "<<c8.length<<" m, B "<<c8.inharmonicity
-               <<", stretch "<<a0.stretchCents<<" to "<<c8.stretchCents<<" cents\n";
+               <<", stretch "<<a0.stretchCents<<" to "<<c8.stretchCents<<" cents (max bass curvature "<<maxBassCurvature<<" c)\n";
       check(built,"every key is a piano's: one to three strings of a piano's length and tension, a hammer of a piano's weight");
       check(ordered,"up the keyboard the strings shorten, the unisons grow and the hammers lighten");
+      // Main (2.24.4) leaves unsmoothed break curvatures of 1.5 to 4.8 cents across
+      // the five bodies; in-chain smoothing holds every bass key under 1.0 cent.
+      check(maxBassCurvature<1.0,"the tuner smooths scale-break steps across the bass/tenor transitions");
       check(a0.strings==1&&a4.strings==3&&c8.strings==3,"the lowest key has one string and the middle and top three");
       check(c8.inharmonicity>10*a4.inharmonicity,"the short treble strings are the stiffest");
       check(std::abs(a4.stretchCents)<.01&&c8.stretchCents>5&&a0.stretchCents<-2,"the tuner's stretch flattens the bass and sharpens the treble from A4");
@@ -214,12 +222,13 @@ int main(){
           "the concert grand's bass strings are the longest and the least stiff");
   }
   {
-    // A stiff string's partials: n f1 sqrt((1 + B n^2) / (1 + B)). A wound
-    // string's stray from it on purpose, 1.5 cents for one deviation each
-    // (KeyData::stray): C2's are held within twice that, the plain strings'
-    // to the law. (Reading a plain string's partials here strays 1.3 cents
-    // rms of itself.)
-    for(const int midi:{36,60,84}){
+    // A stiff string's partials: n f1 sqrt((1 + B n^2) / (1 + B)). Wound
+    // strings stray on purpose (3.2 c on monochords, 1.5 c on wound pairs);
+    // C2's are held within 3 c rms, A0's read wider than C2's, and plain
+    // strings hold to the law. (Reading a plain string's partials here strays
+    // 1.3 cents rms of itself.)
+    double a0Rms=0,c2Rms=0;
+    for(const int midi:{21,36,60,84}){
       Controls c=bare();c.detune=0;c.stretch=0;b.start(c);piano.strike(keyOf(midi),.6f);piano.holdDamper(keyOf(midi),true);b.run(1.5);
       const auto k=piano.report(Body::concertGrand,keyOf(midi));
       // The strike's own sound: in the treble the aftersound, which the
@@ -240,9 +249,13 @@ int main(){
       const double rms=std::sqrt(square/std::max(1,heard));
       std::cout<<"MIDI "<<midi<<": first partial "<<f1<<" Hz, B "<<k.inharmonicity<<", "<<heard<<" partials within "<<worst<<" cents of the stiff string's, "<<rms<<" rms\n";
       check(std::abs(1200*std::log2(f1/(440*std::pow(2.,(midi-69)/12.))))<1.5,"without stretch a key's first partial is equal-tempered");
-      if(midi<41)check(heard>=3&&rms<3,"a wound string's partials stray about a stiff string's");
+      if(midi==21){a0Rms=rms;
+        // 2.24.4 drew 1.5 cents on monochords too; 3.2 cents puts A0 clear above 2.0 c.
+        check(heard>=3&&a0Rms>2.0&&a0Rms<6.0,"a monochord wound string strays wider than a bichord");}
+      else if(midi<41){if(midi==36)c2Rms=rms;check(heard>=3&&rms<3,"a wound string's partials stray about a stiff string's");}
       else check(heard>=3&&worst<3,"the partials are a stiff string's");
     }
+    check(a0Rms>c2Rms,"A0's monochord wound string strays wider than C2's wound pair");
   }
   {
     // The hammer: a harder blow is louder, and brighter, since the felt
@@ -392,6 +405,17 @@ int main(){
     std::cout<<"the damper takes "<<bass<<" dB from A1 and "<<middle<<" dB from C4 in half a second\n";
     check(middle>40&&bass>20,"a fallen damper stops its strings");
     check(bass<middle,"the bass's strings take longer to stop");
+    // Finite-width damper felt damps partials near a 0.115 L node (17th on C4)
+    // about 2.6x faster than a point contact (0.216 -> 0.563): over 0.05 s of
+    // damping (0.10..0.13 vs 0.15..0.18), 2.24.4 drops ~8.8 dB (~177 dB/s) while
+    // finite-width felt drops > 16 dB.
+    {Controls d=bare();d.detune=0;d.stretch=0;b.start(d);piano.holdDamper(keyOf(60),true);piano.strike(keyOf(60),.9f);b.run(.1);
+     const auto k=piano.report(Body::concertGrand,keyOf(60));
+     const double f17=17*k.hertz*std::sqrt((1+k.inharmonicity*17*17)/(1+k.inharmonicity));
+     piano.holdDamper(keyOf(60),false);b.run(.12);
+     const double before=b.take.tone(f17,.10,.13),after=b.take.tone(f17,.15,.18);
+     std::cout<<"C4 17th partial damped drop over 50 ms: "<<before-after<<" dB\n";
+     check(b.take.finite()&&before-after>16,"a finite-width damper stops partials near a 0.115 L node faster than a point");}
     // Above the last damper a key rings whether held or not.
     Controls c=bare();b.start(c);piano.strike(keyOf(100),.7f);b.run(.5);const Take let=b.take;
     b.start(c);piano.holdDamper(keyOf(100),true);piano.strike(keyOf(100),.7f);b.run(.5);
@@ -592,6 +616,46 @@ int main(){
     const double difference=20*std::log10(std::hypot(re,im)/96000/(std::hypot(re48,im48)/48000));
     std::cout<<"A4's first partial at 96 kHz against 48 kHz: "<<difference<<" dB\n";
     check(std::abs(difference)<1,"the sample rate does not change the piano");
+    // Early-reflection wall shelf:
+    // 1. With the room ON, a note let go reaches silence and writes exact zeros
+    //    (exercising earlyShelfIn/State flush and clearRadiation).
+    {Controls wet;for(auto& m:wet.mic)m=0;wet.mic[keyra::model::micDistant]=1;wet.room=.6f;
+     b.start(wet);piano.holdDamper(keyOf(60),true);piano.strike(keyOf(60),.7f);b.run(.2);piano.holdDamper(keyOf(60),false);
+     double asleep=-1;for(int k=0;k<120&&asleep<0;++k){b.run(.5);if(piano.silent())asleep=b.now();}
+     check(asleep>0,"with the room on, the piano sleeps once a note has died");
+     const double t=b.now();b.run(.1);
+     bool nothing=true;for(std::size_t i=b.take.at(t);i<b.take.left.size();++i)nothing=nothing&&b.take.left[i]==0&&b.take.right[i]==0;
+     check(nothing,"with the room on, asleep writes exact silence");}
+    // 2. In the pure early-reflection window (8..22 ms, before the FDN's
+    //    shortest 23.3 ms line arrives at Room 0.6), the wall shelf reduces
+    //    Distant's >6 kHz share relative to the direct knock's arrival window
+    //    (0..7 ms).
+    {Controls dc;dc.soundboard=dc.sympathetic=dc.duplex=0;dc.room=.6f;
+     for(auto& m:dc.mic)m=0;dc.mic[keyra::model::micDistant]=1;
+     dc.roomHeard=false;b.start(dc);piano.knockBridge(keyOf(84),.005f);b.run(.05);const Take dry=b.take;
+     dc.roomHeard=true;b.start(dc);piano.knockBridge(keyOf(84),.005f);b.run(.05);Take early=b.take;
+     for(std::size_t i=0;i<early.left.size();++i){early.left[i]-=dry.left[i];early.right[i]-=dry.right[i];}
+     const double shelfDelta=early.above(6000,.008,.022)-dry.above(6000,.000,.007);
+     std::cout<<"Distant early-reflection >6 kHz share vs direct knock: "<<shelfDelta<<" dB\n";
+     check(shelfDelta<-1.0,"the early-reflection wall shelf rolls off high frequencies");}
+    // 3. Finite-output smoke test of the !mixHeard reset path when cycling
+    //    Distant 1 -> 0 -> 1 while Close keeps the piano awake (the level slew
+    //    ramps from zero after reset), plus 48 kHz vs 96 kHz consistency.
+    {Controls c;c.mic[keyra::model::micClose]=1;c.mic[keyra::model::micDistant]=1;c.room=.6f;
+     b.start(c);piano.holdDamper(keyOf(48),true);piano.strike(keyOf(48),.5f);b.run(.15);
+     c.mic[keyra::model::micDistant]=0;piano.setControls(c);b.run(.08);
+     c.mic[keyra::model::micDistant]=1;piano.setControls(c);b.run(.15);
+     check(b.take.finite(),"cycling Distant 1->0->1 passes the !mixHeard reset finite-output smoke test");
+     auto distantAt=[&](double sr){
+       piano.prepare(sr);Controls dc;for(auto& m:dc.mic)m=0;dc.mic[keyra::model::micDistant]=1;dc.room=.6f;
+       dc.sympathetic=dc.duplex=0;piano.setControls(dc);piano.reset();piano.holdDamper(keyOf(84),true);piano.strike(keyOf(84),.7f);
+       const int frames=static_cast<int>(sr*.3);
+       std::vector<float> dl(frames),dr(frames);piano.process(dl.data(),dr.data(),frames);
+       double sum=0;for(float x:dl)sum+=static_cast<double>(x)*x;for(float x:dr)sum+=static_cast<double>(x)*x;
+       return 10*std::log10(sum/(2.*frames)+1e-30);};
+     const double d96=distantAt(96000),d48=distantAt(48000);
+     piano.prepare(rate);
+     check(std::abs(d96-d48)<1,"distant room stays consistent across sample rates");}
   }
   std::cout<<"piano_model_failures="<<failures<<'\n';
   return failures?1:0;
