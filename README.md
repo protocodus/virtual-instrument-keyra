@@ -28,11 +28,11 @@ rendered from `Docs/audio/midi/` through the shipping engine.
 | # | Preset | Demo | Length | Peak |
 | --- | --- | --- | --- | --- |
 | 1 | Concert Grand | [01-concert-grand.wav](Docs/audio/01-concert-grand.wav) | 11.2 s | -1.5 dBFS |
-| 4 | Baby Grand | [04-baby-grand.wav](Docs/audio/04-baby-grand.wav) | 9.7 s | -3.2 dBFS |
+| 4 | Baby Grand | [04-baby-grand.wav](Docs/audio/04-baby-grand.wav) | 9.7 s | -3.3 dBFS |
 | 5 | Upright | [05-upright.wav](Docs/audio/05-upright.wav) | 11.6 s | -1.5 dBFS |
 | 6 | Felt Nocturne | [06-felt-nocturne.wav](Docs/audio/06-felt-nocturne.wav) | 10.7 s | -10.3 dBFS |
-| 7 | Open Strings | [07-open-strings.wav](Docs/audio/07-open-strings.wav) | 11.7 s | -4.7 dBFS |
-| 8 | Distant Hall | [08-distant-hall.wav](Docs/audio/08-distant-hall.wav) | 10.8 s | -4.7 dBFS |
+| 7 | Open Strings | [07-open-strings.wav](Docs/audio/07-open-strings.wav) | 11.7 s | -4.8 dBFS |
+| 8 | Distant Hall | [08-distant-hall.wav](Docs/audio/08-distant-hall.wav) | 10.8 s | -4.8 dBFS |
 | 9 | Warm Walnut | [09-warm-walnut.wav](Docs/audio/09-warm-walnut.wav) | 11.1 s | -5.8 dBFS |
 | 12 | Pop Upright | [12-pop-upright.wav](Docs/audio/12-pop-upright.wav) | 11.6 s | -1.5 dBFS |
 
@@ -1280,7 +1280,7 @@ it.
 ## Downloads
 
 <!-- build-download-begin -->
-**[Download main build 161](https://github.com/protocodus/virtual-instrument-keyra/actions/runs/46256564457/artifacts/15309136224)**, built from [`bedcbdf149ea`](https://github.com/protocodus/virtual-instrument-keyra/commit/bedcbdf149ea0bfed8d5e2629c6c0b3f2da22473). It holds the macOS, Windows and Linux packages, `SHA256SUMS` and `BUILD.txt`.
+**[Download main build 162](https://github.com/protocodus/virtual-instrument-keyra/actions/runs/46318109897/artifacts/15333468150)**, built from [`8f549e492ecc`](https://github.com/protocodus/virtual-instrument-keyra/commit/8f549e492eccd5cf6efb27874c7b788b1febc295). It holds the macOS, Windows and Linux packages, `SHA256SUMS` and `BUILD.txt`.
 <!-- build-download-end -->
 
 ---
