@@ -28,12 +28,12 @@ rendered from `Docs/audio/midi/` through the shipping engine.
 | # | Preset | Demo | Length | Peak |
 | --- | --- | --- | --- | --- |
 | 1 | Concert Grand | [01-concert-grand.wav](Docs/audio/01-concert-grand.wav) | 11.2 s | -1.5 dBFS |
-| 4 | Baby Grand | [04-baby-grand.wav](Docs/audio/04-baby-grand.wav) | 9.7 s | -1.8 dBFS |
+| 4 | Baby Grand | [04-baby-grand.wav](Docs/audio/04-baby-grand.wav) | 9.7 s | -3.0 dBFS |
 | 5 | Upright | [05-upright.wav](Docs/audio/05-upright.wav) | 11.6 s | -1.9 dBFS |
-| 6 | Felt Nocturne | [06-felt-nocturne.wav](Docs/audio/06-felt-nocturne.wav) | 10.7 s | -10.3 dBFS |
+| 6 | Felt Nocturne | [06-felt-nocturne.wav](Docs/audio/06-felt-nocturne.wav) | 10.7 s | -10.0 dBFS |
 | 7 | Open Strings | [07-open-strings.wav](Docs/audio/07-open-strings.wav) | 11.7 s | -4.9 dBFS |
-| 8 | Distant Hall | [08-distant-hall.wav](Docs/audio/08-distant-hall.wav) | 10.8 s | -4.8 dBFS |
-| 9 | Warm Walnut | [09-warm-walnut.wav](Docs/audio/09-warm-walnut.wav) | 11.1 s | -5.9 dBFS |
+| 8 | Distant Hall | [08-distant-hall.wav](Docs/audio/08-distant-hall.wav) | 10.8 s | -4.5 dBFS |
+| 9 | Warm Walnut | [09-warm-walnut.wav](Docs/audio/09-warm-walnut.wav) | 11.1 s | -5.5 dBFS |
 | 12 | Pop Upright | [12-pop-upright.wav](Docs/audio/12-pop-upright.wav) | 11.6 s | -1.5 dBFS |
 
 <!-- audio-demos-end -->
@@ -1299,7 +1299,7 @@ it.
 ## Downloads
 
 <!-- build-download-begin -->
-**[Download main build 163](https://github.com/protocodus/virtual-instrument-keyra/actions/runs/46327597370/artifacts/15337915660)**, built from [`a0a0e35655f0`](https://github.com/protocodus/virtual-instrument-keyra/commit/a0a0e35655f0d897532d6f0db3a0bc9d56f20c16). It holds the macOS, Windows and Linux packages, `SHA256SUMS` and `BUILD.txt`.
+**[Download main build 164](https://github.com/protocodus/virtual-instrument-keyra/actions/runs/46367760728/artifacts/15354351296)**, built from [`de494360fef5`](https://github.com/protocodus/virtual-instrument-keyra/commit/de494360fef52920f5f0b08ed54331c2b8597d16). It holds the macOS, Windows and Linux packages, `SHA256SUMS` and `BUILD.txt`.
 <!-- build-download-end -->
 
 ---
