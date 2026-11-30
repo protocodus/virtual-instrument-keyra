@@ -1483,6 +1483,8 @@ struct Piano::Impl {
   float bankEnd[keyCount*bankSlots]{}; // a mode's drive from its string's near end
   float bankFollow[keyCount]{};                    // the pull of a string that only follows that end
   float bankDamper[keyCount]{},bankApplied[keyCount]{};
+  int bankSpeaking[keyCount]{};
+  bool bankHasDuplex[keyCount]{};
   float damperOn[keyCount]{};   // each damper's own weight on its strings, 0 off to 1
   bool bankAwake[keyCount]{};float bankEnergy[keyCount]{};
   bool pedalKnown=false;     // setPedal() has said where the pedal stands since reset()
@@ -1972,7 +1974,7 @@ struct Piano::Impl {
       // bridge pull already counts the unison). The contact predictor meets
       // both motions. Only its new force reaches the voice; the bank keeps
       // radiating its old motion once, at its original level and phase.
-      if(k<bankPartials){
+      if(k<bankSpeaking[index]){
         c.re[k]+=bankRe[index*bankSlots+k];
         c.im[k]+=bankIm[index*bankSlots+k];
       }
@@ -2234,7 +2236,7 @@ struct Piano::Impl {
     if(size==0)return;
     Rng r=seeded(i,static_cast<int>(lifts++),91);
     const float pluck=size*static_cast<float>(r.normal());
-    for(int k=0;k<bankPartials;++k){const int at=i*bankSlots+k;
+    for(int k=0;k<bankSpeaking[i];++k){const int at=i*bankSlots+k;
       if(bankOut[at]==0)continue;
       bankIm[at]+=pluck*static_cast<float>(std::sin((k+1)*pi*.115)/((k+1)*(k+1)));}
   }
@@ -2248,7 +2250,8 @@ struct Piano::Impl {
       if(pitchOnly){
         for(int slot=0;slot<bankSlots;++slot){const int at=i*bankSlots+slot;
           if(bankOut[at]==0)continue;
-          const double hertz=f0*(slot<bankPartials?key.ratio[slot]:key.duplexRatio[slot-bankPartials]);
+          const bool isDuplex=bankHasDuplex[i]&&slot>=bankPartials;
+          const double hertz=f0*(isDuplex?key.duplexRatio[slot-bankPartials]:key.ratio[slot]);
           turnOf(2*pi*std::min(hertz,.45*sampleRate)/sampleRate,bankCos[at],bankSin[at]);}
         continue;
       }
@@ -2256,12 +2259,15 @@ struct Piano::Impl {
       // that it comes back from one as it was.
       const double still=key.hertz*tuningRatio(key,0),bent=f0/still;
       bankPoint[i]=std::min(points-2,static_cast<int>(key.bridge));bankMix[i]=static_cast<float>(key.bridge-bankPoint[i]);
+      // Keys without duplex scales use slots 10-11 as speaking partials 11-12.
+      const bool hasDuplex=table->design.duplex&&i>=51;
+      bankHasDuplex[i]=hasDuplex;bankSpeaking[i]=hasDuplex?bankPartials:bankSlots;
       // How far the unison's strings stand apart, as tune() sets them.
       double apart=0;for(int j=0;j<key.strings;++j)apart+=key.detune[j]*key.detune[j];
       apart=std::pow(2.,unisonSpread(key)*std::sqrt(apart/key.strings)/1200)-1;
       for(int slot=0;slot<bankSlots;++slot){const int at=i*bankSlots+slot;
         bankEnd[at]=0;
-        const bool isDuplex=slot>=bankPartials;
+        const bool isDuplex=hasDuplex&&slot>=bankPartials;
         double hertz,loss,damper,drive,pull;
         if(!isDuplex){
           if(slot>=key.partials||still*key.ratio[slot]>.45*sampleRate){bankRe[at]=bankIm[at]=bankIn[at]=bankOut[at]=0;bankCos[at]=1;bankSin[at]=0;bankOpen[at]=bankDamped[at]=0;continue;}
@@ -2714,7 +2720,7 @@ struct Piano::Impl {
         const int o=i*bankSlots;
         // The speaking damper can settle only its own modes. A quiet
         // duplex still driven by the bridge keeps its phase through a beat.
-        const int end=bankIn[o+bankPartials]!=0||bankIn[o+bankSlots-1]!=0?bankPartials:bankSlots;
+        const int end=bankHasDuplex[i]&&(bankIn[o+bankPartials]!=0||bankIn[o+bankSlots-1]!=0)?bankPartials:bankSlots;
         for(int k=0;k<end;++k)bankRe[o+k]=bankIm[o+k]=0;
       }
     }
@@ -2896,15 +2902,15 @@ struct Piano::Impl {
     for(int i=0;i<keyCount;++i){
       const int o=i*bankSlots;
       const bool open=bankDamper[i]<1;
-      const bool hasDuplex=bankIn[o+bankPartials]!=0||bankIn[o+bankPartials+1]!=0;
+      const bool hasDuplex=bankHasDuplex[i]&&(bankIn[o+bankPartials]!=0||bankIn[o+bankPartials+1]!=0);
       if(!open&&!hasDuplex&&!bankAwake[i])continue;
       if(bankDamper[i]!=bankApplied[i]){const float d=bankDamper[i];
-        for(int k=0;k<bankSlots;++k){const float g=k<bankPartials?bankOpen[o+k]+(bankDamped[o+k]-bankOpen[o+k])*d:bankOpen[o+k];
+        for(int k=0;k<bankSlots;++k){const float g=k<bankSpeaking[i]?bankOpen[o+k]+(bankDamped[o+k]-bankOpen[o+k])*d:bankOpen[o+k];
           bankTurnRe[o+k]=bankCos[o+k]*g;bankTurnIm[o+k]=bankSin[o+k]*g;}
         // What the string pulls with while it only follows its end: each
         // mode's answer to an end that stands still, as it turns now.
         double follow=0;
-        for(int k=0;k<bankPartials;++k){const double re=1-bankTurnRe[o+k],im=bankTurnIm[o+k];
+        for(int k=0;k<bankSpeaking[i];++k){const double re=1-bankTurnRe[o+k],im=bankTurnIm[o+k];
           follow+=bankOut[o+k]*bankEnd[o+k]*im/std::max(1e-30,re*re+im*im);}
         bankFollow[i]=static_cast<float>(follow);
         bankApplied[i]=d;}
@@ -2927,9 +2933,9 @@ struct Piano::Impl {
         const float y=open?pushed-(own?own->nearEnd[s]*fOwn:0.f):0.f;
         const Four moving=Four::all(x),pushing=Four::all(y);
         // The two upper lanes of the last vector are behind the bridge,
-        // beyond both the hammer and the damper.
+        // beyond both the hammer and the damper, when the key has a duplex.
         Four duplexMoving=moving;
-        duplexMoving.set(2,bridge);duplexMoving.set(3,bridge);
+        if(bankHasDuplex[i]){duplexMoving.set(2,bridge);duplexMoving.set(3,bridge);}
         Four product[3];
         // The SDK's compiler keeps the vectors in registers only when told
         // the loop is three steps long.

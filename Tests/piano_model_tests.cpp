@@ -692,6 +692,24 @@ int main(){
      const double bassLo=b.take.tone(27.5,.05,.35);
      std::cout<<"C6 pedalled A0 sympathetic frame ring: "<<bassLo<<" dB\n";
      check(bassLo<-90.0,"spatial frame kernel limits far-bass A0 frame bleed under C6");}
+    // Reclaimed bank slots 10-11 as speaking partials 11-12 on non-duplex keys (1a):
+    {const int a1=keyOf(33);
+     const auto rep=piano.report(Body::concertGrand,a1);
+     const double f11=rep.hertz*std::pow(2.,rep.stretchCents/1200.)*11*std::sqrt(1.+rep.inharmonicity*121);
+     Controls c=bare();c.room=0;c.sympathetic=1;
+     b.start(c);piano.holdDamper(a1,true);piano.knockBridge(a1,.2f);b.run(.6);
+     const double p11=b.take.pitch(f11,.15,.55,30),ring11=b.take.tone(p11,.15,.55);
+     std::cout<<"A1 11th partial ("<<p11<<" Hz) sympathetic ring: "<<ring11<<" dB\n";
+     check(ring11>-85.0,"non-duplex key reclaims bank slots 10-11 for sympathetic 11th partial");
+     b.start(c);piano.holdDamper(a1,true);piano.knockBridge(a1,.2f);b.run(.05);
+     piano.setBend(2);b.run(.55);
+     const double bentTarget=p11*std::pow(2.,2./12.);
+     const double bentF=b.take.pitch(bentTarget,.15,.55,30);
+     const double unbent11=b.take.tone(p11,.15,.55);
+     const double bent11=b.take.tone(bentF,.15,.55);
+     piano.setBend(0);
+     std::cout<<"A1 11th partial pitch-bend (+2 st -> "<<bentF<<" Hz): bent="<<bent11<<" dB, unbent="<<unbent11<<" dB\n";
+     check(b.take.finite()&&bent11>-85.0&&bent11>unbent11+15.0,"pitch bend shifts reclaimed slot 10 along speaking ratio");}
   }
   std::cout<<"piano_model_failures="<<failures<<'\n';
   return failures?1:0;
