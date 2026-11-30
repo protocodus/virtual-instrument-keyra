@@ -59,6 +59,9 @@ constexpr int maxModes=224;  // soundboard modes
 constexpr int lidStops=3;
 constexpr double lidAngles[lidStops]{0,14*pi/180,38*pi/180};
 constexpr int bankPartials=10,duplexModes=2,bankSlots=bankPartials+duplexModes;
+constexpr int duplexFrom=51; // C5: lowest grand key with duplex scales
+constexpr int bankUpperSlots=16; // partials 13..28 (4 Four vectors) for non-duplex keys whose 12th design partial lies below t.crossover
+static_assert(bankUpperSlots==16,"the upper open strings' modes fill four vectors");
 constexpr int chunk=32;
 constexpr int hfTapsPerPoint=6;
 constexpr int roomLines=32,roomSpreads=3;
@@ -1485,6 +1488,15 @@ struct Piano::Impl {
   float bankDamper[keyCount]{},bankApplied[keyCount]{};
   int bankSpeaking[keyCount]{};
   bool bankHasDuplex[keyCount]{};
+  // Upper open-string partials (13..28) for non-duplex keys whose 12th partial
+  // lies below the body's modal crossover (`table->crossover`).
+  float bankUpRe[keyCount*bankUpperSlots]{},bankUpIm[keyCount*bankUpperSlots]{};
+  float bankUpTurnRe[keyCount*bankUpperSlots]{},bankUpTurnIm[keyCount*bankUpperSlots]{};
+  float bankUpCos[keyCount*bankUpperSlots]{},bankUpSin[keyCount*bankUpperSlots]{};
+  float bankUpIn[keyCount*bankUpperSlots]{},bankUpOut[keyCount*bankUpperSlots]{};
+  float bankUpOpen[keyCount*bankUpperSlots]{},bankUpDamped[keyCount*bankUpperSlots]{};
+  float bankUpEnd[keyCount*bankUpperSlots]{};
+  bool bankUpperActive[keyCount]{};
   float damperOn[keyCount]{};   // each damper's own weight on its strings, 0 off to 1
   bool bankAwake[keyCount]{};float bankEnergy[keyCount]{};
   bool pedalKnown=false;     // setPedal() has said where the pedal stands since reset()
@@ -1977,6 +1989,10 @@ struct Piano::Impl {
       if(k<bankSpeaking[index]){
         c.re[k]+=bankRe[index*bankSlots+k];
         c.im[k]+=bankIm[index*bankSlots+k];
+      }else if(bankUpperActive[index]&&k>=bankSlots&&k<bankSlots+bankUpperSlots){
+        const int u=index*bankUpperSlots+(k-bankSlots);
+        c.re[k]+=bankUpRe[u];
+        c.im[k]+=bankUpIm[u];
       }
       c.give+=static_cast<double>(c.shape[k])*c.turnIm[k]*c.drive[k];
       met+=static_cast<double>(c.shape[k])*c.im[k];
@@ -2239,6 +2255,11 @@ struct Piano::Impl {
     for(int k=0;k<bankSpeaking[i];++k){const int at=i*bankSlots+k;
       if(bankOut[at]==0)continue;
       bankIm[at]+=pluck*static_cast<float>(std::sin((k+1)*pi*.115)/((k+1)*(k+1)));}
+    if(bankUpperActive[i]){
+      for(int u=0;u<bankUpperSlots;++u){const int at=i*bankUpperSlots+u,n=bankSlots+u+1;
+        if(bankUpOut[at]==0)continue;
+        bankUpIm[at]+=pluck*static_cast<float>(std::sin(n*pi*.115)/(n*n));}
+    }
   }
   // The open strings' and duplex scales' modes for the controls as they are;
   // under a bend (`pitchOnly`) their frequencies alone.
@@ -2253,55 +2274,76 @@ struct Piano::Impl {
           const bool isDuplex=bankHasDuplex[i]&&slot>=bankPartials;
           const double hertz=f0*(isDuplex?key.duplexRatio[slot-bankPartials]:key.ratio[slot]);
           turnOf(2*pi*std::min(hertz,.45*sampleRate)/sampleRate,bankCos[at],bankSin[at]);}
+        if(bankUpperActive[i]){
+          for(int u=0;u<bankUpperSlots;++u){const int at=i*bankUpperSlots+u;
+            if(bankUpOut[at]==0)continue;
+            const double hertz=f0*key.ratio[bankSlots+u];
+            turnOf(2*pi*std::min(hertz,.45*sampleRate)/sampleRate,bankUpCos[at],bankUpSin[at]);}
+        }
         continue;
       }
       // What a string is, it is unbent: a bend moves its pitch alone, so
       // that it comes back from one as it was.
       const double still=key.hertz*tuningRatio(key,0),bent=f0/still;
       bankPoint[i]=std::min(points-2,static_cast<int>(key.bridge));bankMix[i]=static_cast<float>(key.bridge-bankPoint[i]);
-      // Keys without duplex scales use slots 10-11 as speaking partials 11-12.
-      const bool hasDuplex=table->design.duplex&&i>=51;
+      // Keys without duplex scales use slots 10-11 as speaking partials 11-12;
+      // low keys whose 12th design partial lies below the body crossover extend
+      // into bankUp (partials 13-28), keeping the gate invariant to Tuning/Stretch.
+      const bool hasDuplex=table->design.duplex&&i>=duplexFrom;
       bankHasDuplex[i]=hasDuplex;bankSpeaking[i]=hasDuplex?bankPartials:bankSlots;
+      const bool hasUpper=!hasDuplex&&key.partials>bankSlots&&key.hertz*key.ratio[bankSlots-1]<table->crossover;
+      bankUpperActive[i]=hasUpper;
       // How far the unison's strings stand apart, as tune() sets them.
       double apart=0;for(int j=0;j<key.strings;++j)apart+=key.detune[j]*key.detune[j];
       apart=std::pow(2.,unisonSpread(key)*std::sqrt(apart/key.strings)/1200)-1;
+      const auto clearSlot=[](float& re,float& im,float& in,float& out,float& cs,float& sn,float& op,float& dp){
+        re=im=in=out=0;cs=1;sn=0;op=dp=0;
+      };
+      const auto fillSpeaking=[&](int slot,float& re,float& im,float& in,float& out,float& cs,float& sn,float& op,float& dp,float& end){
+        if(slot>=key.partials||still*key.ratio[slot]>.45*sampleRate){
+          clearSlot(re,im,in,out,cs,sn,op,dp);return;
+        }
+        const double hertz=still*key.ratio[slot],w=2*pi*hertz;
+        // One mode for the unison, set going with its strings in step.
+        // In tune they stay so and load the bridge once each; further
+        // apart than the bridge couples them (the loss it gives one
+        // string, in rad/s) each rings on alone and loads it once in all:
+        // the faster of a coupled pair's two decays (G. Weinreich,
+        // "Coupled piano strings", JASA 62, 1977), taken for three too.
+        // Loaded three times, the Salamander's top strings died at 35 to
+        // 80 dB/s under a treble note where the recording's take 8 to 35.
+        const double split=apart*w/std::max(1e-9,static_cast<double>(key.couplingRe[slot]));
+        const double loss=stringLoss(key,w)+(1+(key.strings-1)*std::sqrt(std::max(0.,1-split*split)))*key.couplingRe[slot];
+        const double damper=key.damper*damperFelt(table->design,i,key.length,slot+1);
+        const double pullOne=key.tension*(slot+1)*pi/key.length*(1+key.inharmonicity*(slot+1)*(slot+1))*((slot&1)?-1:1);
+        const double drive=2/(key.density*key.length*w)*pullOne;
+        const double pull=pullOne*key.strings;
+        turnOf(2*pi*std::min(hertz*bent,.45*sampleRate)/sampleRate,cs,sn);
+        op=static_cast<float>(std::exp(-loss/sampleRate));
+        dp=static_cast<float>(std::exp(-(loss+damper)/sampleRate));
+        in=static_cast<float>(2*controls.sympathetic*drive/sampleRate);
+        out=static_cast<float>(pull);
+        end=std::abs(in);
+      };
       for(int slot=0;slot<bankSlots;++slot){const int at=i*bankSlots+slot;
         bankEnd[at]=0;
         const bool isDuplex=hasDuplex&&slot>=bankPartials;
-        double hertz,loss,damper,drive,pull;
         if(!isDuplex){
-          if(slot>=key.partials||still*key.ratio[slot]>.45*sampleRate){bankRe[at]=bankIm[at]=bankIn[at]=bankOut[at]=0;bankCos[at]=1;bankSin[at]=0;bankOpen[at]=bankDamped[at]=0;continue;}
-          hertz=still*key.ratio[slot];const double w=2*pi*hertz;
-          // One mode for the unison, set going with its strings in step.
-          // In tune they stay so and load the bridge once each; further
-          // apart than the bridge couples them (the loss it gives one
-          // string, in rad/s) each rings on alone and loads it once in all:
-          // the faster of a coupled pair's two decays (G. Weinreich,
-          // "Coupled piano strings", JASA 62, 1977), taken for three too.
-          // Loaded three times, the Salamander's top strings died at 35 to
-          // 80 dB/s under a treble note where the recording's take 8 to 35.
-          const double split=apart*w/std::max(1e-9,static_cast<double>(key.couplingRe[slot]));
-          loss=stringLoss(key,w)+(1+(key.strings-1)*std::sqrt(std::max(0.,1-split*split)))*key.couplingRe[slot];
-          damper=key.damper*damperFelt(table->design,i,key.length,slot+1);
-          pull=key.tension*(slot+1)*pi/key.length*(1+key.inharmonicity*(slot+1)*(slot+1))*((slot&1)?-1:1);
-          drive=2/(key.density*key.length*w)*pull;
-          pull*=key.strings;
-        }else{
-          // The length behind the bridge as a short string of its own.
-          const double ratio=key.duplexRatio[slot-bankPartials];
-          hertz=still*ratio;
-          if(!table->design.duplex||i<51||hertz>.45*sampleRate){bankRe[at]=bankIm[at]=bankIn[at]=bankOut[at]=0;bankCos[at]=1;bankSin[at]=0;bankOpen[at]=bankDamped[at]=0;continue;}
-          const double w=2*pi*hertz,length=key.length/ratio;
-          loss=5+stringLoss(key,w);damper=0;
-          pull=key.tension*pi/length;
-          drive=2/(key.density*length*w)*pull;
-          pull*=key.strings;
+          fillSpeaking(slot,bankRe[at],bankIm[at],bankIn[at],bankOut[at],bankCos[at],bankSin[at],bankOpen[at],bankDamped[at],bankEnd[at]);
+          continue;
         }
+        // The length behind the bridge as a short string of its own.
+        const double ratio=key.duplexRatio[slot-bankPartials],hertz=still*ratio;
+        if(hertz>.45*sampleRate){
+          clearSlot(bankRe[at],bankIm[at],bankIn[at],bankOut[at],bankCos[at],bankSin[at],bankOpen[at],bankDamped[at]);continue;
+        }
+        const double w=2*pi*hertz,length=key.length/ratio;
+        const double loss=5+stringLoss(key,w),pull=key.tension*pi/length*key.strings,drive=2/(key.density*length*w)*(key.tension*pi/length);
         turnOf(2*pi*std::min(hertz*bent,.45*sampleRate)/sampleRate,bankCos[at],bankSin[at]);
         bankOpen[at]=static_cast<float>(std::exp(-loss/sampleRate));
-        bankDamped[at]=static_cast<float>(std::exp(-(loss+damper)/sampleRate));
-        const double amount=isDuplex?2*controls.duplex:2*controls.sympathetic;
-        if(isDuplex&&amount==0&&bankIn[at]!=0&&(bankRe[at]!=0||bankIm[at]!=0)){
+        bankDamped[at]=bankOpen[at];
+        const double amount=2*controls.duplex;
+        if(amount==0&&bankIn[at]!=0&&(bankRe[at]!=0||bankIm[at]!=0)){
           // A kick first changes velocity. Stopping its drive before the
           // next boundary must let it coast even if it has yet to pull on
           // the board or wake its key. Use both quadratures of bridge force.
@@ -2310,9 +2352,13 @@ struct Piano::Impl {
           bankEnergy[i]+=chunk*(re*re+im*im);
         }
         bankIn[at]=static_cast<float>(amount*drive/sampleRate);bankOut[at]=static_cast<float>(pull);
-        // The near end moves every mode the same way, where the bridge
-        // moves them by turns; the duplex lengths lie beyond the bridge.
-        if(!isDuplex)bankEnd[at]=std::abs(bankIn[at]);
+      }
+      for(int u=0;u<bankUpperSlots;++u){const int at=i*bankUpperSlots+u;
+        bankUpEnd[at]=0;
+        if(!hasUpper){
+          clearSlot(bankUpRe[at],bankUpIm[at],bankUpIn[at],bankUpOut[at],bankUpCos[at],bankUpSin[at],bankUpOpen[at],bankUpDamped[at]);continue;
+        }
+        fillSpeaking(bankSlots+u,bankUpRe[at],bankUpIm[at],bankUpIn[at],bankUpOut[at],bankUpCos[at],bankUpSin[at],bankUpOpen[at],bankUpDamped[at],bankUpEnd[at]);
       }
     }
   }
@@ -2327,12 +2373,12 @@ struct Piano::Impl {
       for(int p=0;p<points;++p)all+=t.modeEdge[p][k];
       boardRim[points][k]=static_cast<float>((all/points+rimHeave*t.modeHeave[k])/sampleRate);}
     // Second 4th-order Butterworth HPF at t.crossover on the summed bridge FDN
-    // feed isolates sub-crossover modal frequencies from FDN resonances
-    // (-14.4 dB extra at 2172 Hz, ~-0.14 dB at 4 kHz folded into hfPowerNorm),
-    // while 0.5 * hfInSign[k] * sum(line) injects unit total power regardless
-    // of whether a key spans an even or odd-straddling bridge-point pair
-    // (removing ~3 dB HF-tail swings every ~12 keys). path.line / hfDirect stay
-    // at 4th order to join the explicit modes at crossover cleanly.
+    // feed isolates sub-crossover modal frequencies from FDN resonances (-3 dB
+    // extra at t.crossover, ~-7 dB extra at ~0.84*t.crossover, ~-0.14 dB at 4 kHz
+    // folded into hfPowerNorm), while 0.5 * hfInSign[k] * sum(line) injects
+    // unit total power for a single bridge-split force regardless of even or
+    // odd-straddling bridge-point placement. path.line / hfDirect stay at 4th
+    // order to join the explicit modes at crossover cleanly.
     double hpStage[2][5]{};
     for(int stage=0;stage<2;++stage){
       const double q=stage?1.3066:.5412,w0=2*pi*t.crossover/sampleRate,alpha=std::sin(w0)/(2*q),c=std::cos(w0),a0=1+alpha;
@@ -2631,6 +2677,7 @@ struct Piano::Impl {
       std::memset(v.re,0,sizeof(v.re));std::memset(v.im,0,sizeof(v.im));std::memset(v.force,0,sizeof(v.force));}
     contactSpan=0;
     std::memset(bankRe,0,sizeof(bankRe));std::memset(bankIm,0,sizeof(bankIm));
+    std::memset(bankUpRe,0,sizeof(bankUpRe));std::memset(bankUpIm,0,sizeof(bankUpIm));
     clearRadiation();
     for(double& x:travel)x=0;
     for(float& x:knocks)x=0;
@@ -2722,6 +2769,10 @@ struct Piano::Impl {
         // duplex still driven by the bridge keeps its phase through a beat.
         const int end=bankHasDuplex[i]&&(bankIn[o+bankPartials]!=0||bankIn[o+bankSlots-1]!=0)?bankPartials:bankSlots;
         for(int k=0;k<end;++k)bankRe[o+k]=bankIm[o+k]=0;
+        if(bankUpperActive[i]){
+          const int uo=i*bankUpperSlots;
+          for(int u=0;u<bankUpperSlots;++u)bankUpRe[uo+u]=bankUpIm[uo+u]=0;
+        }
       }
     }
     sounding=sounding||contactSpan!=0;
@@ -2747,6 +2798,7 @@ struct Piano::Impl {
     if(quietChunks*chunk>2*sampleRate){
       clearRadiation();
       std::memset(bankRe,0,sizeof(bankRe));std::memset(bankIm,0,sizeof(bankIm));
+      std::memset(bankUpRe,0,sizeof(bankUpRe));std::memset(bankUpIm,0,sizeof(bankUpIm));
       for(double& x:travel)x=0;
       for(int i=0;i<keyCount;++i){bankAwake[i]=false;bankEnergy[i]=0;}
       rest();}
@@ -2900,9 +2952,9 @@ struct Piano::Impl {
       for(int s=0;s<frames;++s){x=x*travelLeak+mobility*bridged[p][s]/sampleRate;moved[p][s]=static_cast<float>(x);}
       travel[p]=x;}
     for(int i=0;i<keyCount;++i){
-      const int o=i*bankSlots;
-      const bool open=bankDamper[i]<1;
-      const bool hasDuplex=bankHasDuplex[i]&&(bankIn[o+bankPartials]!=0||bankIn[o+bankPartials+1]!=0);
+      const int o=i*bankSlots,uo=i*bankUpperSlots;
+      const bool open=bankDamper[i]<1,keyHasDuplex=bankHasDuplex[i],keyHasUpper=bankUpperActive[i];
+      const bool hasDuplex=keyHasDuplex&&(bankIn[o+bankPartials]!=0||bankIn[o+bankPartials+1]!=0);
       if(!open&&!hasDuplex&&!bankAwake[i])continue;
       if(bankDamper[i]!=bankApplied[i]){const float d=bankDamper[i];
         for(int k=0;k<bankSlots;++k){const float g=k<bankSpeaking[i]?bankOpen[o+k]+(bankDamped[o+k]-bankOpen[o+k])*d:bankOpen[o+k];
@@ -2912,51 +2964,91 @@ struct Piano::Impl {
         double follow=0;
         for(int k=0;k<bankSpeaking[i];++k){const double re=1-bankTurnRe[o+k],im=bankTurnIm[o+k];
           follow+=bankOut[o+k]*bankEnd[o+k]*im/std::max(1e-30,re*re+im*im);}
+        if(keyHasUpper){
+          for(int u=0;u<bankUpperSlots;++u){const float g=bankUpOpen[uo+u]+(bankUpDamped[uo+u]-bankUpOpen[uo+u])*d;
+            bankUpTurnRe[uo+u]=bankUpCos[uo+u]*g;bankUpTurnIm[uo+u]=bankUpSin[uo+u]*g;
+            const double re=1-bankUpTurnRe[uo+u],im=bankUpTurnIm[uo+u];
+            follow+=bankUpOut[uo+u]*bankUpEnd[uo+u]*im/std::max(1e-30,re*re+im*im);}
+        }
         bankFollow[i]=static_cast<float>(follow);
         bankApplied[i]=d;}
       const OwnMotion* own=voices[i].active?&ownMotion[i]:nullptr;
       const int p=bankPoint[i];const float b=bankMix[i],a=1-b;
       const int fPlace=table->bankFramePlace[i];const float fMix=table->bankFrameMix[i],fOwn=table->frameSelf[i];
-      float energy=0;
-      // The key's modes in three vectors for the chunk. The pull is dot()'s
-      // sum of out[k] im[k] over the twelve: eight strands from nothing, then
-      // the last four in order.
-      static_assert(bankSlots==12,"the open strings' modes fill three vectors");
-      Four re[3],im[3];const Four none=Four::all(0);
-      const float* tr=bankTurnRe+o;const float* ti=bankTurnIm+o;const float* in=bankIn+o;const float* end=bankEnd+o;const float* out=bankOut+o;
-      for(int j=0;j<3;++j){re[j]=Four::at(bankRe+o+4*j);im[j]=Four::at(bankIm+o+4*j);}
       const float follow=bankFollow[i];
-      for(int s=0;s<frames;++s){
-        const float bridge=a*moved[p][s]+b*moved[p+1][s];
-        const float pushed=pushedAt[fPlace][s]+fMix*(pushedAt[fPlace+1][s]-pushedAt[fPlace][s]);
-        const float x=open?bridge-(own?own->bridge[s]:0.f):0.f;
-        const float y=open?pushed-(own?own->nearEnd[s]*fOwn:0.f):0.f;
-        const Four moving=Four::all(x),pushing=Four::all(y);
-        // The two upper lanes of the last vector are behind the bridge,
-        // beyond both the hammer and the damper, when the key has a duplex.
-        Four duplexMoving=moving;
-        if(bankHasDuplex[i]){duplexMoving.set(2,bridge);duplexMoving.set(3,bridge);}
-        Four product[3];
-        // The SDK's compiler keeps the vectors in registers only when told
-        // the loop is three steps long.
+      const float* tr=bankTurnRe+o;const float* ti=bankTurnIm+o;const float* in=bankIn+o;const float* end=bankEnd+o;const float* out=bankOut+o;
+      const float* uTr=bankUpTurnRe+uo;const float* uTi=bankUpTurnIm+uo;const float* uIn=bankUpIn+uo;const float* uEnd=bankUpEnd+uo;const float* uOut=bankUpOut+uo;
+      float energy=0;
+      const auto runBase=[&](auto&& onSample){
+        // The key's base modes in three vectors; dot()'s fixed accumulation order is preserved.
+        static_assert(bankSlots==12,"the open strings' modes fill three vectors");
+        Four re[3],im[3];const Four none=Four::all(0);
+        for(int j=0;j<3;++j){re[j]=Four::at(bankRe+o+4*j);im[j]=Four::at(bankIm+o+4*j);}
+        for(int s=0;s<frames;++s){
+          const float bridge=a*moved[p][s]+b*moved[p+1][s];
+          const float pushed=pushedAt[fPlace][s]+fMix*(pushedAt[fPlace+1][s]-pushedAt[fPlace][s]);
+          const float x=open?bridge-(own?own->bridge[s]:0.f):0.f;
+          const float y=open?pushed-(own?own->nearEnd[s]*fOwn:0.f):0.f;
+          const Four moving=Four::all(x),pushing=Four::all(y);
+          // The two upper lanes of the last vector are behind the bridge,
+          // beyond both the hammer and the damper, when the key has a duplex.
+          Four duplexMoving=moving;
+          if(keyHasDuplex){duplexMoving.set(2,bridge);duplexMoving.set(3,bridge);}
+          Four product[3];
+          // The SDK's compiler keeps the vectors in registers only when told
+          // the loop is three steps long.
 #if defined(__clang__)
 #pragma unroll
 #endif
-        for(int j=0;j<3;++j){
-          const Four turnRe=Four::at(tr+4*j),turnIm=Four::at(ti+4*j);
-          const Four r=turnRe*re[j]-turnIm*im[j]+Four::at(in+4*j)*(j==2?duplexMoving:moving)+Four::at(end+4*j)*pushing;
-          im[j]=turnIm*re[j]+turnRe*im[j];re[j]=r;
-          product[j]=Four::at(out+4*j)*im[j];
+          for(int j=0;j<3;++j){
+            const Four turnRe=Four::at(tr+4*j),turnIm=Four::at(ti+4*j);
+            const Four r=turnRe*re[j]-turnIm*im[j]+Four::at(in+4*j)*(j==2?duplexMoving:moving)+Four::at(end+4*j)*pushing;
+            im[j]=turnIm*re[j]+turnRe*im[j];re[j]=r;
+            product[j]=Four::at(out+4*j)*im[j];
+          }
+          const Four low=none+product[0],high=none+product[1];
+          const float rest=(((0.f+product[2][0])+product[2][1])+product[2][2])+product[2][3];
+          const float basePull=((low[0]+low[1])+(low[2]+low[3]))+((high[0]+high[1])+(high[2]+high[3]))+rest;
+          onSample(s,x,y,basePull);
         }
-        // A string that only follows its end leans on the frame and the
-        // bridge as it stands between them; what it rings beyond that is
-        // what the bridge hears.
-        const Four low=none+product[0],high=none+product[1];
-        const float rest=(((0.f+product[2][0])+product[2][1])+product[2][2])+product[2][3];
-        const float pull=((low[0]+low[1])+(low[2]+low[3]))+((high[0]+high[1])+(high[2]+high[3]))+rest-follow*y;
-        answered[p][s]+=a*pull;answered[p+1][s]+=b*pull;energy+=pull*pull;
+        for(int j=0;j<3;++j){re[j].to(bankRe+o+4*j);im[j].to(bankIm+o+4*j);}
+      };
+      // A string that only follows its end leans on the frame and the
+      // bridge as it stands between them; what it rings beyond that is
+      // what the bridge hears. When upper partials are active, run them in a
+      // second chunk pass so both passes stay comfortably within 16 SIMD registers.
+      if(!keyHasUpper){
+        runBase([&](int s,float,float y,float basePull){
+          const float pull=basePull-follow*y;
+          answered[p][s]+=a*pull;answered[p+1][s]+=b*pull;energy+=pull*pull;
+        });
+      }else{
+        float xBuf[chunk],yBuf[chunk],baseBuf[chunk];
+        runBase([&](int s,float x,float y,float basePull){
+          xBuf[s]=x;yBuf[s]=y;baseBuf[s]=basePull;
+        });
+        static_assert(bankUpperSlots==16,"the upper open strings' modes fill four vectors");
+        Four upRe[4],upIm[4];
+        for(int j=0;j<4;++j){upRe[j]=Four::at(bankUpRe+uo+4*j);upIm[j]=Four::at(bankUpIm+uo+4*j);}
+        for(int s=0;s<frames;++s){
+          const Four moving=Four::all(xBuf[s]),pushing=Four::all(yBuf[s]);
+          Four upProduct[4];
+#if defined(__clang__)
+#pragma unroll
+#endif
+          for(int j=0;j<4;++j){
+            const Four turnRe=Four::at(uTr+4*j),turnIm=Four::at(uTi+4*j);
+            const Four r=turnRe*upRe[j]-turnIm*upIm[j]+Four::at(uIn+4*j)*moving+Four::at(uEnd+4*j)*pushing;
+            upIm[j]=turnIm*upRe[j]+turnRe*upIm[j];upRe[j]=r;
+            upProduct[j]=Four::at(uOut+4*j)*upIm[j];
+          }
+          const Four upLow=upProduct[0]+upProduct[1],upHigh=upProduct[2]+upProduct[3];
+          const float upperPull=((upLow[0]+upLow[1])+(upLow[2]+upLow[3]))+((upHigh[0]+upHigh[1])+(upHigh[2]+upHigh[3]));
+          const float pull=baseBuf[s]+upperPull-follow*yBuf[s];
+          answered[p][s]+=a*pull;answered[p+1][s]+=b*pull;energy+=pull*pull;
+        }
+        for(int j=0;j<4;++j){upRe[j].to(bankUpRe+uo+4*j);upIm[j].to(bankUpIm+uo+4*j);}
       }
-      for(int j=0;j<3;++j){re[j].to(bankRe+o+4*j);im[j].to(bankIm+o+4*j);}
       bankEnergy[i]+=energy;
     }
     boardPressure(mixRadiation,0,micCount,struck,answered,rim,rimmed,capoRim,hasCapo,mixHeard,frames);

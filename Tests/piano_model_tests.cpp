@@ -553,7 +553,7 @@ int main(){
       std::cout<<"bridge mode "<<probe.hertz<<" Hz: "<<level<<" dB, reference "<<probe.referenceDb<<" dB\n";
       check(std::abs(level-probe.referenceDb)<2,"the microphone resolves the board's radiating mode");
       // The 2nd 4th-order HPF on the HF FDN input isolates sub-crossover modes
-      // (2.26.0 measured 1.66 dB off on Studio Grand 2172 Hz; Iter 1 restores < 1 dB).
+      // (2.26.0 measured 1.66 dB off on Studio Grand 2172 Hz; 2.27.0 restores < 1 dB).
       if(probe.body==Body::studioGrand)
         check(std::abs(level-probe.referenceDb)<1,"isolated HF FDN crossover restores Studio Grand 2172 Hz probe within 1 dB");
     }
@@ -593,7 +593,8 @@ int main(){
     // And how strongly the open strings and the duplex scales answer, which
     // the plug-in's reach test cannot hear under its chord: turned up half a
     // second into a note, they answer what is left of it (the difference
-    // from the note left alone: -15.5 dB of C3 and -28.4 dB of C6 as built).
+    // from the note left alone: -15.5 dB of C3 and -28.4 dB of C6 in 2.26.0,
+    // rising to ~-10.9 dB on C3 with open-string partials 11..28 in 2.27.0).
     const auto answering=[&](int midi,bool duplex,float later){Controls c=bare();b.start(c);piano.setPedal(1);piano.strike(keyOf(midi),.9f);b.run(.5);
       (duplex?c.duplex:c.sympathetic)=later;piano.setControls(c);b.run(1);return b.take;};
     const auto apart=[&](const Take& plain,const Take& other){double sum=0,all=0;
@@ -692,7 +693,7 @@ int main(){
      const double bassLo=b.take.tone(27.5,.05,.35);
      std::cout<<"C6 pedalled A0 sympathetic frame ring: "<<bassLo<<" dB\n";
      check(bassLo<-90.0,"spatial frame kernel limits far-bass A0 frame bleed under C6");}
-    // Reclaimed bank slots 10-11 as speaking partials 11-12 on non-duplex keys (1a):
+    // Reclaimed bank slots 10-11 as speaking partials 11-12 on non-duplex keys:
     {const int a1=keyOf(33);
      const auto rep=piano.report(Body::concertGrand,a1);
      const double f11=rep.hertz*std::pow(2.,rep.stretchCents/1200.)*11*std::sqrt(1.+rep.inharmonicity*121);
@@ -710,6 +711,42 @@ int main(){
      piano.setBend(0);
      std::cout<<"A1 11th partial pitch-bend (+2 st -> "<<bentF<<" Hz): bent="<<bent11<<" dB, unbent="<<unbent11<<" dB\n";
      check(b.take.finite()&&bent11>-85.0&&bent11>unbent11+15.0,"pitch bend shifts reclaimed slot 10 along speaking ratio");}
+    // Upper sympathetic bank extension (partials 13..28, slots 12..27) for
+    // non-duplex keys whose 12th design partial lies below board crossover:
+    for(const Body body:{Body::concertGrand,Body::upright}){
+     const char* label=body==Body::concertGrand?"Concert":"Upright";
+     const int c1=keyOf(24),c5=keyOf(72);
+     const auto rep=piano.report(body,c1);
+     const double f16=rep.hertz*std::pow(2.,rep.stretchCents/1200.)*16*std::sqrt(1.+rep.inharmonicity*256);
+     const auto play=[&](bool holdC1){
+       Controls c=bare();c.body=body;c.room=0;c.sympathetic=1;
+       b.start(c);if(holdC1)piano.holdDamper(c1,true);
+       piano.holdDamper(c5,true);piano.strike(c5,.9f);b.run(.2);
+       piano.holdDamper(c5,false);b.run(.9);
+       const double p16=b.take.pitch(f16,.4,1.0,40);
+       return std::pair<double,double>{p16,b.take.tone(p16,.4,1.0)};
+     };
+     const auto alone=play(false),withC1=play(true);
+     std::cout<<label<<" C1 16th partial under staccato C5 ("<<withC1.first<<" Hz): held="<<withC1.second<<" dB, alone="<<alone.second<<" dB\n";
+     // Without partials 13..28 (Iter 3), held-alone is +0.00 dB on Concert & Upright;
+     // C5 drives C1's 16th partial via bridge motion and the frame push to
+     // +17.75 dB (Concert) / +27.85 dB (Upright), so +12 dB sits safely above zero ring.
+     check(withC1.second>alone.second+12.0,"upper sympathetic bank rings C1 16th partial under C5");
+     Controls c=bare();c.body=body;c.room=0;c.sympathetic=1;
+     b.start(c);piano.holdDamper(c1,true);piano.knockBridge(c1,.2f);b.run(.6);
+     const double p16=withC1.first,ring16=b.take.tone(b.take.pitch(p16,.15,.55,30),.15,.55);
+     std::cout<<label<<" C1 16th partial bridge-knock ring: "<<ring16<<" dB\n";
+     // Direct C1 bridge knock rings at -92.30 dB (Concert) / -120.61 dB (Upright) on Iter 3 vs
+     // -59.50 dB (Concert) / -47.29 dB (Upright) with upper bank active; -70 dB splits that >22 dB gap.
+     check(ring16>-70.0,"upper sympathetic bank rings C1 16th partial strongly on bridge knock");
+     b.start(c);piano.holdDamper(c1,true);piano.knockBridge(c1,.2f);b.run(.05);
+     piano.setBend(2);b.run(.55);
+     const double bentTarget=p16*std::pow(2.,2./12.);
+     const double bentF=b.take.pitch(bentTarget,.15,.55,30);
+     const double unbent16=b.take.tone(p16,.15,.55),bent16=b.take.tone(bentF,.15,.55);
+     piano.setBend(0);
+     std::cout<<label<<" C1 16th partial pitch-bend (+2 st -> "<<bentF<<" Hz): bent="<<bent16<<" dB, unbent="<<unbent16<<" dB\n";
+     check(b.take.finite()&&bent16>-85.0&&bent16>unbent16+15.0,"pitch bend shifts upper bank partial 16 along speaking ratio");}
   }
   std::cout<<"piano_model_failures="<<failures<<'\n';
   return failures?1:0;
