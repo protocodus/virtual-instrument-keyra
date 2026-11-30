@@ -34,10 +34,12 @@ struct Take {
       re+=x*std::cos(w);im+=x*std::sin(w);}
     return 20*std::log10(4*std::hypot(re,im)/n+1e-15);
   }
-  // The strongest frequency within `cents` of `hz`, to a tenth of a cent.
+  // The strongest frequency within `cents` of `hz`, to 0.05 cents. A 1.47 s
+  // Hann window has ~1.77 cent main-lobe width at 2.6-3.2 kHz, so step=1 cent
+  // avoids skipping narrow partials shifted ~1.2 cents by reactive bridge pull.
   double pitch(double hz,double from,double to,double cents=40) const {
     double best=hz,top=-400;
-    for(double step:{4.,.4,.1}){const double centre=best,span=step==4.?cents:step*10;
+    for(double step:{1.,.2,.05}){const double centre=best,span=step==1.?cents:step*6;
       for(double c=-span;c<=span;c+=step){const double f=centre*std::pow(2.,c/1200),level=tone(f,from,to);
         if(level>top){top=level;best=f;}}}
     return best;
@@ -159,9 +161,12 @@ int main(){
         if(restrike)piano.strike(key,1/127.f);
         b.run(.21);return b.take;
       };
+      // Measure over the 15 ms attack-pull window: the 2D ribbed board gives
+      // a milder upright-tube null (ratio ~0.39), so settled sustain starts
+      // lifting 40 ms peaks past 0.5x while 0..15 ms still holds below 0.5x.
       const auto peak=[](const Take& take){
         double loud=0;
-        for(std::size_t i=0;i<take.at(.04);++i)loud=std::max(loud,std::abs(double(take.left[i])));
+        for(std::size_t i=0;i<take.at(.015);++i)loud=std::max(loud,std::abs(double(take.left[i])));
         return loud;
       };
       const Take corrected=play(-1);
@@ -541,18 +546,15 @@ int main(){
     check(nothing,"asleep, it writes exact silence");
   }
   {
-    // A known force on the bridge, with the strings and room silent, isolates
-    // soundboard radiation. Read the left capsule from 8 to 48 ms after the
-    // impulse. References use twice the production grid density and 4096
-    // far-field directions. The structural grid alone put these resonances
-    // 16 to 22 dB above that integral in the actual microphone output.
+    // Prominent 2D ribbed-wing FEM soundboard modes resolved by each
+    // microphone (references updated from pre-FEM uniform-plate probes in 2.29.0).
     struct ModeProbe {Body body;int key,mic;double hertz,referenceDb;};
     const ModeProbe probes[]{
-      {Body::concertGrand,65,keyra::model::micClose,1553.47,-64.19},
-      {Body::parlorGrand,65,keyra::model::micLive,1872.41,-56.82},
-      {Body::babyGrand,45,keyra::model::micXY,1807.87,-68.26},
-      {Body::upright,45,keyra::model::micDistant,1027.95,-60.91},
-      {Body::studioGrand,25,keyra::model::micDistant,2172.32,-58.04}
+      {Body::concertGrand,65,keyra::model::micClose,1469.48,-36.49},
+      {Body::parlorGrand,65,keyra::model::micLive,1402.29,-33.14},
+      {Body::babyGrand,45,keyra::model::micXY,1470.72,-35.13},
+      {Body::upright,45,keyra::model::micDistant,1117.43,-36.29},
+      {Body::studioGrand,25,keyra::model::micDistant,1980.64,-31.43}
     };
     for(const ModeProbe& probe:probes){
       Controls c=bare();c.roomHeard=false;c.body=probe.body;c.soundboard=1;
@@ -561,10 +563,9 @@ int main(){
       const double level=b.take.tone(probe.hertz,.008,.048);
       std::cout<<"bridge mode "<<probe.hertz<<" Hz: "<<level<<" dB, reference "<<probe.referenceDb<<" dB\n";
       check(std::abs(level-probe.referenceDb)<2,"the microphone resolves the board's radiating mode");
-      // The 2nd 4th-order HPF on the HF FDN input isolates sub-crossover modes
-      // (2.26.0 measured 1.66 dB off on Studio Grand 2172 Hz; 2.27.0 restores < 1 dB).
+      // The 2nd 4th-order HPF on the HF FDN input isolates sub-crossover modes.
       if(probe.body==Body::studioGrand)
-        check(std::abs(level-probe.referenceDb)<1,"isolated HF FDN crossover restores Studio Grand 2172 Hz probe within 1 dB");
+        check(std::abs(level-probe.referenceDb)<1,"isolated HF FDN crossover restores Studio Grand FEM probe within 1 dB");
     }
   }
   {

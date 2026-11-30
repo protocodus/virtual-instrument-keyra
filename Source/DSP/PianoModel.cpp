@@ -1,6 +1,7 @@
 #include "PianoModel.h"
 #include "Four.h"
 #include "KeyVoicing.h"
+#include "RibbedBoardData.h"
 #include <algorithm>
 #include <cmath>
 #include <complex>
@@ -43,7 +44,7 @@
 namespace keyra { namespace model {
 namespace {
 constexpr double pi=3.14159265358979323846;
-constexpr double soundSpeed=343,airDensity=1.2;
+constexpr double soundSpeed=343;
 constexpr double steelYoung=2.0e11,steelDensity=7850;
 
 constexpr int maxK=160;      // partials of a string
@@ -54,7 +55,7 @@ constexpr int maxKl=40;      // partials that drive the longitudinal force
 constexpr int maxLong=6;     // a string's longitudinal modes
 constexpr int planeStart[6]{0,maxK,maxK+maxKv,maxK+2*maxKv,maxK+2*maxKv+maxKh,maxK+2*maxKv+2*maxKh};
 constexpr int planeFloats=maxK+2*maxKv+3*maxKh;
-constexpr int points=8;      // where the bridge drives the board
+constexpr int points=ribbed::kPoints; // 16 bridge points (0..11 treble, 12..15 cantilevered bass)
 constexpr int maxModes=224;  // soundboard modes
 constexpr int lidStops=3;
 constexpr double lidAngles[lidStops]{0,14*pi/180,38*pi/180};
@@ -65,12 +66,16 @@ static_assert(bankUpperSlots==16,"the upper open strings' modes fill four vector
 constexpr int chunk=32;
 constexpr int hfTapsPerPoint=6;
 constexpr int roomLines=32,roomSpreads=3;
-// High-frequency soundboard modal-overlap decay above modesTop: 8 prime-length
-// Hadamard FDN lines (~0.95-3.40 ms) following T60 = 2.2 / (f eta) from the
-// crossover to ~4 kHz (~22-25 ms at 48 kHz, default Soundboard) and ~1.5x
-// longer at 8 kHz (14.8-17.3 ms, shelf places the 8 kHz target at Nyquist).
-constexpr int hfLines=8,hfRingSize=1024;
-constexpr double hfLineSeconds[hfLines]{.00095,.00113,.00135,.00161,.00192,.00229,.00274,.00340};
+// High-frequency soundboard modal-overlap decay above modesTop: 4 spatial bridge
+// zones x 4 prime-length Hadamard FDN lines (16 lines total, ~0.91-3.87 ms)
+// following T60 = 2.2 / (f eta) from crossover to ~4 kHz and ~1.5x at 8 kHz.
+constexpr int hfZones=4,hfLinesPerZone=4,hfLines=hfZones*hfLinesPerZone,hfRingSize=1024;
+constexpr double hfLineSeconds[hfLines]{
+  .00091,.00139,.00211,.00319, // zone 0 (treble)
+  .00097,.00149,.00227,.00341, // zone 1 (upper-mid)
+  .00103,.00159,.00243,.00363, // zone 2 (tenor)
+  .00111,.00171,.00261,.00387  // zone 3 (bass bridge)
+};
 // Hetenyi beam-on-elastic-foundation decay constant across the keybed front rail
 // (1/beta = 0.25 m chosen by ear on listening set 2; pending joint fit of beta and
 // frameGive on Tools/benchmark_pedal_wash.py once out/ recordings are restored).
@@ -97,9 +102,6 @@ float clampf(float x,float lo,float hi) noexcept {return x!=x?lo:x<lo?lo:x>hi?hi
 double mix(double a,double b,double t) noexcept {return a+(b-a)*t;}
 // The width of felt on the string, metres (the keys' shape, below).
 double feltWidth(int key) noexcept {return mix(.008,.003,key/87.);}
-// A signed size turned by an angle. std::polar is undefined for a negative
-// size, and libc++ (macOS) answers it with NaN.
-std::complex<double> turned(double size,double angle) noexcept {return {size*std::cos(angle),size*std::sin(angle)};}
 // The sum of a[k] b[k] in eight strands: summed in order, every add waits for
 // the one before it, which was most of what a sounding string cost.
 inline float dot(const float* a,const float* b,int n) noexcept {
@@ -192,13 +194,13 @@ constexpr Design designs[bodyCount]{
   // 2.74 m concert grand (deep, singing, wide dynamic bloom)
   {false,2.01,8,20,20,1.45,1.55,{.86,.10},{.22,.80},69,true,1.,1.,50,.014,.011,.25,19.5,6500,3800,.64,.47,.120,8, 1.00, 0.00,1.00,0.96,1.04},
   // 1.86 m parlor grand (warm, woody, intimate singing)
-  {false,1.40,8,26,26,1.42,1.12,{.86,.11},{.20,.82},69,true,.98,.78,65,.014,.011,.25,19.5,6500,3800,.60,.52,.125,8, 1.14,-0.08,1.01,0.98,1.08},
+  {false,1.40,8,26,26,1.42,1.12,{.86,.11},{.20,.82},69,true,.98,.72,65,.014,.011,.25,19.5,6500,3800,.60,.52,.125,8, 1.18,-0.08,1.01,0.98,1.08},
   // 1.50 m baby grand (crisp, percussive, quicker sustain, musical 6:3 bass tuning)
   {false,1.14,10,28,28,1.40,.86,{.86,.13},{.18,.84},68,true,.90,1.28,80,.014,.011,.25,19.5,6500,3800,.56,.42,.114,6, 0.85, 0.06,1.01,1.12,0.88},
   // 1.25 m upright (warm soft felt, thicker less-tapered bridge, realistic wound bass B)
   {true,1.18,10,30,30,1.40,.95,{.84,.80},{.14,.22},66,false,.90,.38,90,0,0,.5,19.5,6500,3800,.70,.55,.122,4, 1.16,-0.04,1.03,1.02,0.98},
   // 2.00 m studio grand (bright, crisp, focused clarity & Salamander-matched wound bass B)
-  {false,1.60,8,26,26,1.43,1.22,{.86,.11},{.20,.82},69,true,.95,1.24,62,.014,.011,.25,19.5,6500,3800,.68,.43,.116,8, 0.88, 0.06,1.00,1.02,0.94},
+  {false,1.60,8,26,26,1.43,1.22,{.86,.11},{.20,.82},69,true,.95,1.45,62,.014,.011,.25,19.5,6500,3800,.68,.43,.116,8, 0.82, 0.06,1.00,1.02,0.94},
 };
 // The width of damper felt along the string, metres: an estimate from typical
 // grand wedge/flat dampers and upright strips, not a measurement.
@@ -219,13 +221,6 @@ double damperFelt(const Design& d,int key,double length,int partialNumber) noexc
 // high).
 constexpr double bridgeWave=16.3;
 constexpr double boardLoss=.025;        // high-mid loss factor at Soundboard = .5
-constexpr double boardLowDamp=.08,boardDampKnee=180.; // gentle bass viscoelastic/rim damping (Ege et al. 2013)
-double boardLossAt(double hertz) noexcept {
-  const double r=hertz/boardDampKnee;
-  return boardLoss*(1.+boardLowDamp/(1.+r*r));
-}
-constexpr double boardEdge=.5;          // edges between hinged (0) and clamped (.5)
-constexpr double modesTop=2600;         // Hz: no mode is kept above it
 // Hz: above it the board radiates less, 6 dB an octave. At 3 kHz (2.0.0) the
 // middle of the keyboard held 5 to 9 dB less in the 4 kHz octave than the
 // Salamander grand's forte notes; at 12 kHz the bass held more between its
@@ -521,9 +516,11 @@ struct Tables {
   double besideGain=0,besideLow=0,besideHigh=0; // what radiates beside the modes: its level, and Hz
   double infinite=0;           // the plate's point impedance, kg/s
   float rimToBridge=0;         // RMS(|modeEdge|)/RMS(|modeIn|) over [0.5*crossover, crossover], 1/m
+  float bridgeX[points]{},bridgeY[points]{};
+  float hfZoneWeight[points][hfZones]{};
   float frameKernel[points][points]{},frameSelf[keyCount]{};
   int bankFramePlace[keyCount]{};float bankFrameMix[keyCount]{};
-  float modeHertz[maxModes]{};
+  float modeHertz[maxModes]{},modeLoss[maxModes]{};
   float modeIn[points][maxModes]{};         // shape at the point / (modal mass w)
   float modeHeave[maxModes]{};              // mean shape / (modal mass w)
   float modeEdge[points][maxModes]{};       // slope across the action's edge at a place / (modal mass w)
@@ -542,6 +539,15 @@ struct Tables {
   HfTap hfDiffuse[micCount][2][points][2]{};
   MicSpec mic[micCount]{};
 };
+
+// Map a key's continuous bridge coordinate onto its bridge segment without
+// interpolating across the treble (0..11) to cantilevered bass (12..15) gap.
+inline void bridgeSegment(const KeyData& key,int& point,float& mix) noexcept {
+  const int lo=key.wound?ribbed::kTreblePoints:0;
+  const int hi=key.wound?(points-2):(ribbed::kTreblePoints-2);
+  point=std::max(lo,std::min(hi,static_cast<int>(key.bridge)));
+  mix=static_cast<float>(clamp(key.bridge-point,0.,1.));
+}
 
 // --- the scale -----------------------------------------------------------
 void designStrings(Tables& t,int body) noexcept {
@@ -625,7 +631,7 @@ void designStrings(Tables& t,int body) noexcept {
     k.hammerExponent=throughThree(i,2.3,2.5,3.0)+.047-.0033*std::max(0.,-fromMiddle)+steeper+d.hammerExpDelta;
     k.hammerMass=d.hammerMass*1e-3*throughThree(i,4.9,2.97,2.2);
     k.hammerStiffness=d.hammerStiffness*.084*std::exp(throughThree(i,std::log(4.0e8),std::log(4.5e9),std::log(1.0e12))
-      +2.302585*(fromMiddle>0?-.0075:.0065)*fromMiddle)*std::pow(kept,-steeper)
+      +2.302585*(fromMiddle>0?-.0075:.0065)*fromMiddle)*std::pow(kept,-(steeper+d.hammerExpDelta))
       *std::pow(10.,.78*clamp((i-51)/36.,0,1));
     k.hammerTau=d.hammerTauScale*2.6e-4*std::exp((fromMiddle>0?-.045:-.020)*fromMiddle);
     k.hammerEps=eps;
@@ -654,7 +660,10 @@ void designStrings(Tables& t,int body) noexcept {
     k.loss3=1.2e-9;
     // The top keys have no dampers: theirs is what Mute's felt takes.
     k.damper=mix(22,150,std::min(1.,i/static_cast<double>(d.undamped)));
-    k.bridge=(87-i)/87.*(points-1);
+    // Treble plain strings sit on bridge points 0..11; wound strings sit on the
+    // cantilevered bass bridge points 12..15.
+    if(!k.wound)k.bridge=(87-i)/std::max(1.,87.-d.plain)*(ribbed::kTreblePoints-1);
+    else k.bridge=ribbed::kTreblePoints+(d.plain-1-i)/std::max(1.,d.plain-1.)*(ribbed::kBassPoints-1);
     Rng r=seeded(body,i,1);
     for(int j=0;j<3;++j){
       k.detune[j]=static_cast<float>(r.normal());
@@ -812,171 +821,84 @@ void designStrings(Tables& t,int body) noexcept {
 }
 
 // --- the soundboard --------------------------------------------------------
-struct BoardMode {double hertz;int m,n;};
-// A board mode has halfWaves/2 spatial cycles along one axis. The sound
-// travelling from that axis to a microphone can add up to length*hertz/c
-// more: a far microphone aimed along it sees the full sum. Sampling only
-// the bending wave gave the concert grand's distant pair a false lobe
-// 62 dB above the converged direct pressure at 2192 Hz (mode 1,15).
-constexpr int maxRadiationSamples=128;
-int radiationSamples(int halfWaves,double length,double hertz) noexcept {
-  const double cycles=halfWaves*.5+length*hertz/soundSpeed;
-  return std::min(maxRadiationSamples,static_cast<int>(std::ceil(3*cycles))+2);
-}
-// Magnitude squared of the normalized integral of sin(k*x)*exp(i*t*x)
-// over the unit interval, where k is the mode's half-wave count times pi.
-// This form stays finite at t=k, where the wave radiates broadside to its
-// wavefront. The rectangle's far field separates into the two such factors.
-double farFieldPower(double k,double t) noexcept {
-  t=std::abs(t);
-  const double x=(t-k)*.5;
-  const double sinc=std::abs(x)<1e-6?1-x*x/6:std::sin(x)/x;
-  const double amplitude=k/(k+t)*sinc;
-  return amplitude*amplitude;
-}
-double shapeAt(const Design& d,const BoardMode& mode,double x,double y) noexcept {
-  return std::sin(mode.m*pi*x/d.boardX)*std::sin(mode.n*pi*y/d.boardY);
-}
-void bridgePoint(const Design& d,double at,double& x,double& y) noexcept {
-  const double s=at/(points-1);
-  x=d.boardX*mix(d.trebleEnd[0],d.bassEnd[0],s);y=d.boardY*mix(d.trebleEnd[1],d.bassEnd[1],std::pow(s,.85));
-}
 double shade(double amount,double hertz) noexcept {
   return 1-amount+.7*amount/std::sqrt(1+hertz*hertz/(500.*500.));
 }
-// A bridge is a beam, not a point: it hands a string's force to the board
-// along its own length, so a mode takes the mean of its shape there, over half
-// the bridge's bending wavelength at the mode's frequency (16.3/sqrt(f) m, a
-// maple beam some 33 mm high). Driven at a point, a key's partials stood as the
-// board's modes happened to fall under it, 10 to 20 dB apart from the
-// recorded key's on single notes (C5, C6 on Salamander). On the four-layer
-// benchmark the spread, each key voiced again, brought the unfitted notes'
-// partials from 7.51 to 7.25 dB, the level between the channels from 5.93
-// to 5.35 and the top octaves' partials from 7.12 to 6.45; half the length
-// and twice it both did less (unvoiced, 7.35 and 7.17 against 7.17).
-double bridgeShape(const Design& d,const BoardMode& mode,double at) noexcept {
-  double x,y,x0,y0,x1,y1;bridgePoint(d,0,x0,y0);bridgePoint(d,points-1,x1,y1);
-  const double spacing=std::hypot(x1-x0,y1-y0)/(points-1);
-  const double half=.25*bridgeWave/std::sqrt(mode.hertz)/spacing;
-  // The wound strings stand on a short bridge of their own, taken as a
-  // point: spread along its length it put the upright's bass partials 0.3 dB
-  // further from the recorded ones (11.39 against 11.13 dB).
-  const double split=(87.5-d.plain)/87*(points-1);
-  if(at>split){bridgePoint(d,at,x,y);return shapeAt(d,mode,x,y);}
-  double sum=0,weight=0;
-  for(int j=-4;j<=4;++j){const double w=.5+.5*std::cos(pi*j/5.);
-    bridgePoint(d,clamp(at+half*j/4.,0,split),x,y);sum+=w*shapeAt(d,mode,x,y);weight+=w;}
-  return sum/weight;
-}
 void designBoard(Tables& t,int body){
   const Design& d=t.design;
-  BoardMode all[40*40];int found=0;
-  Rng r=seeded(body,777);
-  for(int m=1;m<=40;++m)for(int n=1;n<=40;++n){
-    const double a=(m+boardEdge)/d.boardX,b=(n+boardEdge)/d.boardY;
-    const double hertz=pi/2*std::sqrt((d.boardStiffX*a*a*a*a+2*std::sqrt(d.boardStiffX*d.boardStiffY)*a*a*b*b+d.boardStiffY*b*b*b*b)/d.boardMass)
-                       *(1+.03*r.symmetric());
-    if(hertz<modesTop)all[found++]={hertz,m,n};
+  const ribbed::BoardData& rb=ribbed::board(body);
+  t.modes=rb.modes;
+  t.crossover=rb.crossover;
+  t.infinite=rb.infinite;
+  for(int p=0;p<points;++p){
+    t.bridgeX[p]=rb.bridgeX[p];
+    t.bridgeY[p]=rb.bridgeY[p];
+    if(p<ribbed::kTreblePoints){
+      const double u=2.*p/(ribbed::kTreblePoints-1.);
+      if(u<=1.){
+        t.hfZoneWeight[p][0]=static_cast<float>(std::cos(.5*pi*u));
+        t.hfZoneWeight[p][1]=static_cast<float>(std::sin(.5*pi*u));
+        t.hfZoneWeight[p][2]=t.hfZoneWeight[p][3]=0.f;
+      }else{
+        t.hfZoneWeight[p][0]=0.f;
+        t.hfZoneWeight[p][1]=static_cast<float>(std::cos(.5*pi*(u-1.)));
+        t.hfZoneWeight[p][2]=static_cast<float>(std::sin(.5*pi*(u-1.)));
+        t.hfZoneWeight[p][3]=0.f;
+      }
+    }else{
+      t.hfZoneWeight[p][0]=t.hfZoneWeight[p][1]=t.hfZoneWeight[p][2]=0.f;
+      t.hfZoneWeight[p][3]=1.f;
+    }
   }
-  std::sort(all,all+found,[](const BoardMode& a,const BoardMode& b){return a.hertz<b.hertz;});
-  t.modes=std::min(found,maxModes);
-  t.crossover=t.modes<found?all[t.modes].hertz:modesTop;
-  t.infinite=8*std::sqrt(std::sqrt(d.boardStiffX*d.boardStiffY)*d.boardMass);
-  const double modalMass=d.boardMass*d.boardX*d.boardY/4;
   for(int k=0;k<t.modes;++k){
-    t.modeHertz[k]=static_cast<float>(all[k].hertz);
-    for(int p=0;p<points;++p)t.modeIn[p][k]=static_cast<float>(bridgeShape(d,all[k],p)/(modalMass*2*pi*all[k].hertz));
-    // The action hangs along the edge by the tuning pins, the bridge's
-    // treble end's: eight places under the keyboard, the bass first.
-    t.modeHeave[k]=static_cast<float>(((all[k].m&1)&&(all[k].n&1)?4/(pi*pi*all[k].m*all[k].n):0)/(modalMass*2*pi*all[k].hertz));
-    const bool far=d.trebleEnd[1]>.5;
-    const double slope=(far&&(all[k].n&1)?-1:1)*all[k].n*pi/d.boardY,margin=(1-keyboardWidth/d.boardX)/2;
-    for(int p=0;p<points;++p)
-      t.modeEdge[p][k]=static_cast<float>(slope*std::sin(all[k].m*pi*mix(margin,1-margin,p/(points-1.)))/(modalMass*2*pi*all[k].hertz));
+    t.modeHertz[k]=rb.hertz[k];
+    t.modeLoss[k]=rb.loss[k];
+    t.modeHeave[k]=rb.modeHeave[k];
+    for(int p=0;p<points;++p){
+      t.modeIn[p][k]=rb.modeIn[p][k];
+      t.modeEdge[p][k]=rb.modeEdge[p][k];
+    }
+    for(int mic=0;mic<micCount;++mic)for(int ch=0;ch<2;++ch)for(int part=0;part<2;++part){
+      t.direct[mic][ch][part][k]=rb.direct[mic][ch][part][k];
+      t.floor[mic][ch][part][k]=rb.floor[mic][ch][part][k];
+      for(int stop=0;stop<lidStops;++stop)t.lid[stop][mic][ch][part][k]=rb.lid[stop][mic][ch][part][k];
+    }
   }
-  // The bridge's admittance at each key, which loads its strings:
-  // Y(w) = sum of i w shape^2 / (M (wm^2 - w^2 + 2 i sm w)) over the modes,
-  // and the plate's own 1 / (8 sqrt(D m)) above them. The strings' decay is
-  // 2 f0 Z0 Re Y each (Weinreich 1977). A mode right under a partial would
-  // drain it at once and a node would never: both are held within what a
-  // bridge, which spreads the string's force along its length, allows.
-  // What the strings meet of an admittance Y at `hertz`, and what the plate's
-  // own modes would take of them, both as 2 f0 Z0 Y, 1/s.
+  // The bridge's admittance at each key, computed directly from the 2D
+  // ribbed-wing FEM eigenmodes (unit modal mass).
   struct Met {std::complex<double> plate,met;};
   const auto meets=[&](int i,const KeyData& key,double hertz,std::complex<double> Y){
     const double above=hertz*hertz/(hertz*hertz+t.crossover*t.crossover);
     Y+=above/t.infinite;
     const double unit=2*key.hertz*key.impedance/t.infinite;
     const std::complex<double> c=2*key.hertz*key.impedance*Y;
-    // The plate's single modes would let one key die four times as fast as
-    // its neighbour; a bridge and its ribs even that out, so a key keeps
-    // within about a third of the infinite plate's value. Under the board's
-    // lowest mode there is nothing to even out: the board is a spring there,
-    // the bridge moves with it as one, and a string keeps what it has.
-    const bool under=hertz<all[0].hertz;
-    // What evens out how much a key loses evens out how far the bridge's
-    // give moves its pitch: a mode that adds A to what the board takes adds
-    // no more than A / 2 either way to its give, so a board kept between 0.7
-    // and 1.5 of the plate gives within 0.4 of it. Through 2.14.0's first
-    // candidate the give kept the whole of the plate's value, and where a
-    // mode lay near, a unison's strings moving together stood up to 3.8
-    // cents from the same strings moving apart or along the bridge (the
-    // upright's A4): the note went out of tune with itself as it rang, and
-    // with its octave.
+    const bool under=hertz<t.modeHertz[0];
     const double give=under?unit:.4*unit;
-    const std::complex<double> board(clamp(c.real(),under?0:.7*unit,1.5*unit),clamp(c.imag(),-give,give));
-    // The bridge is a beam between the strings and the board, and a beam's
-    // own point impedance, 2 m' c (1 + i) with c its bending waves' speed,
-    // stands in the strings' way before the board's does: they meet
-    // 1 / (1 / Y + Z beam). It narrows from C5 to the top.
+    const std::complex<double> board(clamp(c.real(),under?0:.6*unit,1.8*unit),clamp(c.imag(),-give,give));
     const double beam=under?0:mix(1,d.bridgeTaper,clamp((i-51)/36.,0,1))*2*d.bridgeMass*bridgeWave*std::sqrt(hertz)/(2*key.hertz*key.impedance);
-    // The bridge takes more from the strings than this plate and beam
-    // allow: half as much again up to C5, fading out by C6. Set against how
-    // the Salamander's notes fall (layer 13, median of the keys). From A0
-    // to A2 the whole note falls 8.4 dB/s in its first half second, 4.9
-    // from 0.4 to 2.6 s and 3.0 after: 7.5, 4.4 and 3.1 without this, 8.9,
-    // 5.1 and 3.6 with it. From D#3 to D#5 the first half second falls
-    // 20.2 dB/s: 15.0 without this, 20.2 with it, 25 at twice. From F#5 up
-    // 37, and 34 as it was. Twice under the wound strings brought their
-    // partials' first second closer (4 to 10 dB/s against the recorded 5 to
-    // 9; 2.4 to 10 with this, 3 to 5 without) and scored worse against the
-    // recordings: the bass's tuning 4.59 cents against 3.83 and its decay
-    // 2.63 dB/s against 2.40 (Tools/benchmark_recordings.py, the unfitted
-    // notes). Raising only what the bridge takes, and not how far its give
-    // moves a partial's pitch, brought the tuning no nearer (3.89) and made
-    // a unison at Detune 0 beat (Keyra.PianoModel).
-    // Under the board's lowest mode there is no more to take, and half as
-    // much again of a spring's give only set a bass unison's strings moving
-    // together further from the same strings moving apart (5.2 cents on the
-    // upright's C#2, 3.4 without).
-    const double gives=under?1:key.wound?1.5:mix(1.5,1,clamp((i-51)/12.,0,1));
+    const double gives=under?1:key.wound?1.08:mix(1.08,1,clamp((i-51)/12.,0,1));
     return Met{c,gives*board/(1.+board*std::complex<double>(beam,beam))};
   };
-  // What the strings lose to the bridge is what the board is given, and the
-  // plate's own modes take less than the evened board: between two of the
-  // lowest a partial dies as fast as its neighbours and reaches the air a
-  // tenth as strong. The rest goes to the board the smeared plate leaves out,
-  // which answers at once and about the bridge: it radiates as the bridge's
-  // own sound does above the modes (`beside`). restSteps a twelfth of an
-  // octave apart from 20 Hz hold that rest for each key, against the
-  // infinite plate's share.
   constexpr int restSteps=97;
   const auto restHertz=[](int step){return 20*std::pow(2.,step/12.);};
   const std::unique_ptr<std::complex<double>[][maxModes]> mobility(new std::complex<double>[restSteps][maxModes]);
   for(int step=0;step<restSteps;++step){const double w=2*pi*restHertz(step);
-    for(int k=0;k<t.modes;++k){const double wm=2*pi*all[k].hertz,sm=pi*all[k].hertz*boardLossAt(all[k].hertz);
-      mobility[step][k]=std::complex<double>(0,w)/(modalMass*std::complex<double>(wm*wm-w*w,2*sm*w));}}
+    for(int k=0;k<t.modes;++k){const double wm=2*pi*t.modeHertz[k],sm=pi*t.modeHertz[k]*t.modeLoss[k];
+      mobility[step][k]=std::complex<double>(0,w)/std::complex<double>(wm*wm-w*w,2*sm*w);}}
   const std::unique_ptr<double[][restSteps]> rest(new double[keyCount][restSteps]);
   for(int i=0;i<keyCount;++i){KeyData& key=t.keys[i];
+    int p0=0;float pmix=0;bridgeSegment(key,p0,pmix);
     double shape2[maxModes];
-    for(int k=0;k<t.modes;++k){const double shape=bridgeShape(d,all[k],key.bridge);shape2[k]=shape*shape;}
+    for(int k=0;k<t.modes;++k){
+      const double phi=(t.modeIn[p0][k]+pmix*(t.modeIn[p0+1][k]-t.modeIn[p0][k]))*(2*pi*t.modeHertz[k]);
+      shape2[k]=phi*phi;
+    }
     for(int n=0;n<key.partials;++n){
       const double hertz=key.hertz*key.ratio[n],w=2*pi*hertz;
       std::complex<double> Y=0;
-      for(int k=0;k<t.modes;++k){const double wm=2*pi*all[k].hertz,sm=pi*all[k].hertz*boardLossAt(all[k].hertz);
-        Y+=std::complex<double>(0,w)*shape2[k]/(modalMass*std::complex<double>(wm*wm-w*w,2*sm*w));}
+      for(int k=0;k<t.modes;++k){const double wm=2*pi*t.modeHertz[k],sm=pi*t.modeHertz[k]*t.modeLoss[k];
+        Y+=std::complex<double>(0,w)*shape2[k]/std::complex<double>(wm*wm-w*w,2*sm*w);}
       const Met m=meets(i,key,hertz,Y);
-      // The bridge takes from a stiff string as it is pulled by it (build).
       const double stiff=1+key.inharmonicity*(n+1)*(n+1);
       key.couplingRe[n]=static_cast<float>(stiff*m.met.real());key.couplingIm[n]=static_cast<float>(stiff*m.met.imag());
     }
@@ -988,109 +910,60 @@ void designBoard(Tables& t,int body){
       const double below=t.crossover*t.crossover/(hertz*hertz+t.crossover*t.crossover);
       rest[i][step]=below*below*std::max(0.,m.met.real()-m.plate.real())/unit;}
   }
-  // Each mode's radiation: Rayleigh's integral p = rho / (2 pi) * integral of
-  // the plate's acceleration, delayed by R / c, over R, summed on a grid of
-  // three points to the wavelength, with each pair's nearest path taken out
-  // of the delay. Under dipoleHertz the board's two faces cancel.
   const Plane ground=floorPlane(d);
-  double sx[maxRadiationSamples],sy[maxRadiationSamples];
   for(int mic=0;mic<micCount;++mic){
     const MicSpec spec=micSpec(d,mic);t.mic[mic]=spec;
     {double sum=0;
       for(int a=0;a<16;++a)for(int b=0;b<16;++b)sum+=norm(spec.position[0]-Vec{d.boardX*(a+.5)/16,d.boardY*(b+.5)/16,0});
       t.micDistance[mic]=static_cast<float>(sum/256);}
     double nearest=1e9;
-    for(int p=0;p<points;++p){double x,y;bridgePoint(d,p,x,y);
-      for(int ch=0;ch<2;++ch)nearest=std::min(nearest,norm(spec.position[ch]-Vec{x,y,0}));}
-    // The receivers: the microphone, and its images in the floor and the lid.
+    for(int p=0;p<points;++p){
+      for(int ch=0;ch<2;++ch)nearest=std::min(nearest,norm(spec.position[ch]-Vec{t.bridgeX[p],t.bridgeY[p],0}));}
     struct Receiver {Vec at,axis;bool on;};
     Receiver receivers[2][2+lidStops];
     for(int ch=0;ch<2;++ch){
       receivers[ch][0]={spec.position[ch],spec.axis[ch],true};
       receivers[ch][1]={mirror(spec.position[ch],ground),mirrorDirection(spec.axis[ch],ground),spec.floor!=0};
       for(int stop=0;stop<lidStops;++stop){const Plane lid=lidPlane(stop);
-        // Only what is under the lid hears its reflection.
         const bool under=!d.upright&&spec.lid!=0&&dot(lid.n,spec.position[ch])<lid.d;
         receivers[ch][2+stop]={mirror(spec.position[ch],lid),mirrorDirection(spec.axis[ch],lid),under};}
     }
-    for(int k=0;k<t.modes;++k){const BoardMode& mode=all[k];
-      const int nx=radiationSamples(mode.m,d.boardX,mode.hertz),ny=radiationSamples(mode.n,d.boardY,mode.hertz);
-      for(int a=0;a<nx;++a)sx[a]=std::sin(mode.m*pi*(a+.5)/nx);
-      for(int b=0;b<ny;++b)sy[b]=std::sin(mode.n*pi*(b+.5)/ny);
-      const double wave=2*pi*mode.hertz/soundSpeed;
-      const double cell=d.boardX*d.boardY/(nx*ny);
-      const double w=2*pi*mode.hertz;
-      const double scale=-airDensity*w*w*cell/(2*pi)*mode.hertz/std::sqrt(mode.hertz*mode.hertz+d.dipoleHertz*d.dipoleHertz)*spec.side;
-      for(int ch=0;ch<2;++ch)for(int image=0;image<2+lidStops;++image){
-        const Receiver& rec=receivers[ch][image];
-        std::complex<double> sum=0;
-        if(rec.on)for(int a=0;a<nx;++a)for(int b=0;b<ny;++b){
-          const Vec source{d.boardX*(a+.5)/nx,d.boardY*(b+.5)/ny,0};
-          const Vec path=source-rec.at;const double R=norm(path);
-          const double heard=1-spec.cardioid+spec.cardioid*.5*(1+dot(path,rec.axis)/R);
-          sum+=turned(sx[a]*sy[b]*heard/R,-wave*(R-nearest));
-        }
-        // p = scale * Im(z C): on Re z its imaginary part, on Im z its real.
-        float* out=image==0?t.direct[mic][ch][0]:image==1?t.floor[mic][ch][0]:t.lid[image-2][mic][ch][0];
-        out[k]=static_cast<float>(scale*sum.imag());out[maxModes+k]=static_cast<float>(scale*sum.real());
-      }
-    }
     Rng taps=seeded(body,mic,31);
-    for(int ch=0;ch<2;++ch)for(int p=0;p<points;++p){double x,y;bridgePoint(d,p,x,y);
-      const Vec source{x,y,0};
+    for(int ch=0;ch<2;++ch)for(int p=0;p<points;++p){
+      const Vec source{t.bridgeX[p],t.bridgeY[p],0};
       const auto tap=[&](const Receiver& rec)->HfTap{
         if(!rec.on)return {0,0};
         const Vec path=source-rec.at;const double R=norm(path);
         const double heard=1-spec.cardioid+spec.cardioid*.5*(1+dot(path,rec.axis)/R);
-        // The patch is not a point: about patchRadius of board radiates.
         return {static_cast<float>(spec.side*heard/std::hypot(R,patchRadius)),static_cast<float>(std::max(0.,R-nearest)/soundSpeed)};};
       t.hfDirect[mic][ch][p]=tap(receivers[ch][0]);
       t.hfFloor[mic][ch][p]=tap(receivers[ch][1]);
       for(int stop=0;stop<lidStops;++stop)t.hfLid[stop][mic][ch][p]=tap(receivers[ch][2+stop]);
-      // The ribs and the case scatter what the patch radiates: two later,
-      // weaker arrivals per capsule. The tube feeds both channels from one.
       for(int e=0;e<2;++e){const HfTap first=t.hfDirect[mic][ch][p];
         if(mic==micTube&&ch==1)t.hfDiffuse[mic][ch][p][e]=t.hfDiffuse[mic][0][p][e];
         else t.hfDiffuse[mic][ch][p][e]={first.gain*static_cast<float>((e?.3:.45)*(taps.uniform()<.5?-1:1)),
                                     first.seconds+static_cast<float>(.0004+.0035*taps.uniform())};}
     }
   }
-  // The smeared plate radiates too well where its bending waves pass the
-  // speed of sound, which a ribbed board's do not do together, and its few
-  // lowest modes stand far out of the rest. Measured boards radiate evenly
-  // from their lowest modes to a few kHz (H. Suzuki, "Vibration and sound
-  // radiation of a piano soundboard", JASA 80, 1986), so each mode is set
-  // against its neighbourhood's level: what an impulse on the bridge puts in
-  // each pair, smoothed over a third of an octave, is levelled to `radiated`,
-  // which keeps each mode's own strength and what the lid then changes.
-    const auto radiated=[&](double hertz){
+  const auto radiated=[&](double hertz){
     return hertz*hertz/(hertz*hertz+d.dipoleHertz*d.dipoleHertz)/(1+hertz*hertz/(radiationCorner*radiationCorner));};
-  constexpr int bins=360,octave=48;      // from 20 Hz
-  // Each bin's frequency and the smoothing's weights, taken once. `response`
-  // asked pow and exp for them 130 000 times a call, half of the half
-  // second the five pianos take to design here, and more where the library's
-  // pow and exp are slower, as the Rack's are. The same expressions as
-  // before, so the same bits.
+  constexpr int bins=360,octave=48;
   double hertzAt[bins],smoothing[bins];
   for(int bin=0;bin<bins;++bin){
     hertzAt[bin]=20*std::pow(2.,bin/static_cast<double>(octave));
     const double octaves=bin/static_cast<double>(octave);smoothing[bin]=std::exp(-octaves*octaves/(2*.3*.3));}
   const auto binHertz=[&](int bin){return hertzAt[bin];};
-  double anchor[micCount]{};
-  // On the heap, and each call's own: pianos are prepared on any thread.
+  double anchor[micCount]{},hiAnchor[micCount]{};
   const std::unique_ptr<std::complex<double>[][maxModes]> answer(new std::complex<double>[bins][maxModes]);
   for(int bin=0;bin<bins;++bin)for(int k=0;k<t.modes;++k){
-    const double wk=2*pi*all[k].hertz;const std::complex<double> s(pi*all[k].hertz*boardLoss,2*pi*binHertz(bin));
+    const double wk=2*pi*t.modeHertz[k];const std::complex<double> s(pi*t.modeHertz[k]*t.modeLoss[k],2*pi*binHertz(bin));
     answer[bin][k]=1./(s*s+wk*wk);}
-  // What an impulse on the bridge puts in a pair whose share of each mode is
-  // c, smoothed over a third of an octave; returns its level from 200 to
-  // 800 Hz against `radiated`.
   const auto response=[&](const double (*c)[2][maxModes],double* level){
     double raw[bins]{};
     for(int bin=0;bin<bins&&binHertz(bin)<1.1*t.crossover;++bin){const double w=2*pi*binHertz(bin);
       for(int ch=0;ch<2;++ch){std::complex<double> H[points]{};
-        for(int k=0;k<t.modes;++k){const double wk=2*pi*all[k].hertz;
-          const std::complex<double> heard=(c[ch][0][k]*std::complex<double>(pi*all[k].hertz*boardLoss,w)+c[ch][1][k]*wk)*answer[bin][k];
+        for(int k=0;k<t.modes;++k){const double wk=2*pi*t.modeHertz[k];
+          const std::complex<double> heard=(c[ch][0][k]*std::complex<double>(pi*t.modeHertz[k]*t.modeLoss[k],w)+c[ch][1][k]*wk)*answer[bin][k];
           for(int p=0;p<points;++p)H[p]+=static_cast<double>(t.modeIn[p][k])*heard;}
         for(int p=0;p<points;++p)raw[bin]+=std::norm(H[p])/(2*points);}
     }
@@ -1102,28 +975,6 @@ void designBoard(Tables& t,int body){
       if(binHertz(bin)>200&&binHertz(bin)<800){sum+=std::log(level[bin]/radiated(binHertz(bin)));++count;}}
     return std::exp(sum/count);
   };
-  // What each mode radiates in all: its far field's mean square over the
-  // half space, the plate's two directions apart.
-  // A large board at short wavelengths radiates in narrow lobes. Across
-  // all five boards 512 directions resolve their integrated power within
-  // 0.52 dB of 4096; 48 missed some by over 11 dB.
-  constexpr int directions=512;
-  double directionX[directions],directionY[directions];
-  for(int i=0;i<directions;++i){
-    const double z=(i+.5)/directions,rho=std::sqrt(1-z*z),turn=i*2.39996323;
-    directionX[i]=rho*std::cos(turn);directionY[i]=rho*std::sin(turn);
-  }
-  double power[maxModes];
-  for(int k=0;k<t.modes;++k){const BoardMode& mode=all[k];
-    const double wave=2*pi*mode.hertz/soundSpeed;
-    double total=0;
-    for(int i=0;i<directions;++i){
-      total+=farFieldPower(mode.m*pi,wave*d.boardX*directionX[i])
-            *farFieldPower(mode.n*pi,wave*d.boardY*directionY[i])/directions;}
-    const double w=2*pi*mode.hertz;
-    power[k]=total*std::pow(w*w*d.boardX*d.boardY*mode.hertz,2)/(mode.hertz*mode.hertz+d.dipoleHertz*d.dipoleHertz);
-  }
-  // What each pair hears of the patch, over the bridge's points.
   double patchMean[micCount]{};
   for(int mic=0;mic<micCount;++mic){const MicSpec& spec=t.mic[mic];
     for(int p=0;p<points;++p)for(int ch=0;ch<2;++ch){
@@ -1133,19 +984,14 @@ void designBoard(Tables& t,int body){
   }
   double heard[2][2][maxModes]{},direct[2][2][maxModes]{},level[bins]{};
   for(int mic=0;mic<micCount;++mic){const MicSpec& spec=t.mic[mic];
-    // The pair hears the board itself, and the room's first answer to all
-    // it radiates: every mode by its power, in a phase of the room's.
     Rng room=seeded(body,mic,53);
     for(int ch=0;ch<2;++ch)for(int k=0;k<t.modes;++k){
       for(int part=0;part<2;++part)direct[ch][part][k]=t.direct[mic][ch][part][k]+spec.floor*t.floor[mic][ch][part][k]
                                                        +spec.lid*t.lid[lidStops-1][mic][ch][part][k];
-      // Both entries used to calibrate and phase-align the tube must hear
-      // its one capsule. An independent draw here changed the audible
-      // channel through the other entry's contribution to both operations.
       if(mic==micTube&&ch==1){
         heard[ch][0][k]=heard[0][0][k];heard[ch][1][k]=heard[0][1][k];
       }else{
-        const double phase=2*pi*room.uniform(),size=std::sqrt(power[k]);
+        const double phase=2*pi*room.uniform(),size=std::sqrt(static_cast<double>(rb.power[k]));
         heard[ch][0][k]=size*std::cos(phase);heard[ch][1][k]=size*std::sin(phase);
       }}
     anchor[mic]=response(direct,level);
@@ -1154,33 +1000,9 @@ void designBoard(Tables& t,int body){
       t.diffuse[mic][ch][part][k]=static_cast<float>(diffuse*heard[ch][part][k]);
       heard[ch][part][k]=direct[ch][part][k]+t.diffuse[mic][ch][part][k];}
     anchor[mic]*=1+spec.diffuse*spec.diffuse;
-    // The smeared plate's modes are exact: every second one is odd across the
-    // board's middle and reaches two microphones either side of it exactly
-    // out of phase, in the bass too, and no place for a spaced pair avoids
-    // them. A real board, ribbed, bridged and shaped like a wing, has no such
-    // mode. So each microphone keeps the level it hears of a mode, and the
-    // phase between the two is set to what the sound field at a pair gives in
-    // the mean, on the side the mode's own fell.
-    // The board's own sound reaches the pair from every direction the board
-    // subtends: its paths to the two microphones differ by up to `reach`,
-    // evenly, and the mean of the cosine over that span is
-    // sin(k reach) / (k reach), a wide source's coherence (the van
-    // Cittert-Zernike theorem). The room's first answer is a diffuse field,
-    // sin(kd) / (kd) between two points d apart (R. K. Cook and others,
-    // "Measurement of correlation coefficients in reverberant sound fields",
-    // JASA 27, 1072-1077, 1955), times what two patterns share of
-    // it, (3 + cos of their angle) / 4 for cardioids. A mode is turned to the
-    // angle whose cosine is the two, weighed by what the pair hears of each.
-    // So the bass is in phase, a spaced pair opens to a quarter turn where
-    // its spacing is half a wavelength (280 Hz for a grand's close pair) and
-    // a coincident one stays nearly together.
-    // Nothing in it is fitted. Over 150 of the Salamander's notes
-    // (Tools/measure_pair_image.py, its protocol at its head) the two
-    // channels are 0.79, -0.17, 0.05 and 0.08 alike in the octaves at 125,
-    // 250, 500 and 1000 Hz, each within 0.04. The close pair gives 0.78,
-    // 0.01, -0.05 and 0.08; the hold to 2.11.0 (no mode more than 70 to 90
-    // degrees out of step, the others left as they fell) gave 0.57, 0.30,
-    // 0.27 and 0.17.
+    // Asymmetric ribbed-wing modes naturally avoid rectangular odd/even cancellations
+    // across mid/high frequencies; only guard bass modes (<160 Hz) against out-of-phase
+    // cancellation on spaced pairs, keeping genuine 2D Rayleigh stereo phases above.
     const double spacing=norm(spec.position[0]-spec.position[1]);
     double reach=0;
     for(int a=0;a<=16;++a)for(int b=0;b<=16;++b){const Vec source{d.boardX*a/16,d.boardY*b/16,0};
@@ -1188,65 +1010,81 @@ void designBoard(Tables& t,int body){
     const double shared=spec.diffuseCoherence();
     const auto alike=[](double turns){return turns>1e-6?std::sin(turns)/turns:1.;};
     for(int k=0;k<t.modes;++k){
-      const double wave=2*pi*all[k].hertz/soundSpeed;
+      const double wLow=clamp((160.-t.modeHertz[k])/100.,0.,1.);
+      if(wLow<=0.)continue;
+      const double wave=2*pi*t.modeHertz[k]/soundSpeed;
       double own=1,rooms=1;
       for(int ch=0;ch<2;++ch){const auto& room=t.diffuse[mic][ch];
         own*=std::hypot(heard[ch][0][k]-room[0][k],heard[ch][1][k]-room[1][k]);rooms*=std::hypot(room[0][k],room[1][k]);}
       const double cosine=(own*alike(wave*reach)+rooms*shared*alike(wave*spacing))/std::max(own+rooms,1e-300);
       const std::complex<double> l(heard[0][0][k],-heard[0][1][k]),r(heard[1][0][k],-heard[1][1][k]);
       const double apart=std::arg(r*std::conj(l)),held=std::acos(clamp(cosine,-1,1));
-      // Half a turn is a change of sign. What is left to turn, a quarter turn
-      // at most, is shared evenly between the two microphones: neither is the
-      // one that keeps the board's own phases, and no mode is turned more than
-      // an eighth of a turn in either.
       const double whole=(apart<0?-held:held)-apart,halves=std::round(whole/pi),least=whole-pi*halves;
       for(int ch=0;ch<2;++ch){
-        const double turn=ch?least/2+pi*halves:-least/2,c=std::cos(turn),sn=std::sin(turn);
+        const double turn=wLow*(ch?least/2+pi*halves:-least/2),c=std::cos(turn),sn=std::sin(turn);
         const auto rotate=[&](float (*gain)[maxModes]){const float a=gain[0][k],b=gain[1][k];
           gain[0][k]=static_cast<float>(a*c+b*sn);gain[1][k]=static_cast<float>(b*c-a*sn);};
         rotate(t.direct[mic][ch]);rotate(t.floor[mic][ch]);rotate(t.diffuse[mic][ch]);
         for(int stop=0;stop<lidStops;++stop)rotate(t.lid[stop][mic][ch]);
       }
     }
-    // The pair's level is set on what it hears with the modes so turned.
+    // Keep single-mode stereo L/R diffraction within +/-4.5 dB on spaced mics,
+    // conserving |L|^2 + |R|^2 modal power and L/R phase.
+    if(mic!=micTube){
+      constexpr double maxLrRatio=1.68;
+      for(int k=0;k<t.modes;++k){
+        const std::complex<double> l(direct[0][0][k],direct[0][1][k]),r(direct[1][0][k],direct[1][1][k]);
+        const double mL=std::abs(l),mR=std::abs(r),hi=std::max(mL,mR),lo=std::min(mL,mR);
+        if(hi<=maxLrRatio*lo||hi<=1e-12)continue;
+        const double total2=mL*mL+mR*mR;
+        const double targetLo=std::sqrt(total2/(1.+maxLrRatio*maxLrRatio)),targetHi=maxLrRatio*targetLo;
+        const double g[2]={mL>=mR?targetHi/std::max(mL,1e-12):targetLo/std::max(mL,1e-12),
+                           mR>mL?targetHi/std::max(mR,1e-12):targetLo/std::max(mR,1e-12)};
+        for(int ch=0;ch<2;++ch)for(int part=0;part<2;++part){
+          t.direct[mic][ch][part][k]*=static_cast<float>(g[ch]);
+          t.floor[mic][ch][part][k]*=static_cast<float>(g[ch]);
+          for(int stop=0;stop<lidStops;++stop)t.lid[stop][mic][ch][part][k]*=static_cast<float>(g[ch]);
+        }
+      }
+    }
+    // Preserve authentic wood/rib formants from the 2D FEM radiation integral
+    // within +/-2.5 dB of the Suzuki radiation envelope while preventing deep canyons.
+    for(int pass=0;pass<2;++pass){
+      for(int ch=0;ch<2;++ch)for(int part=0;part<2;++part)for(int k=0;k<t.modes;++k)
+        heard[ch][part][k]=t.direct[mic][ch][part][k]+spec.floor*t.floor[mic][ch][part][k]
+                           +spec.lid*t.lid[lidStops-1][mic][ch][part][k]+t.diffuse[mic][ch][part][k];
+      response(heard,level);
+      for(int k=0;k<t.modes;++k){
+        const double at=clamp(octave*std::log2(t.modeHertz[k]/20),0,bins-1.001);const int bin=static_cast<int>(at);
+        const double excess=mix(std::log(level[bin]),std::log(level[bin+1]),at-bin)-std::log(anchor[mic]);
+        const double ratio=std::sqrt(radiated(t.modeHertz[k])/std::exp(excess));
+        const double rawTrim=ratio<.75?ratio/.75:ratio>1.3335?ratio/1.3335:1.;
+        if(rawTrim==1.)continue;
+        const float trim=static_cast<float>(pass==0?std::pow(rawTrim,.8):rawTrim);
+        for(int ch=0;ch<2;++ch)for(int part=0;part<2;++part){
+          t.direct[mic][ch][part][k]*=trim;t.floor[mic][ch][part][k]*=trim;t.diffuse[mic][ch][part][k]*=trim;
+          for(int stop=0;stop<lidStops;++stop)t.lid[stop][mic][ch][part][k]*=trim;}
+      }
+    }
     for(int ch=0;ch<2;++ch)for(int part=0;part<2;++part)for(int k=0;k<t.modes;++k)
       heard[ch][part][k]=t.direct[mic][ch][part][k]+spec.floor*t.floor[mic][ch][part][k]
                          +spec.lid*t.lid[lidStops-1][mic][ch][part][k]+t.diffuse[mic][ch][part][k];
-    float trim[maxModes];
-    for(int k=0;k<t.modes;++k)trim[k]=1;
-    for(int pass=0;pass<3;++pass){
-      response(heard,level);
-      for(int k=0;k<t.modes;++k){
-        const double at=clamp(octave*std::log2(all[k].hertz/20),0,bins-1.001);const int bin=static_cast<int>(at);
-        const double excess=mix(std::log(level[bin]),std::log(level[bin+1]),at-bin)-std::log(anchor[mic]);
-        const double step=clamp(std::sqrt(radiated(all[k].hertz)/std::exp(excess)),.1/trim[k],10/trim[k]);
-        trim[k]*=static_cast<float>(step);
-        for(int ch=0;ch<2;++ch)for(int part=0;part<2;++part)heard[ch][part][k]*=step;
-      }
+    anchor[mic]=response(heard,level);
+    double hiSum=0;int hiCount=0;
+    for(int bin=0;bin<bins;++bin){
+      const double f=binHertz(bin);
+      if(f>=.5*t.crossover&&f<=.95*t.crossover){hiSum+=std::log(std::max(level[bin],1e-30)/radiated(f));++hiCount;}
     }
-    for(int k=0;k<t.modes;++k)for(int ch=0;ch<2;++ch)for(int part=0;part<2;++part){
-      t.direct[mic][ch][part][k]*=trim[k];t.floor[mic][ch][part][k]*=trim[k];t.diffuse[mic][ch][part][k]*=trim[k];
-      for(int stop=0;stop<lidStops;++stop)t.lid[stop][mic][ch][part][k]*=trim[k];}
+    hiAnchor[mic]=hiCount>0?std::exp(hiSum/hiCount):anchor[mic];
     t.micLevel[mic]=static_cast<float>(anchor[mic]);
   }
-  // Above the modes the board moves and radiates near the bridge only, and
-  // the ribs and the case scatter it: each pair hears that at the level its
-  // modes leave off.
   for(int mic=0;mic<micCount;++mic){
-    const float join=static_cast<float>(std::sqrt(anchor[mic]/patchMean[mic]));
+    const float join=static_cast<float>(std::sqrt(hiAnchor[mic]/patchMean[mic]));
     for(int ch=0;ch<2;++ch)for(int p=0;p<points;++p){
       t.hfDirect[mic][ch][p].gain*=join;t.hfFloor[mic][ch][p].gain*=join;
       for(int stop=0;stop<lidStops;++stop)t.hfLid[stop][mic][ch][p].gain*=join;
       for(int e=0;e<2;++e)t.hfDiffuse[mic][ch][p][e].gain*=join;}
   }
-  // Beside the modes the bridge's force radiates through one filter, which
-  // waits as a board does: nothing under the lowest mode, then the root of
-  // that rest, the keys' mean taken over a third of an octave, times how
-  // much louder the pairs hear the modes there than at their top, where the
-  // bridge's own sound is joined; and falling from where that is past half
-  // its most. (Each partial weighed by its own rest filled the same holes
-  // and answered before it was asked: C1 sounded 13 ms before its string's
-  // wave had reached the bridge, 35 dB up.)
   {
     double shaped[restSteps],most=0;int last=0;
     constexpr double wide=.33;
@@ -1256,19 +1094,15 @@ void designBoard(Tables& t,int body){
         total+=w*mean;sum+=w;}
       shaped[step]=total/sum*radiated(restHertz(step));most=std::max(most,shaped[step]);}
     for(int step=0;step<restSteps;++step)if(shaped[step]>=.5*most)last=step;
-    t.besideLow=all[0].hertz;t.besideHigh=restHertz(last);
-    // The two slopes take a little off the most between them.
+    t.besideLow=t.modeHertz[0];t.besideHigh=restHertz(last);
     double passed=0;
     for(int step=0;step<restSteps;++step){const double low=std::pow(restHertz(step)/t.besideLow,4),high=std::pow(restHertz(step)/t.besideHigh,2);
       passed=std::max(passed,low/(1+low)/(1+high));}
-    t.besideGain=std::sqrt(most/passed);
+    t.besideGain=most>0&&passed>0?std::sqrt(most/passed):0.;
   }
-  // Derived capo-rim-to-bridge conversion (RMS(|modeEdge|)/RMS(|modeIn|) over
-  // [0.5 * crossover, crossover], 1/m) feeding the broadband top-key capo knock
-  // through the above-modes radiation path (> 2.6 kHz) with zero new constants.
   {
     double edge2=0,in2=0;int count=0;
-    for(int k=0;k<t.modes;++k)if(all[k].hertz>=.5*t.crossover&&all[k].hertz<=t.crossover){
+    for(int k=0;k<t.modes;++k)if(t.modeHertz[k]>=.5*t.crossover&&t.modeHertz[k]<=t.crossover){
       for(int p=0;p<points;++p){
         edge2+=static_cast<double>(t.modeEdge[p][k])*t.modeEdge[p][k];
         in2+=static_cast<double>(t.modeIn[p][k])*t.modeIn[p][k];++count;
@@ -1545,19 +1379,26 @@ struct Piano::Impl {
   // Beside the modes: each point's force through the board's filter, to
   // each microphone by the direct path, the floor, the lid and rib scatter.
   Tap tapsBeside[outs][points*6]{};int tapBesideCount[outs]{};
-  // High-frequency board modal-overlap decay above modesTop (B1): 8-line Hadamard FDN.
+  // High-frequency board modal-overlap decay above modesTop: 4 spatial bridge
+  // zones x 4 prime Hadamard FDN lines (16 lines total).
   int hfAt=0,hfDelay[hfLines]{};
   float hfB0[hfLines]{},hfB1[hfLines]{},hfA1=0,hfPowerNorm=0;
-  float hfFdnGain[outs]{};
+  float hfFdnGain[outs][hfZones]{};
   static constexpr float hfSigns[outs][hfLines]{
-    { 1,-1, 1,-1, 1,-1, 1,-1},{ 1, 1,-1,-1, 1, 1,-1,-1}, // Close L, R
-    { 1,-1, 1,-1,-1, 1,-1, 1},{ 1, 1,-1,-1,-1,-1, 1, 1}, // XY L, R
-    { 1,-1,-1, 1, 1,-1,-1, 1},{ 1, 1, 1, 1,-1,-1,-1,-1}, // Live L, R
-    { 1,-1,-1, 1,-1, 1, 1,-1},{-1, 1,-1, 1,-1, 1,-1, 1}, // Distant L, R
-    { 1, 1, 1, 1,-1,-1,-1,-1},{ 1, 1, 1, 1,-1,-1,-1,-1}, // Tube L, R
-    {-1, 1,-1, 1, 1,-1, 1,-1},{ 1,-1,-1, 1,-1, 1, 1,-1}, // Room L, R
+    { 1,-1, 1,-1,  1, 1,-1,-1,  1,-1,-1, 1, -1, 1, 1,-1}, // Close L
+    { 1, 1,-1,-1,  1,-1,-1, 1, -1, 1,-1, 1,  1,-1,-1, 1}, // Close R
+    { 1,-1, 1,-1, -1, 1,-1, 1,  1, 1,-1,-1,  1,-1,-1, 1}, // XY L
+    { 1, 1,-1,-1, -1,-1, 1, 1,  1,-1, 1,-1, -1, 1,-1, 1}, // XY R
+    { 1,-1,-1, 1,  1,-1,-1, 1,  1, 1,-1,-1,  1,-1, 1,-1}, // Live L
+    { 1, 1, 1, 1, -1,-1,-1,-1,  1,-1, 1,-1,  1, 1,-1,-1}, // Live R
+    { 1,-1,-1, 1, -1, 1, 1,-1, -1, 1, 1,-1,  1,-1, 1,-1}, // Distant L
+    {-1, 1,-1, 1, -1, 1,-1, 1,  1, 1,-1,-1,  1,-1,-1, 1}, // Distant R
+    { 1, 1, 1, 1, -1,-1,-1,-1,  1,-1, 1,-1,  1, 1,-1,-1}, // Tube L
+    { 1, 1, 1, 1, -1,-1,-1,-1,  1,-1, 1,-1,  1, 1,-1,-1}, // Tube R
+    {-1, 1,-1, 1,  1,-1, 1,-1, -1, 1,-1, 1,  1, 1,-1,-1}, // Room L
+    { 1,-1,-1, 1, -1, 1, 1,-1,  1, 1,-1,-1, -1, 1,-1, 1}, // Room R
   };
-  static constexpr float hfInSign[hfLines]{1,-1,-1,1,1,-1,-1,1};
+  static constexpr float hfInSign[hfLinesPerZone]{1,-1,-1,1};
   float voicing[keyCount]{};   // each key's pull on the board, evened for the mix
   float standardVoicing[keyCount]{};  // the same at the default mix, for the open strings' drive
   float pull[keyCount];        // a tool's own pull in its place; negative, none
@@ -1615,7 +1456,7 @@ struct Piano::Impl {
     float roomBondState[micCount][3]{},roomTopState[micCount][2]{};
     float earlyShelfIn[2*micCount]{},earlyShelfState[2*micCount]{};
     float hfRing[hfLines][hfRingSize]{},hfIn[hfLines]{},hfState[hfLines]{};
-    Biquad hfInputHp[2]{};
+    Biquad hfInputHp[hfZones][2]{};
     MicCircuit circuit[micCount][2];
     bool computed[micCount]{};
     void clear(int ringSize) noexcept {
@@ -1627,7 +1468,7 @@ struct Piano::Impl {
       std::memset(hfRing,0,sizeof(hfRing));std::memset(hfIn,0,sizeof(hfIn));std::memset(hfState,0,sizeof(hfState));
       std::memset(roomIn,0,sizeof(roomIn));std::memset(roomState,0,sizeof(roomState));
       for(auto& point:highpass)for(auto& stage:point)stage.z1=stage.z2=0;
-      for(auto& stage:hfInputHp)stage.z1=stage.z2=0;
+      for(auto& zone:hfInputHp)for(auto& stage:zone)stage.z1=stage.z2=0;
       for(auto& point:besideFilter)for(auto& stage:point)stage.z1=stage.z2=0;
       for(auto& pair:circuit)for(auto& c:pair)c.clear();
       for(bool& was:computed)was=false;
@@ -1635,7 +1476,7 @@ struct Piano::Impl {
     void flushTiny(int modes,float still) noexcept {
       for(int k=0;k<modes;++k)if(std::abs(boardRe[k])+std::abs(boardIm[k])<still)boardRe[k]=boardIm[k]=0;
       for(auto& point:highpass)for(auto& stage:point){if(std::abs(stage.z1)<still)stage.z1=0;if(std::abs(stage.z2)<still)stage.z2=0;}
-      for(auto& stage:hfInputHp){if(std::abs(stage.z1)<still)stage.z1=0;if(std::abs(stage.z2)<still)stage.z2=0;}
+      for(auto& zone:hfInputHp)for(auto& stage:zone){if(std::abs(stage.z1)<still)stage.z1=0;if(std::abs(stage.z2)<still)stage.z2=0;}
       for(auto& point:besideFilter)for(auto& stage:point){if(std::abs(stage.z1)<still)stage.z1=0;if(std::abs(stage.z2)<still)stage.z2=0;}
       for(float& x:roomState)if(std::abs(x)<still)x=0;
       for(float& x:roomIn)if(std::abs(x)<still)x=0;
@@ -1785,7 +1626,7 @@ struct Piano::Impl {
     v.apart=key.strings>1?std::min(count,maxKv):0;
     v.across=std::min(count,key.wound?maxKh:plainKh);
     v.longitudinal=index<52?std::min(count,maxKl):0;
-    v.point=std::min(points-2,static_cast<int>(key.bridge));v.pointMix=static_cast<float>(key.bridge-v.point);
+    bridgeSegment(key,v.point,v.pointMix);
     // False beats grow with the strings' age.
     const double spread=unisonSpread(key),split=1e-4*(1+7*controls.age);
     // A plain string's own stray goes with Detune (KeyData::stray).
@@ -2360,7 +2201,7 @@ struct Piano::Impl {
       // What a string is, it is unbent: a bend moves its pitch alone, so
       // that it comes back from one as it was.
       const double still=key.hertz*tuningRatio(key,0),bent=f0/still;
-      bankPoint[i]=std::min(points-2,static_cast<int>(key.bridge));bankMix[i]=static_cast<float>(key.bridge-bankPoint[i]);
+      bridgeSegment(key,bankPoint[i],bankMix[i]);
       // Keys without duplex scales use slots 10-11 as speaking partials 11-12;
       // low keys whose 12th design partial lies below the body crossover extend
       // into bankUp (partials 13-28), keeping the gate invariant to Tuning/Stretch.
@@ -2430,20 +2271,15 @@ struct Piano::Impl {
   void tuneBoard() noexcept {
     const Tables& t=*table;modes=t.modes;
     const double lossScale=std::pow(2.,1-2*controls.soundboard),loss=boardLoss*lossScale;
-    for(int k=0;k<modes;++k){const double hertz=t.modeHertz[k],w=2*pi*hertz/sampleRate,g=std::exp(-pi*hertz*boardLossAt(hertz)*lossScale/sampleRate);
+    for(int k=0;k<modes;++k){const double hertz=t.modeHertz[k],w=2*pi*hertz/sampleRate,g=std::exp(-pi*hertz*t.modeLoss[k]*lossScale/sampleRate);
       boardTurnRe[k]=static_cast<float>(std::cos(w)*g);boardTurnIm[k]=static_cast<float>(std::sin(w)*g);
       for(int p=0;p<points;++p){boardIn[p][k]=static_cast<float>(t.modeIn[p][k]/sampleRate);
         boardRim[p][k]=static_cast<float>(t.modeEdge[p][k]/sampleRate);}
       double all=0;
       for(int p=0;p<points;++p)all+=t.modeEdge[p][k];
       boardRim[points][k]=static_cast<float>((all/points+rimHeave*t.modeHeave[k])/sampleRate);}
-    // Second 4th-order Butterworth HPF at t.crossover on the summed bridge FDN
-    // feed isolates sub-crossover modal frequencies from FDN resonances (-3 dB
-    // extra at t.crossover, ~-7 dB extra at ~0.84*t.crossover, ~-0.14 dB at 4 kHz
-    // folded into hfPowerNorm), while 8^(-1/2) * hfInSign[k] * sum(line) injects
-    // unit total power for a single bridge-split force regardless of even or
-    // odd-straddling bridge-point placement. path.line / hfDirect stay at 4th
-    // order to join the explicit modes at crossover cleanly.
+    // Second 4th-order Butterworth HPF at t.crossover on each spatial zone FDN
+    // feed isolates sub-crossover modal frequencies from FDN resonances.
     double hpStage[2][5]{};
     for(int stage=0;stage<2;++stage){
       const double q=stage?1.3066:.5412,w0=2*pi*t.crossover/sampleRate,alpha=std::sin(w0)/(2*q),c=std::cos(w0),a0=1+alpha;
@@ -2457,14 +2293,12 @@ struct Piano::Impl {
       }
         const double pole=std::exp(-2*pi*std::min(.45*sampleRate,radiationCorner)/sampleRate);
         Biquad& fall=path.highpass[p][2];fall.b0=1-pole;fall.b1=fall.b2=fall.a2=0;fall.a1=-pole;
-        // Beside the modes: a second-order high-pass at the board's lowest
-        // mode, and one pole above.
         {const double w0=2*pi*t.besideLow/sampleRate,alpha=std::sin(w0)/std::sqrt(2.),c=std::cos(w0),a0=1+alpha;
           Biquad& low=path.besideFilter[p][0];low.b0=(1+c)/2/a0;low.b1=-(1+c)/a0;low.b2=(1+c)/2/a0;low.a1=-2*c/a0;low.a2=(1-alpha)/a0;
           const double top=std::exp(-2*pi*std::min(.45*sampleRate,t.besideHigh)/sampleRate);
           Biquad& high=path.besideFilter[p][1];high.b0=t.besideGain*(1-top);high.b1=high.b2=high.a2=0;high.a1=-top;}}
-      for(int stage=0;stage<2;++stage){
-        Biquad& b=path.hfInputHp[stage];
+      for(int z=0;z<hfZones;++z)for(int stage=0;stage<2;++stage){
+        Biquad& b=path.hfInputHp[z][stage];
         b.b0=hpStage[stage][0];b.b1=hpStage[stage][1];b.b2=hpStage[stage][2];b.a1=hpStage[stage][3];b.a2=hpStage[stage][4];
       }
     }
@@ -2502,7 +2336,8 @@ struct Piano::Impl {
     const Tables& t=*table;
     const double lid=clamp(controls.lid,0,1);
     const double at=lid*(lidStops-1);const int stop=std::min(lidStops-2,static_cast<int>(at));const double between=at-stop;
-    for(int out=0;out<outs;++out){std::memset(outGoal[out],0,sizeof(outGoal[out]));tapCount[out]=tapBesideCount[out]=0;hfFdnGain[out]=0;}
+    for(int out=0;out<outs;++out){std::memset(outGoal[out],0,sizeof(outGoal[out]));tapCount[out]=tapBesideCount[out]=0;
+      for(int z=0;z<hfZones;++z)hfFdnGain[out][z]=0;}
     for(int mic=0;mic<micCount;++mic){
       const MicSpec& spec=t.mic[mic];
       // Every microphone hears the piano as loud as the close pair at the
@@ -2537,7 +2372,7 @@ struct Piano::Impl {
               goal[k]+=static_cast<float>(gain*(shade(shut,t.modeHertz[k])*(direct[k]+diffuse[k])+spec.floor*floor[k]
                                                 +spec.lid*(lidA[k]+(lidB[k]-lidA[k])*between)));
           }
-          double directSq=0;
+          double zoneDirectSq[hfZones]{},zoneWeightSq[hfZones]{};
           for(int p=0;p<points;++p){
             const auto add=[&](HfTap tap,double g,bool beside){
               if(tap.gain==0||g==0)return;
@@ -2550,16 +2385,15 @@ struct Piano::Impl {
               tapsBeside[out][tapBesideCount[out]++]={p,delay,static_cast<float>(g*tap.gain)};};
             const double directGain=gain*(1-.85*shut);
             add(t.hfDirect[mic][ch][p],directGain,true);
-            directSq+=directGain*t.hfDirect[mic][ch][p].gain*directGain*t.hfDirect[mic][ch][p].gain;
+            const double dg=directGain*t.hfDirect[mic][ch][p].gain,dg2=dg*dg;
+            for(int z=0;z<hfZones;++z){const double wz=t.hfZoneWeight[p][z];zoneDirectSq[z]+=wz*wz*dg2;zoneWeightSq[z]+=wz*wz;}
             add(t.hfFloor[mic][ch][p],gain*spec.floor,true);
             add(t.hfLid[stop][mic][ch][p],gain*spec.lid*(1-between),true);
             add(t.hfLid[stop+1][mic][ch][p],gain*spec.lid*between,true);
             for(int e=0;e<2;++e)addBesideOnly(t.hfDiffuse[mic][ch][p][e],gain*(1-.6*shut)*.45);
-            // Scattered high-frequency board arrivals above modesTop flow through the
-            // 8-line Hadamard FDN (tuneBoard / boardPressure) while beside-the-modes
-            // uses the two rib-scattered arrivals per capsule.
           }
-          hfFdnGain[out]=static_cast<float>(std::sqrt(directSq/points));
+          for(int z=0;z<hfZones;++z)
+            hfFdnGain[out][z]=static_cast<float>(zoneWeightSq[z]>0?std::sqrt(zoneDirectSq[z]/zoneWeightSq[z]):0.);
         }
       }
     }
@@ -3231,7 +3065,7 @@ struct Piano::Impl {
       copyRing(dst.roomRing.get()+roomStart[k],src.roomRing.get()+roomStart[k],roomAt&roomMask[k],roomMask[k]+1);
     std::memcpy(dst.roomIn,src.roomIn,sizeof(dst.roomIn));
     std::memcpy(dst.roomState,src.roomState,sizeof(dst.roomState));
-    copyFilterStates(dst.hfInputHp,src.hfInputHp);
+    for(int z=0;z<hfZones;++z)copyFilterStates(dst.hfInputHp[z],src.hfInputHp[z]);
     for(int k=0;k<hfLines;++k)
       copyRing(dst.hfRing[k],src.hfRing[k],hfAt&(hfRingSize-1),hfRingSize);
     std::memcpy(dst.hfIn,src.hfIn,sizeof(dst.hfIn));
@@ -3268,21 +3102,23 @@ struct Piano::Impl {
           const float y=hfB0[k]*x+hfB1[k]*path.hfIn[k]-hfA1*path.hfState[k];
           path.hfIn[k]=x;path.hfState[k]=y;hfBack[k]=y;
         }
-        const float a0=hfBack[0]+hfBack[1],a1=hfBack[0]-hfBack[1];
-        const float a2=hfBack[2]+hfBack[3],a3=hfBack[2]-hfBack[3];
-        const float a4=hfBack[4]+hfBack[5],a5=hfBack[4]-hfBack[5];
-        const float a6=hfBack[6]+hfBack[7],a7=hfBack[6]-hfBack[7];
-        const float b0=a0+a2,b1=a1+a3,b2=a0-a2,b3=a1-a3;
-        const float b4=a4+a6,b5=a5+a7,b6=a4-a6,b7=a5-a7;
-        constexpr float hfScale=.35355339f;
-        const float h[hfLines]{
-          hfScale*(b0+b4),hfScale*(b1+b5),hfScale*(b2+b6),hfScale*(b3+b7),
-          hfScale*(b0-b4),hfScale*(b1-b5),hfScale*(b2-b6),hfScale*(b3-b7)};
-        double hfSum=0;
-        for(int p=0;p<points;++p)hfSum+=path.line[p][write];
-        const float hfFed=static_cast<float>(path.hfInputHp[1].run(path.hfInputHp[0].run(hfSum)));
-        for(int k=0;k<hfLines;++k)
-          path.hfRing[k][(hfAt+s)&hfMask]=h[k]+hfScale*hfInSign[k]*hfFed;
+        float h[hfZones][hfLinesPerZone]{};
+        for(int z=0;z<hfZones;++z){
+          const int o=z*hfLinesPerZone;
+          const float a0=hfBack[o]+hfBack[o+1],a1=hfBack[o]-hfBack[o+1];
+          const float a2=hfBack[o+2]+hfBack[o+3],a3=hfBack[o+2]-hfBack[o+3];
+          h[z][0]=.5f*(a0+a2);h[z][1]=.5f*(a1+a3);h[z][2]=.5f*(a0-a2);h[z][3]=.5f*(a1-a3);
+        }
+        for(int z=0;z<hfZones;++z){
+          double zSum=0;
+          for(int p=0;p<points;++p)zSum+=table->hfZoneWeight[p][z]*path.line[p][write];
+          const float hfFed=static_cast<float>(path.hfInputHp[z][1].run(path.hfInputHp[z][0].run(zSum)));
+          const int o=z*hfLinesPerZone,prev=std::max(0,z-1),next=std::min(hfZones-1,z+1);
+          for(int k=0;k<hfLinesPerZone;++k){
+            const float mixed=.92f*h[z][k]+.04f*h[prev][k]+.04f*h[next][k];
+            path.hfRing[o+k][(hfAt+s)&hfMask]=mixed+.5f*hfInSign[k]*hfFed;
+          }
+        }
       }
       if(rimmed)for(int p=0;p<=points;++p){
         const float push=rim[p][s];
@@ -3351,8 +3187,13 @@ struct Piano::Impl {
       projectPair(roomOut,path.pressure[roomOut][s],path.pressure[roomOut+1][s]);
       {
         const auto addHf=[&](int out){
-          float sum=0;for(int k=0;k<hfLines;++k)sum+=hfSigns[out][k]*hfBack[k];
-          path.pressure[out][s]+=hfFdnGain[out]*hfPowerNorm*sum;
+          float total=0;
+          for(int z=0;z<hfZones;++z){
+            float zSum=0;const int o=z*hfLinesPerZone;
+            for(int k=0;k<hfLinesPerZone;++k)zSum+=hfSigns[out][o+k]*hfBack[o+k];
+            total+=hfFdnGain[out][z]*zSum;
+          }
+          path.pressure[out][s]+=hfPowerNorm*total;
         };
         for(int m=firstMic;m<endMic;++m)if(heard[m]){
           addHf(2*m);if(m!=micTube)addHf(2*m+1);
@@ -3659,8 +3500,8 @@ void Piano::process(float* left,float* right,float* const* mics,int frames) noex
 bool Piano::silent() const noexcept {return impl->quiet;}
 void Piano::knockBridge(int key,float newtonSeconds) noexcept {
   if(key<0||key>=keyCount)return;
-  auto& p=*impl;const double at=p.table->keys[key].bridge;const int point=std::min(points-2,static_cast<int>(at));
-  const float impulse=static_cast<float>(newtonSeconds*p.sampleRate),b=static_cast<float>(at-point);
+  auto& p=*impl;int point=0;float b=0;bridgeSegment(p.table->keys[key],point,b);
+  const float impulse=static_cast<float>(newtonSeconds*p.sampleRate);
   p.knocks[point]+=(1-b)*impulse;p.knocks[point+1]+=b*impulse;p.wake();
 }
 void Piano::knockCase(int key,float newtonSeconds,bool pedalHeave) noexcept {

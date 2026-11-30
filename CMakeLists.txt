@@ -64,6 +64,7 @@ set(KEYRA_DSP_HEADERS
     Source/DSP/PianoModel.h
     Source/DSP/MechanicsControl.h
     Source/DSP/KeyraPresets.h
+    Source/DSP/RibbedBoardData.h
     Source/DSP/MeasuredTypes.h
     Source/DSP/MeasuredModalData.h
     Source/DSP/MeasuredUprightData.h
