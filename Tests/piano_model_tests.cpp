@@ -276,7 +276,16 @@ int main(){
     std::cout<<"C4 by velocity:";for(int i=0;i<5;++i)std::cout<<' '<<velocity[i]<<": "<<level[i]<<" dB, above 2 kHz "<<bright[i]<<" dB;";std::cout<<'\n';
     bool louder=true,brighter=true;for(int i=1;i<5;++i){louder=louder&&level[i]>level[i-1]+1;brighter=brighter&&bright[i]>bright[i-1]+.5;}
     check(louder,"a harder blow is louder");
-    check(brighter&&bright[4]>bright[0]+8,"a harder blow is brighter");
+    check(brighter&&bright[4]>bright[0]+12,"a harder blow is substantially brighter across the two-layer felt");
+    {Controls uc=bare();uc.detune=.5f;
+     b.start(uc);piano.holdDamper(keyOf(60),true);piano.strike(keyOf(60),.7f,0.f);b.run(.5);
+     const double fullLvl=b.take.db(.01,.4),fullBr=b.take.above(2000,.01,.4);
+     b.start(uc);piano.holdDamper(keyOf(60),true);piano.strike(keyOf(60),.7f,1.f);b.run(.5);
+     const double softLvl=b.take.db(.01,.4),softBr=b.take.above(2000,.01,.4);
+     check(b.take.finite()&&softLvl<fullLvl-1.5&&softBr<fullBr-1.5,"una corda on a detuned unison plays softer and darker");
+     b.start(uc);piano.holdDamper(keyOf(60),true);piano.strike(keyOf(60),.8f,0.f);b.run(.04);
+     piano.strike(keyOf(60),.6f,.5f);b.run(.2);
+     check(b.take.finite()&&b.take.db(.04,.24)<fullLvl+12,"restriking a detuned multi-string unison stays bounded");}
     // The same blow on the same piano is the same sound.
     b.start(c);piano.strike(keyOf(60),.5f);b.run(.2);const Take once=b.take;
     b.start(c);piano.strike(keyOf(60),.5f);b.run(.2);

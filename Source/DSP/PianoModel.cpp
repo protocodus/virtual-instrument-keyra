@@ -195,10 +195,8 @@ constexpr Design designs[bodyCount]{
   {false,1.40,8,26,26,1.42,1.12,{.86,.11},{.20,.82},69,true,.96,1.1,65,.014,.011,.25,19.5,6500,3800,.64,.47,.12,8},
   // 1.50 m baby grand
   {false,1.14,10,28,28,1.40,.86,{.86,.13},{.18,.84},68,true,.92,1.2,80,.014,.011,.25,19.5,6500,3800,.64,.47,.12,8},
-  // 1.25 m upright. Its hammers' stiffness is fitted to eleven forte notes
-  // of a recorded upright (MAPS, ENSTDkCl: a Yamaha Disklavier, close pair),
-  // whose bass notes hold more above 2 kHz than softer hammers gave.
-  {true,1.18,10,30,30,1.40,.95,{.84,.80},{.14,.22},66,false,.9,2.6,90,0,0,.5,19.5,6500,3800,.64,.47,.12,4},
+  // 1.25 m upright.
+  {true,1.18,10,30,30,1.40,.95,{.84,.80},{.14,.22},66,false,.9,.38,90,0,0,.5,19.5,6500,3800,.64,.47,.12,4},
   // 2.0 m studio grand, the size of the grand the benchmark's recordings
   // are of (Salamander: a Yamaha C5). Its bass length and the key where
   // plain steel begins are set against those recordings' inharmonicity
@@ -497,7 +495,7 @@ struct KeyData {
   int strings=1,partials=1;
   bool wound=false;
   double hertz=0,length=0,tension=0,density=0,inharmonicity=0,impedance=0,strike=0;
-  double hammerMass=0,hammerStiffness=0,hammerExponent=0,hammerSeconds=0;
+  double hammerMass=0,hammerStiffness=0,hammerExponent=0,hammerTau=0,hammerEps=0,hammerCore=0;
   double topRise=0;            // the top velocities' extra speed on this key (hammerSpeed)
   double stretchCents=0;
   double loss1=0,loss2=0,loss3=0; // the string's own losses: loss1 + loss2 f/kHz + loss3 w^2, 1/s
@@ -619,23 +617,16 @@ void designStrings(Tables& t,int body) noexcept {
     // soft layers were brighter than the recordings and its loud ones
     // duller; keeping the force at 0.4 mm instead left the soft bass with
     // more between its partials than the recordings hold.
-    constexpr double steeper=1,kept=1e-3;
+    constexpr double eps=.44,steeper=1.0,kept=1e-3;
     const double fromMiddle=i-39;
     k.hammerExponent=throughThree(i,2.3,2.5,3.0)+.047-.0033*std::max(0.,-fromMiddle)+steeper;
     k.hammerMass=d.hammerMass*1e-3*throughThree(i,4.9,2.97,2.2);
-    k.hammerStiffness=d.hammerStiffness*.305*std::exp(throughThree(i,std::log(4.0e8),std::log(4.5e9),std::log(1.0e12))
-      +2.302585*(fromMiddle>0?-.0092:-.0079)*fromMiddle)*std::pow(kept,-steeper)
-      // Above C5 the felt is harder still, by three quarters of a decade at
-      // C8: with the slope above, the Salamander's soft notes from A6 up
-      // stood 15 to 40 dB under their middle layer at the fundamental where
-      // the recording's stand 12 to 25, and the softest were near silent.
-      // Set against how loud its keys from F#6 up are beside its middle
-      // ones, layer by layer (rms from 50 to 750 ms): within 2 dB at a
-      // middle layer, up to 6 loud at the hardest and up to 10 quiet at a
-      // soft one (5 to 13 at the softest). Twice as many decades fitted the
-      // softest notes and left the others up to 8 dB loud.
-      *std::pow(10.,.75*clamp((i-51)/36.,0,1));
-    k.hammerSeconds=65e-6*std::exp((fromMiddle>0?-.066:-.0141)*fromMiddle);
+    k.hammerStiffness=d.hammerStiffness*.084*std::exp(throughThree(i,std::log(4.0e8),std::log(4.5e9),std::log(1.0e12))
+      +2.302585*(fromMiddle>0?-.0075:.0065)*fromMiddle)*std::pow(kept,-steeper)
+      *std::pow(10.,.78*clamp((i-51)/36.,0,1));
+    k.hammerTau=2.6e-4*std::exp((fromMiddle>0?-.045:-.020)*fromMiddle);
+    k.hammerEps=eps;
+    k.hammerCore=clamp(throughThree(i,1.45e-3,.68e-3,.75e-3),3.5e-4,2.2e-3);
     k.strike=clamp(throughThree(i,d.strike,d.strike,.0625),.05,.125);
     // Nor does the top keep it: from A6 the rise fades to none at C8 (2.24.0,
     // the owner's choice by ear against the recording). With the whole rise
@@ -1335,7 +1326,7 @@ struct Voice : StringMotion {
   // strings' squared shares over string 0's, set at each blow (setDrive).
   float longScale=1;
   float longA1[maxLong]{},longA2[maxLong]{},longGain[maxLong]{};
-  float force[chunk]{};
+  float force[4][chunk]{};
   float floor2=0;            // the squared bridge force under which a partial is let go
 };
 // A hammer against its string, from contact until it has left.
@@ -1346,13 +1337,16 @@ struct Contact {
   int attackLeft=0;
   bool attackDriven=false;
   StringMotion attack;
-  float attackForce[chunk]{};
-  int key=0,partials=0,age=0;
-  double position=0,velocity=0,mass=0,relaxed=0,prompt=0,exponent=0,previous=0,deepest=0;
+  float attackForce[4][chunk]{};
+  int key=0,partials=0,apart=0,strings=1,age=0;
+  double position=0,velocity=0,mass=0,exponent=0,alpha=0,invCore=0,deepest=0;
+  double instant[3]{},memory[3]{},hist[3]{};
   double start=0;            // where the hammer met the string, m
-  double give=0;             // the string's yielding at the hammer within a step, m/N
-  double late=1,strength=1;  // this blow's catch against the middle one's: its time and its push
-  float re[maxK]{},im[maxK]{},turnRe[maxK]{},turnIm[maxK]{},drive[maxK]{},shape[maxK]{};
+  double giveLo=0,giveHi=0;  // per-string and common yielding at the hammer within a step, m/N
+  double late=1,strength=1,catchMass=0; // this blow's catch against the middle one's
+  float reS[3][maxKv]{},imS[3][maxKv]{},turnReS[3][maxKv]{},turnImS[3][maxKv]{};
+  float reHi[maxK]{},imHi[maxK]{},turnReHi[maxK]{},turnImHi[maxK]{};
+  float drive[maxK]{},shape[maxK]{};
 };
 struct Biquad {
   double b0=1,b1=0,b2=0,a1=0,a2=0,z1=0,z2=0;
@@ -1905,36 +1899,29 @@ struct Piano::Impl {
     v.floor2=static_cast<float>(3e-6*3e-6);
     v.strikeDesignReady=true;
   }
+  double stringShare(const KeyData& key,int strings,float soft,int j) const noexcept {
+    // Una corda: a grand's hammers shift off each unison's last string.
+    const double shifted=table->design.upright?0:soft;
+    const double tilted=key.share[j]*(1+(strings>1?strikeTilt*(2.*j/(strings-1)-1):0.));
+    return tilted*(strings>1&&j==strings-1?1-.92*shifted:1);
+  }
   void setDrive(Voice& v,int index,float soft) noexcept {
     const KeyData& key=table->keys[index];
     const double f0=key.hertz*tuningRatio(key);
-    // Una corda: a grand's hammers shift off each unison's last string.
-    const double shifted=table->design.upright?0:soft;
-    // Above `apart` plane 0 is the strings' sum, each at its own share of
-    // the blow and the last shifted off under una corda. Taken as string
-    // 0's share times the strings, a key's partials from 49 up stood up to
-    // 0.8 dB off by string 0's random share alone.
-    double summed=0,squared=0;
-    const auto tilted=[&](int j){return key.share[j]*(1+(v.strings>1?strikeTilt*(2.*j/(v.strings-1)-1):0.));};
-    for(int j=0;j<v.strings;++j){const double s=tilted(j)*(v.strings>1&&j==v.strings-1?1-.92*shifted:1);summed+=s;squared+=s*s;}
     // Every string's stretch pulls the bridge along it, each as the square
-    // of its share (longScale). Taken as string 0's times the strings, the
-    // phantom partials stood 2 to 6 dB too strong under a full una corda,
-    // which strikes the last string at 0.08 (6 dB on a bichord), and up to
-    // 1.8 dB off by string 0's random share alone.
-    const float first=static_cast<float>(tilted(0));
+    // of its share (longScale).
+    double squared=0,first=0;
+    for(int j=0;j<v.strings;++j){const double s=stringShare(key,v.strings,soft,j);if(j==0)first=s;squared+=s*s;}
     v.longScale=static_cast<float>(squared/(first*first));
     for(int plane=0;plane<6;++plane){
       const int string=plane%3;const bool isAcross=plane>=3;
       const int n=plane==0?v.partials:isAcross?(string<v.strings?v.across:0):(string<v.strings?v.apart:0);
-      const bool last=v.strings>1&&string==v.strings-1;
-      const double share=(string<v.strings?tilted(string):key.share[string])*(last?1-.92*shifted:1)*(isAcross?key.acrossDrive[string]:1);
+      const double struckBy=isAcross?key.acrossDrive[string]:1.;
       const int o=planeStart[plane];
       for(int k=0;k<n;++k){
         const double w=2*pi*f0*key.ratio[k];
-        const double struckBy=plane==0&&k>=v.apart&&v.strings>1?summed:share;
         // A string's mode k takes 2 / (mu L w) sin(k pi x0 / L) metres per
-        // newton-second of the hammer's force.
+        // newton-second of its contact force.
         v.drive[o+k]=static_cast<float>(struckBy*2*strikeShape[k]/(key.density*key.length*w)/sampleRate);
       }
     }
@@ -1966,124 +1953,181 @@ struct Piano::Impl {
     const bool shapeStrike=pull[index]<0?hasAttack[index]:pullAttackChange[index]!=0;
     c.attackLeft=shapeStrike?attackFrames:0;
     if(c.attackLeft)c.attack={};
-    c.active=true;c.key=index;c.age=0;c.partials=v.partials;c.give=0;c.late=late;c.strength=strength;
-    double met=0; // where the string stands under the hammer, m
+    c.active=true;c.key=index;c.age=0;c.partials=v.partials;c.strings=v.strings;
+    c.apart=v.strings>1?std::min(v.partials,v.apart):0;
+    c.giveLo=c.giveHi=0;c.late=late;c.strength=strength;
+    const auto bankOf=[&](int k,float& bre,float& bim){
+      bre=bim=0;
+      if(k<bankSpeaking[index]){bre=bankRe[index*bankSlots+k];bim=bankIm[index*bankSlots+k];}
+      else if(bankUpperActive[index]&&k>=bankSlots&&k<bankSlots+bankUpperSlots){
+        const int u=index*bankUpperSlots+(k-bankSlots);bre=bankUpRe[u];bim=bankUpIm[u];}
+    };
     for(int k=0;k<c.partials;++k){
       const double w=2*pi*f0*key.ratio[k],loss=std::exp(-stringLoss(key,w)/rate);
-      c.turnRe[k]=static_cast<float>(std::cos(w/rate)*loss);c.turnIm[k]=static_cast<float>(std::sin(w/rate)*loss);
+      const float tRe=static_cast<float>(std::cos(w/rate)*loss),tIm=static_cast<float>(std::sin(w/rate)*loss);
       c.shape[k]=strikeShape[k];
       c.drive[k]=static_cast<float>(2*strikeShape[k]/(key.density*key.length*w)/rate);
-      // The hammer meets the string as it moves: the contact starts from the
-      // mean of the unison's strings' motion (the planes down into the
-      // bridge), so the felt's force is the one that motion and the blow
-      // make together. The force then adds to what rings, which is exact
-      // for a linear string given its true force. One felt on three strings
-      // that stand apart is not solved (README, Known gaps).
-      float re=v.re[k],im=v.im[k];
-      if(k<v.apart)for(int j=1;j<v.strings;++j){re+=v.re[planeStart[j]+k];im+=v.im[planeStart[j]+k];}
-      c.re[k]=re/v.strings;c.im[k]=im/v.strings;
-      // Each speaking bank mode is the common motion of ONE string (its
-      // bridge pull already counts the unison). The contact predictor meets
-      // both motions. Only its new force reaches the voice; the bank keeps
-      // radiating its old motion once, at its original level and phase.
-      if(k<bankSpeaking[index]){
-        c.re[k]+=bankRe[index*bankSlots+k];
-        c.im[k]+=bankIm[index*bankSlots+k];
-      }else if(bankUpperActive[index]&&k>=bankSlots&&k<bankSlots+bankUpperSlots){
-        const int u=index*bankUpperSlots+(k-bankSlots);
-        c.re[k]+=bankUpRe[u];
-        c.im[k]+=bankUpIm[u];
+      const double term=static_cast<double>(c.shape[k])*tIm*c.drive[k];
+      if(k<c.apart)c.giveLo+=term;
+      else{
+        c.turnReHi[k]=tRe;c.turnImHi[k]=tIm;
+        float bre,bim;bankOf(k,bre,bim);
+        c.reHi[k]=v.re[k]/v.strings+bre;c.imHi[k]=v.im[k]/v.strings+bim;
+        c.giveHi+=term;
       }
-      c.give+=static_cast<double>(c.shape[k])*c.turnIm[k]*c.drive[k];
-      met+=static_cast<double>(c.shape[k])*c.im[k];
     }
+    const double spread=unisonSpread(key),strays=key.wound?1:std::min(2.,controls.detune/.3);
+    double met[3]{};
+    for(int j=0;j<c.strings;++j){
+      const double apart=std::pow(2.,spread*key.detune[j]/1200.);
+      const int o=planeStart[j];
+      double m=0;
+      for(int k=0;k<c.apart;++k){
+        const double tuned=apart*(1+strays*(key.stray[j][k]-1));
+        const double w=2*pi*f0*key.ratio[k]*tuned,loss=std::exp(-stringLoss(key,w)/rate);
+        c.turnReS[j][k]=static_cast<float>(std::cos(w/rate)*loss);
+        c.turnImS[j][k]=static_cast<float>(std::sin(w/rate)*loss);
+        float bre,bim;bankOf(k,bre,bim);
+        c.reS[j][k]=v.re[o+k]+bre;c.imS[j][k]=v.im[o+k]+bim;
+        m+=static_cast<double>(c.shape[k])*c.imS[j][k];
+      }
+      for(int k=c.apart;k<c.partials;++k)m+=static_cast<double>(c.shape[k])*c.imHi[k];
+      met[j]=m;
+    }
+    double minMet=met[0];for(int j=1;j<c.strings;++j)minMet=std::min(minMet,met[j]);
     const bool upright=table->design.upright;
-    // An upright's soft pedal halves the hammers' run, so they arrive
-    // sqrt(1/2) as fast.
-    c.velocity=hammerSpeed(velocity,controls.dynamics,key.topRise)*(upright?std::sqrt(1-.5*soft):1);
-    // The blow arrives as the felt touches the string, wherever it stands.
-    c.position=c.start=met;c.previous=0;c.deepest=0;
-    c.mass=key.hammerMass;
-    // Hammer: a decade and a half of stiffness between soft and hard felt.
-    // The felt strip softens the blow by up to four decades (2.21.0, the
-    // owner's choice by ear, 2026-11-16; three before); shifted, a
-    // grand's hammer strikes with felt the strings have not packed. The
-    // exponent stays the key's: the stiffness is in newtons per metre to
-    // that power, so a change of exponent is a far larger change of
-    // stiffness the other way at the few tenths of a millimetre a blow
-    // compresses the felt. Under the steeper felt a factor on the stiffness
-    // moves the tone less, so these are half as many decades again as
-    // 2.0.0's, which keeps what Hammer does to middle C: -1 takes 8 dB
-    // from what it holds above 2 kHz. The strip at full takes 14 dB from a
-    // forte middle C (velocity 100, its first second; 8 at three decades)
-    // and 22 dB from what it holds above 1 kHz, 6 to 9 dB from the notes
-    // from C1 to C3 and 16 to 23 from C5 to C7.
-    const double stiffness=key.hammerStiffness*std::pow(10.,strikeFelt+.75*controls.hammer-4*controls.felt-(upright?0:.3*soft));
+    // An upright's soft pedal halves hammer run; a grand shifts onto ungrooved
+    // side felt with slightly more lateral compliance (shank flex).
+    c.velocity=hammerSpeed(velocity,controls.dynamics,key.topRise)*(upright?std::sqrt(1-.5*soft):(1-.18*soft));
+    // Start just touching the closest string of the unison so no string begins embedded.
+    c.position=c.start=minMet;c.deepest=0;
+    c.mass=key.hammerMass*c.strings;
+    c.catchMass=key.hammerMass;
+    // Stulov finite-memory hereditary felt:
+    // F(t) = K_inst * [ x(t)^p - (eps/tau) int_0^t x(xi)^p exp(-(t-xi)/tau) dxi ]
+    const double eps=clamp(key.hammerEps,0.,.95);
+    const double kRel=key.hammerStiffness*std::pow(10.,strikeFelt+1.0*controls.hammer-4*controls.felt-(upright?0:.4*soft));
+    const double kInst=kRel/(1-eps);
+    c.alpha=key.hammerTau>0?std::exp(-1/(rate*key.hammerTau)):0.;
+    const double instScale=1-eps*(1-c.alpha),memScale=eps*c.alpha;
+    const double core=key.hammerCore*std::pow(10.,-.40*controls.hammer+1.2*controls.felt+(upright?0:.15*soft));
+    c.invCore=core>0?1/core:0.;
     c.exponent=key.hammerExponent;
-    c.relaxed=stiffness;
-    c.prompt=stiffness*key.hammerSeconds*sampleRate*substeps;
+    for(int j=0;j<3;++j){c.hist[j]=0;c.instant[j]=0;c.memory[j]=0;}
+    for(int j=0;j<c.strings;++j){
+      const double share=std::max(1e-4,stringShare(key,c.strings,soft,j));
+      c.instant[j]=kInst*instScale*share;
+      c.memory[j]=kInst*memScale*share;
+    }
   }
-  // One step of hammer and string together. The felt is far stiffer than the
-  // string is heavy, so the force is solved with the string's and the
-  // hammer's answer to it inside the step: the string's modes turn by one
-  // step, the hammer moves on, and the compression x that the felt's law and
-  // their yielding (`give` metres per newton) agree on is found by Newton's
-  // method on x + give F(x) = x unloaded, which rises with x throughout.
-  // `previous` is the last step's x^p.
+  // One step of the hammer and all 1..3 strings of the unison together using
+  // Sherman-Morrison on the rank-1 hammer-coupling system (D + a 1 dF^T) dx = r.
   void runContact(Contact& c,int frames) noexcept {
     Voice& v=voices[c.key];
     const double dt=1/(sampleRate*substeps);
-    const int n=c.partials;
-    const double give=dt*dt/c.mass+c.give;
+    const int sCount=c.strings,apart=c.apart,n=c.partials;
+    const double g=c.giveLo,a=dt*dt/c.mass+c.giveHi/sCount,p=c.exponent;
     for(int s=0;s<frames;++s){
-      double total=0;
+      double total[3]{};
       for(int sub=0;sub<substeps;++sub){
-        float y=0;
-        for(int k=0;k<n;++k){
-          const float re=c.turnRe[k]*c.re[k]-c.turnIm[k]*c.im[k];
-          c.im[k]=c.turnIm[k]*c.re[k]+c.turnRe[k]*c.im[k];c.re[k]=re;
-          y+=c.shape[k]*c.im[k];
-        }
-        const double unloaded=c.position+c.velocity*dt-y;
-        double force=0,x=std::max(unloaded,0.),felt=0;
-        if(unloaded>0){
-          // F(x) = relaxed x^p + prompt (x^p - last step's), never a pull.
-          for(int i=0;i<8;++i){
-            const double power=std::pow(x,c.exponent-1);
-            const double law=(c.relaxed+c.prompt)*power*x-c.prompt*c.previous;
-            const double step=(x+give*law-unloaded)/(1+give*(c.relaxed+c.prompt)*c.exponent*power);
-            x=std::max(x-step,0.);
-            if(std::abs(step)<1e-12)break;
+        float yLo[3]{},yHi=0;
+        for(int j=0;j<sCount;++j){
+          float* r=c.reS[j];float* im=c.imS[j];
+          const float* tr=c.turnReS[j];const float* ti=c.turnImS[j];
+          float sum=0;
+          for(int k=0;k<apart;++k){
+            const float nr=tr[k]*r[k]-ti[k]*im[k];
+            im[k]=ti[k]*r[k]+tr[k]*im[k];r[k]=nr;
+            sum+=c.shape[k]*im[k];
           }
-          felt=std::pow(x,c.exponent);
-          force=(c.relaxed+c.prompt)*felt-c.prompt*c.previous;
-          // The felt cannot pull: it leaves the string while still pressed.
-          if(force<0){force=0;x=unloaded;felt=std::pow(x,c.exponent);}
-          c.deepest=std::max(c.deepest,x);
+          yLo[j]=sum;
         }
-        c.previous=felt;
-        c.velocity-=force/c.mass*dt;c.position+=c.velocity*dt;
-        const float f=static_cast<float>(force);
-        if(f>0)for(int k=0;k<n;++k){c.re[k]+=c.turnRe[k]*c.drive[k]*f;c.im[k]+=c.turnIm[k]*c.drive[k]*f;}
-        total+=force;
+        for(int k=apart;k<n;++k){
+          const float nr=c.turnReHi[k]*c.reHi[k]-c.turnImHi[k]*c.imHi[k];
+          c.imHi[k]=c.turnImHi[k]*c.reHi[k]+c.turnReHi[k]*c.imHi[k];c.reHi[k]=nr;
+          yHi+=c.shape[k]*c.imHi[k];
+        }
+        double u[3]{},x[3]{};bool any=false;
+        for(int j=0;j<sCount;++j){
+          u[j]=c.position+c.velocity*dt-(yLo[j]+yHi);
+          x[j]=std::max(u[j],0.);
+          if(u[j]>0)any=true;
+        }
+        if(any){
+          for(int iter=0;iter<8;++iter){
+            double sumF=0,F[3]{},dF[3]{};
+            for(int j=0;j<sCount;++j){
+              if(x[j]<=0)continue;
+              const double power=std::pow(x[j],p-1),uC=x[j]*c.invCore,u3=uC*uC*uC;
+              const double felt=power*x[j]*(1+u3),dFelt=power*(p+(p+3)*u3);
+              F[j]=c.instant[j]*felt-c.memory[j]*c.hist[j];
+              dF[j]=c.instant[j]*dFelt;
+              sumF+=F[j];
+            }
+            double sumW=0,sumWV=0,invD[3]{},V[3]{};
+            for(int j=0;j<sCount;++j){
+              const double rj=x[j]+g*F[j]+a*sumF-u[j];
+              const double dj=1+g*dF[j];
+              invD[j]=1/dj;V[j]=rj*invD[j];
+              const double wj=dF[j]*invD[j];
+              sumW+=wj;sumWV+=wj*V[j];
+            }
+            const double coeff=a*sumWV/(1+a*sumW);
+            double maxStep=0;
+            for(int j=0;j<sCount;++j){
+              const double dx=V[j]-coeff*invD[j];
+              x[j]=std::max(x[j]-dx,0.);
+              maxStep=std::max(maxStep,std::abs(dx));
+            }
+            if(maxStep<1e-12)break;
+          }
+        }
+        double totalForce=0,force[3]{};
+        const auto feltOf=[&](double xj){const double uC=xj*c.invCore;return std::pow(xj,p)*(1+uC*uC*uC);};
+        for(int j=0;j<sCount;++j){
+          double felt=0,fj=0;
+          if(u[j]>0){
+            felt=feltOf(x[j]);
+            fj=c.instant[j]*felt-c.memory[j]*c.hist[j];
+            if(fj<0){fj=0;x[j]=u[j];felt=feltOf(x[j]);}
+            c.deepest=std::max(c.deepest,x[j]);
+          }
+          c.hist[j]=c.alpha*c.hist[j]+(1-c.alpha)*felt;
+          force[j]=fj;totalForce+=fj;total[j]+=fj;
+        }
+        c.velocity-=totalForce/c.mass*dt;c.position+=c.velocity*dt;
+        for(int j=0;j<sCount;++j){
+          const float f=static_cast<float>(force[j]);
+          if(f>0){
+            float* r=c.reS[j];float* im=c.imS[j];
+            const float* tr=c.turnReS[j];const float* ti=c.turnImS[j];
+            for(int k=0;k<apart;++k){r[k]+=tr[k]*c.drive[k]*f;im[k]+=ti[k]*c.drive[k]*f;}
+          }
+        }
+        const float fHi=static_cast<float>(totalForce/sCount);
+        if(fHi>0)for(int k=apart;k<n;++k){c.reHi[k]+=c.turnReHi[k]*c.drive[k]*fHi;c.imHi[k]+=c.turnImHi[k]*c.drive[k]*fHi;}
       }
-      const float average=static_cast<float>(total/substeps);
-      v.force[s]+=average;
-      if(c.attackLeft)c.attackForce[s]=average;
+      float sumAvg=0;
+      for(int j=0;j<sCount;++j){
+        const float avg=static_cast<float>(total[j]/substeps);
+        v.force[j][s]+=avg;
+        if(c.attackLeft)c.attackForce[j][s]=avg;
+        sumAvg+=avg;
+      }
+      v.force[3][s]+=sumAvg;
+      if(c.attackLeft)c.attackForce[3][s]=sumAvg;
       ++c.age;
-      // The hammer has left once it is falling back clear of the string.
+      // The hammer has left once it is falling back clear of the strings.
       const bool departed=c.velocity<0&&c.position-c.start<-2*c.deepest-1e-5;
       if(departed||c.age>sampleRate*.08){
         c.active=false;
-        // A timeout on very soft felt can leave the hammer near rest against
-        // the string. Only a hammer that left it can reach the backcheck.
         if(departed){
           const Design& d=table->design;const double back=-c.velocity;
           const double delay=sampleRate*(d.catchSeconds+d.catchRun/back)*c.late;
           if(delay<=std::numeric_limits<int>::max()-s){
             if(catchIn[c.key]<0&&catchAt[c.key][0]==0&&catchAt[c.key][1]==0)++catches;
             catchIn[c.key]=s+static_cast<int>(delay);
-            catchPush[c.key]=static_cast<float>(c.mass*back*c.strength*sampleRate);
+            catchPush[c.key]=static_cast<float>(c.catchMass*back*c.strength*sampleRate);
           }
         }
         break;
@@ -2103,7 +2147,7 @@ struct Piano::Impl {
   // For each partial, read its bridge force and use that same motion for
   // the next rotation. The vertical strings push the bridge together.
   template<int strings,bool coupled,bool forcing,class T>
-  static T advanceModes(const Voice& v,StringMotion& motion,int firstPlane,int k,T force) noexcept {
+  static T advanceModes(const Voice& v,StringMotion& motion,int firstPlane,int k,const T* forces) noexcept {
     T re[strings],im[strings];
 #if defined(__clang__)
 #pragma unroll
@@ -2130,18 +2174,23 @@ struct Piano::Impl {
       const T tr=loadModes<T>(v.turnRe+at),ti=loadModes<T>(v.turnIm+at);
       T nr=tr*re[j]-ti*im[j],ni=ti*re[j]+tr*im[j];
       if constexpr(coupled){nr=nr-bridgeRe;ni=ni-bridgeIm;}
-      if constexpr(forcing)nr+=loadModes<T>(v.drive+at)*force;
+      if constexpr(forcing)nr+=loadModes<T>(v.drive+at)*forces[j];
       storeModes(motion.re+at,nr);storeModes(motion.im+at,ni);
     }
     return sumIm;
   }
-  template<bool forcing,int strings> void play(const Voice& v,StringMotion& motion,const float* forceIn,float* out,int frames) noexcept {
+  template<bool forcing,int strings> void play(const Voice& v,StringMotion& motion,const float (*forceIn)[chunk],float* out,int frames) noexcept {
     const int n=v.sounding,apart=std::min(n,v.apart),across=std::min(n,v.across);
     static_assert(maxKv%8==0,"the unison boundary must fall between dot-product groups");
     const int longitudinal=std::min(n,v.longitudinal);
     float stretch[maxKl],slope[maxKl];
     for(int s=0;s<frames;++s){
-      const float force=forcing?forceIn[s]:0;
+      float fScalar[3]{},fSumScalar=0;
+      Four fVec[3]{},fSumVec{};
+      if constexpr(forcing){
+        for(int j=0;j<strings;++j){fScalar[j]=forceIn[j][s];fVec[j]=Four::all(fScalar[j]);}
+        fSumScalar=forceIn[3][s];fSumVec=Four::all(fSumScalar);
+      }
       int k;
       for(k=0;k+4<=longitudinal;k+=4){const Four re=Four::at(motion.re+k),im=Four::at(motion.im+k);(re*re-im*im).to(stretch+k);}
       for(;k<longitudinal;++k)stretch[k]=motion.re[k]*motion.re[k]-motion.im[k]*motion.im[k];
@@ -2159,7 +2208,6 @@ struct Piano::Impl {
           along+=v.longForce*((m&1)?y-a:a-y);
         }
       }
-      const Four forced=Four::all(force);
       Four low=Four::all(0),high=Four::all(0);
       float tail[8];
       int tailCount=0;
@@ -2167,21 +2215,21 @@ struct Piano::Impl {
       // The force from the bridge is summed in dot()'s eight strands. The
       // boundary between separated and combined upper partials is a full
       // group unless it is the end of the voice.
-      const auto turn=[&](auto count,auto coupled,int firstPlane,int end){
+      const auto turn=[&](auto count,auto coupled,int firstPlane,int end,const Four* fV,const float* fS){
         constexpr int size=decltype(count)::value;
         constexpr bool together=decltype(coupled)::value;
         for(;k+8<=end;k+=8){
-          const Four a=advanceModes<size,together,forcing>(v,motion,firstPlane,k,forced);
-          const Four b=advanceModes<size,together,forcing>(v,motion,firstPlane,k+4,forced);
+          const Four a=advanceModes<size,together,forcing>(v,motion,firstPlane,k,fV);
+          const Four b=advanceModes<size,together,forcing>(v,motion,firstPlane,k+4,fV);
           low+=Four::at(v.bridge+k)*a;high+=Four::at(v.bridge+k+4)*b;
         }
         if(k+4<=end){
-          const Four a=advanceModes<size,together,forcing>(v,motion,firstPlane,k,forced);
+          const Four a=advanceModes<size,together,forcing>(v,motion,firstPlane,k,fV);
           a.to(tail+tailCount);
           tailCount+=4;k+=4;
         }
         for(;k<end;++k){
-          const float value=advanceModes<size,together,forcing>(v,motion,firstPlane,k,force);
+          const float value=advanceModes<size,together,forcing>(v,motion,firstPlane,k,fS);
           tail[tailCount++]=value;
         }
       };
@@ -2192,18 +2240,19 @@ struct Piano::Impl {
         for(int j=0;j<tailCount;++j)rest+=v.bridge[k-tailCount+j]*tail[j];
         return ((low[0]+low[1])+(low[2]+low[3]))+((high[0]+high[1])+(high[2]+high[3]))+rest;
       };
-      if constexpr(strings>1)turn(std::integral_constant<int,strings>{},std::true_type{},0,apart);
-      turn(std::integral_constant<int,1>{},std::true_type{},0,n);
+      if constexpr(strings>1)turn(std::integral_constant<int,strings>{},std::true_type{},0,apart,fVec,fScalar);
+      turn(std::integral_constant<int,1>{},std::true_type{},0,n,&fSumVec,&fSumScalar);
       float pull=reduced();
       for(int plane=3;plane<3+strings;++plane){
         k=0;low=high=Four::all(0);tailCount=0;
-        turn(std::integral_constant<int,1>{},std::false_type{},plane,across);
+        const int str=plane-3;
+        turn(std::integral_constant<int,1>{},std::false_type{},plane,across,&fVec[str],&fScalar[str]);
         pull+=v.u[plane]*reduced();
       }
       out[s]=pull+v.longScale*along;
     }
   }
-  template<bool forced> void playUnison(const Voice& v,StringMotion& motion,const float* force,float* out,int frames) noexcept {
+  template<bool forced> void playUnison(const Voice& v,StringMotion& motion,const float (*force)[chunk],float* out,int frames) noexcept {
     if(v.strings==3)play<forced,3>(v,motion,force,out,frames);
     else if(v.strings==2)play<forced,2>(v,motion,force,out,frames);
     else play<forced,1>(v,motion,force,out,frames);
@@ -2831,7 +2880,7 @@ struct Piano::Impl {
     for(int i=0;i<contactSpan;++i){
       auto& c=contacts[i];
       c.attackDriven=c.attackLeft&&c.active;
-      if(c.attackDriven)std::fill_n(c.attackForce,frames,0.f);
+      if(c.attackDriven)std::fill_n(&c.attackForce[0][0],4*chunk,0.f);
       if(c.active){runContact(c,frames);if(c.active)contactRemains[c.key]=true;}
     }
     while(contactSpan>0&&!contacts[contactSpan-1].active&&!contacts[contactSpan-1].attackLeft)--contactSpan;
@@ -2847,11 +2896,11 @@ struct Piano::Impl {
     for(int i=0;i<keyCount;++i){Voice& v=voices[i];
       if(!v.active)continue;
       OwnMotion& own=ownMotion[i];
-      if(v.forcing){const float near=static_cast<float>((1-table->keys[i].strike)*v.strings);
+      if(v.forcing){const float near=static_cast<float>(1-table->keys[i].strike);
         if(!leaned){std::memset(leans,0,sizeof(leans));leaned=true;}
         int place;float share;placeOf(i,place,share);
         const float arm=static_cast<float>(knockArm*clamp((i-capoFrom+3)/6.,0,1));
-        for(int s=0;s<frames;++s){const float lean=near*v.force[s];
+        for(int s=0;s<frames;++s){const float lean=near*v.force[3][s];
           const double s64=share,lean64=lean;
           blowAt[place][s]+=(1.-s64)*lean64;blowAt[place+1][s]+=s64*lean64;
           own.nearEnd[s]=static_cast<float>(own.frame.run(frameGive*lean));
