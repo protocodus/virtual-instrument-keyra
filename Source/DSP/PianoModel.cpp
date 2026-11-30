@@ -1532,7 +1532,7 @@ struct Piano::Impl {
   bool airActive=false;
   float agraffeLp[points]{};
   double agraffePole=0;
-  static constexpr int shankSlots=16,noiseSlots=16;
+  static constexpr int shankSlots=16,noiseSlots=16,actionSlots=16;
   struct ShankVoice {
     bool active=false;int key=0,age=0,place=0;float share=0;
     float in1=0,in2=0,out1=0,out2=0,rimScale=0,airScale=0;
@@ -1545,8 +1545,46 @@ struct Piano::Impl {
     Biquad bpLo,bpHi;std::uint32_t rng=1;
     float drive[chunk]{};
   };
+  struct ActionBurst {
+    bool active=false,fired=false;int age=0,place=0,delay=0;float share=0,wholeShare=0;
+    float woodGain=0,feltGain=0,airScale=0,env=0,envDecay=0;
+    double thump1=0,thump2=0,thumpPole=0,rimImpulse=0;
+    Biquad woodBp,feltBp;std::uint32_t rng=1;
+  };
   ShankVoice shankPool[shankSlots];
   FeltBurst feltPool[noiseSlots];
+  ActionBurst actionPool[actionSlots];
+  static void placeOfKey(int key,int& place,float& share) noexcept {
+    const double at=clamp(key/(keyCount-1.),0.,1.)*(points-1);
+    place=std::min(points-2,static_cast<int>(at));
+    share=static_cast<float>(at-place);
+  }
+  ActionBurst& claimAction() noexcept {
+    int best=0;
+    for(int i=0;i<actionSlots;++i){
+      if(!actionPool[i].active)return actionPool[i];
+      if(actionPool[i].age>actionPool[best].age)best=i;
+    }
+    return actionPool[best];
+  }
+  void spawnAction(int place,float share,float wholeShare,int delaySamples,double rimImpulse,double thumpHz,
+                   double woodHz,double woodQ,double woodGain,double feltHz,double feltQ,double feltGain,
+                   double airScale,double decaySec,std::uint32_t seed) noexcept {
+    ActionBurst& ab=claimAction();
+    ab=ActionBurst{};
+    ab.active=true;ab.fired=false;ab.age=0;ab.delay=std::max(0,delaySamples);
+    ab.place=place;ab.share=share;ab.wholeShare=wholeShare;
+    ab.rimImpulse=rimImpulse;ab.thumpPole=1.-std::exp(-2*pi*thumpHz/sampleRate);
+    ab.woodBp=bandpassBiquad(woodHz,woodQ,sampleRate);
+    ab.feltBp=bandpassBiquad(feltHz,feltQ,sampleRate);
+    ab.woodGain=static_cast<float>(woodGain);ab.feltGain=static_cast<float>(feltGain);
+    ab.airScale=static_cast<float>(airScale);
+    ab.envDecay=static_cast<float>(std::exp(-1./(std::max(decaySec,5e-4)*sampleRate)));
+    if(!seed)seed=0x6d2b79f5u;
+    seed^=seed<<13;seed^=seed>>17;seed^=seed<<5;
+    ab.rng=seed;
+    wake();
+  }
   bool frameRings=false;              // through this chunk: decided at its boundary, or by a blow in it
   Biquad frameTravel[points];    // the blow to the string ends' travel at each keyboard place, metres
   Biquad frameKnock[points][2];  // the blow's lean on the capo bar to the edge's places, above knockHertz
@@ -1924,8 +1962,9 @@ struct Piano::Impl {
     double minMet=met[0];for(int j=1;j<c.strings;++j)minMet=std::min(minMet,met[j]);
     const bool upright=table->design.upright;
     // An upright's soft pedal halves hammer run; a grand shifts onto ungrooved
-    // side felt with slightly more lateral compliance (shank flex).
-    c.velocity=hammerSpeed(velocity,controls.dynamics,key.topRise)*(upright?std::sqrt(1-.5*soft):(1-.18*soft));
+    // side felt with slightly more lateral compliance (shank flex). Practice
+    // felt adds inelastic impact absorption before the string.
+    c.velocity=hammerSpeed(velocity,controls.dynamics,key.topRise)*(upright?std::sqrt(1-.5*soft):(1-.18*soft))*(1-.05*controls.felt);
     // Start just touching the closest string of the unison so no string begins embedded.
     c.position=c.start=minMet;c.deepest=0;
     c.mass=key.hammerMass*c.strings;
@@ -2725,6 +2764,7 @@ struct Piano::Impl {
     for(float& x:agraffeLp)x=0;
     for(auto& sv:shankPool)sv.active=false;
     for(auto& fb:feltPool)fb.active=false;
+    for(auto& ab:actionPool)ab.active=false;
     frameRings=false;for(auto& f:frameTravel)f.z1=f.z2=0;
     for(auto& place:frameKnock)for(auto& f:place)f.z1=f.z2=0;
     for(int i=0;i<keyCount;++i){bankAwake[i]=false;bankEnergy[i]=0;}
@@ -2842,6 +2882,14 @@ struct Piano::Impl {
       fb.age+=chunk;
       const double fSum=std::abs(fb.bpLo.z1)+std::abs(fb.bpLo.z2)+std::abs(fb.bpHi.z1)+std::abs(fb.bpHi.z2);
       if(!busy&&fb.env<still&&fSum<still){fb.active=false;continue;}
+      sounding=true;
+    }
+    for(auto& ab:actionPool){
+      if(!ab.active)continue;
+      ab.age+=chunk;
+      const double aSum=std::abs(ab.thump1)+std::abs(ab.thump2)+std::abs(ab.woodBp.z1)+std::abs(ab.woodBp.z2)
+                       +std::abs(ab.feltBp.z1)+std::abs(ab.feltBp.z2);
+      if(ab.fired&&ab.env<still&&aSum<still){ab.active=false;continue;}
       sounding=true;
     }
     if(airTail>0){airTail=std::max(0,airTail-chunk);sounding=true;}
@@ -3025,6 +3073,38 @@ struct Piano::Impl {
         const float rY=fb.rimScale*y,aY=fb.airScale*y;
         rim[fb.place][s]+=a*rY;rim[fb.place+1][s]+=b*rY;cased[s]+=caseSound*rY;
         airEmit[fb.place][s]+=a*aY;airEmit[fb.place+1][s]+=b*aY;hasAirEmit=true;
+      }
+    }
+    for(ActionBurst& ab:actionPool){
+      if(!ab.active)continue;
+      const float a=1.f-ab.share,b=ab.share;
+      const float local=1.f-ab.wholeShare,whole=ab.wholeShare;
+      for(int s=0;s<frames;++s){
+        if(ab.delay>0){--ab.delay;continue;}
+        double imp=0;
+        if(!ab.fired){ab.fired=true;ab.env=1.f;imp=ab.rimImpulse;ab.rimImpulse=0;}
+        else ab.env*=ab.envDecay;
+        ab.thump1+=ab.thumpPole*(imp-ab.thump1);
+        ab.thump2+=ab.thumpPole*(ab.thump1-ab.thump2);
+        const float thump=static_cast<float>(ab.thump2);
+        float airY=0;
+        if(ab.env>0.f||std::abs(ab.woodBp.z1)+std::abs(ab.woodBp.z2)+std::abs(ab.feltBp.z1)+std::abs(ab.feltBp.z2)>0.){
+          ab.rng^=ab.rng<<13;ab.rng^=ab.rng>>17;ab.rng^=ab.rng<<5;
+          const double w=(static_cast<double>(ab.rng)*(2./4294967296.)-1.)*ab.env;
+          airY=ab.airScale*static_cast<float>(ab.woodGain*ab.woodBp.run(w)+ab.feltGain*ab.feltBp.run(w));
+        }
+        if(thump!=0.f){
+          if(!rimmed){std::memset(rim,0,sizeof(rim));rimmed=true;}
+          rim[points][s]+=whole*thump;
+          rim[ab.place][s]+=local*a*thump;
+          rim[ab.place+1][s]+=local*b*thump;
+          cased[s]+=1.4f*thump;
+          const float rimAir=4.e-4f*thump;
+          airEmit[ab.place][s]+=a*rimAir;airEmit[ab.place+1][s]+=b*rimAir;hasAirEmit=true;
+        }
+        if(airY!=0.f){
+          airEmit[ab.place][s]+=a*airY;airEmit[ab.place+1][s]+=b*airY;hasAirEmit=true;
+        }
       }
     }
     // Action keybed, damper return, and sustain-pedal case/lyre impulses.
@@ -3633,6 +3713,7 @@ void Piano::setControls(const Controls& input) noexcept {
   c.dynamics=clampf(c.dynamics,0,1);c.lid=clampf(c.lid,0,1);c.soundboard=clampf(c.soundboard,0,1);
   c.sympathetic=clampf(c.sympathetic,0,1);c.duplex=clampf(c.duplex,0,1);c.room=clampf(c.room,0,1);
   c.tuning=clampf(c.tuning,300,600);c.felt=clampf(c.felt,0,1);c.mute=clampf(c.mute,0,1);
+  c.mechanics=clampf(c.mechanics,0,maximumMechanicsGain);
   for(float& level:c.mic)level=clampf(level,0,2);
   p.controls=c;
   if(c.body!=old.body){p.select();p.silence();return;}
@@ -3694,6 +3775,58 @@ void Piano::setPedal(float travel) noexcept {
   // The first travel after reset() is where the pedal stands, not a press.
   if(p.quiet&&p.pedalKnown&&travel>p.pedal&&p.controls.sympathetic>0)p.wake();
   p.pedal=travel;p.pedalKnown=true;
+}
+namespace {
+double actionSpread(std::uint32_t chance) noexcept {
+  if(!chance)return 1.;
+  double sum=0;
+  for(int k=0;k<4;++k){chance^=chance<<13;chance^=chance>>17;chance^=chance<<5;sum+=chance*(1./4294967296.)-.5;}
+  return std::pow(10.,(1.5*sum)/20.);
+}
+}
+void Piano::triggerKeyDown(int key,float velocity,std::uint32_t chance) noexcept {
+  auto& p=*impl;
+  if(key<0||key>=keyCount||!(velocity>0.f)||!(p.controls.mechanics>0.f))return;
+  const double v=clamp(static_cast<double>(velocity),0.,1.);
+  const double u=key/(keyCount-1.);
+  const double m=p.controls.mechanics*actionSpread(chance);
+  int place;float share;Impl::placeOfKey(key,place,share);
+  const int delay=static_cast<int>(std::lround(mix(.010,.002,v)*p.sampleRate));
+  const double rimImp=m*(.00022+.00055*v*v)*p.sampleRate;
+  const double airAmp=m*(.0024+.0058*v*v)*(p.table->design.upright?1.1:1.);
+  const std::uint32_t seed=chance^(static_cast<std::uint32_t>(key+1)*2654435761u)^0x1234567u;
+  p.spawnAction(place,share,.25f,delay,rimImp,mix(135.,185.,u),mix(360.,620.,u),1.6,1.0,mix(1600.,2800.,u),1.1,.85,airAmp,.006,seed);
+}
+void Piano::triggerKeyUp(int key,float strikeVelocity,float heldSeconds,float damperContact,std::uint32_t chance) noexcept {
+  auto& p=*impl;
+  if(key<0||key>=keyCount||!(p.controls.mechanics>0.f))return;
+  const double v=clamp(static_cast<double>(strikeVelocity),0.,1.);
+  const double dc=clamp(static_cast<double>(damperContact),0.,1.);
+  // 2 dB per second held (ln(10)/10 = 0.2302585).
+  const double fade=std::exp(-.2302585*clamp(static_cast<double>(heldSeconds),0.,8.));
+  const double m=p.controls.mechanics*actionSpread(chance);
+  const bool damped=dc>0.&&key<p.table->design.undamped;
+  int place;float share;Impl::placeOfKey(key,place,share);
+  const double velTrack=.20+.80*v*v;
+  const double rimImp=damped?-m*.00035*dc*velTrack*fade*p.sampleRate:0.;
+  const double keyRet=(.15+.85*v*v)*fade;
+  const double damperWeight=damped?dc*(1.-.45*clamp(key/66.,0.,1.))*velTrack*fade:0.;
+  const double airAmp=m*(.0024*keyRet+.0028*damperWeight)*(p.table->design.upright?1.1:1.);
+  const double thumpHz=damped?mix(95.,155.,clamp(key/66.,0.,1.)):220.;
+  const double woodHz=damped?mix(240.,480.,key/(keyCount-1.)):mix(460.,680.,key/(keyCount-1.));
+  const double feltHz=damped?1200.:2500.;
+  const std::uint32_t seed=chance^(static_cast<std::uint32_t>(key+1)*2246822519u)^0x9e3779b9u;
+  p.spawnAction(place,share,.20f,0,rimImp,thumpHz,woodHz,1.5,.9,feltHz,1.2,damped?.95:.75,airAmp,.008,seed);
+}
+void Piano::triggerPedal(bool down,std::uint32_t chance) noexcept {
+  auto& p=*impl;
+  if(!(p.controls.mechanics>0.f))return;
+  const double m=p.controls.mechanics*actionSpread(chance);
+  const double bodyScale=p.table->design.upright?.75:1.;
+  const double rimImp=m*bodyScale*(down?.0022:-.0014)*p.sampleRate;
+  const double airAmp=m*bodyScale*(down?.0045:.0035);
+  const std::uint32_t seed=chance^(down?0x517cc1b7u:0x85ebca6bu);
+  p.spawnAction(down?4:6,.35f,.85f,0,rimImp,down?120.:150.,down?260.:480.,1.4,1.0,down?1150.:2100.,1.1,.85,airAmp,down?.012:.008,seed);
 }
 void Piano::setBend(float semitones) noexcept {
   auto& p=*impl;const float bend=clampf(semitones,-48,48);

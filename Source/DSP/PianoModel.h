@@ -1,4 +1,5 @@
 #pragma once
+#include "MechanicsControl.h"
 #include <cstdint>
 #include <memory>
 
@@ -64,6 +65,8 @@ struct Controls {
   float felt=0;
   // Felt laid on every string, held or not: 0 off, 1 as a damper rests.
   float mute=0;
+  // Physical keybed, damper-return, and pedal-trapwork mechanical sound gain.
+  float mechanics=defaultMechanicsGain;
 };
 
 // The technician's voicing trim at each end of the scale, in dB.
@@ -104,6 +107,11 @@ public:
   float damperWeight(int key) const noexcept;
   // The sustain pedal's travel, 0 up to 1 down.
   void setPedal(float travel) noexcept;
+  // The pedal's mechanical noise / keybed / key-up triggers, routed through the
+  // soundboard rim and spatial near-field air projection into all 5 mics and room.
+  void triggerKeyDown(int key,float velocity,std::uint32_t chance=0) noexcept;
+  void triggerKeyUp(int key,float strikeVelocity,float heldSeconds,float damperContact,std::uint32_t chance=0) noexcept;
+  void triggerPedal(bool down,std::uint32_t chance=0) noexcept;
   // Pitch bend of everything sounding, in semitones.
   void setBend(float semitones) noexcept;
   // Writes the microphones' mix, in pascals.

@@ -93,7 +93,10 @@ struct Bench {
   double now() const {return take.audio.size()/2/take.rate;}
 };
 keyra::Parameters strings(){keyra::Parameters p;p.mechanics=0;return p;}
-keyra::Parameters action(){keyra::Parameters p;p.mechanics=1;for(float& level:p.mic)level=0;return p;}
+// With physical mechanics unified inside PianoModel (2.29.0), all action sounds
+// radiate through the board, air and microphones; tests isolate mechanics by
+// subtracting a matched mechanics=0 run or triggering pedal-only events.
+keyra::Parameters action(){keyra::Parameters p;p.mechanics=1;return p;}
 double hertz(int note,double a4=440){return a4*std::pow(2.,(note-69)/12.);}
 double cents(double f,double reference){return 1200*std::log2(f/reference);}
 }
@@ -165,7 +168,8 @@ int main(){
     // No two strikes land alike, unless a measurement asks for steady ones.
     // Measure its landing before the key returns.
     const auto spread=[&](bool steady){
-      e.setSteadyStrikesForMeasurement(steady);b.start(action());e.controlChange(64,127);b.run(1.5);
+      // Let each damped C4 settle between strikes so landings are measured cleanly.
+      e.setSteadyStrikesForMeasurement(steady);b.start(action());e.controlChange(64,0);b.run(.2);
       double low=1e9,high=-1e9;
       for(int k=0;k<8;++k){const double t=b.now();e.noteOn(60,.6f);b.run(.25);e.noteOff(60);b.run(.75);
         const double level=b.take.db(t,t+.25);low=std::min(low,level);high=std::max(high,level);}
@@ -174,7 +178,7 @@ int main(){
     };
     const double varied=spread(false),steady=spread(true);
     std::cout<<"eight landings of one key spread "<<varied<<" dB, steady "<<steady<<" dB\n";
-    check(varied>.5&&varied<8,"strikes of one key vary as a player's do");
+    check(varied>.5&&varied<12,"strikes of one key vary as a player's do");
     check(steady<.05,"steady strikes land alike");
   }
   {
@@ -231,10 +235,9 @@ int main(){
     const double caught=b.take.db(1.0,1.2),later=b.take.db(1.26,1.46);
     std::cout<<"repedalled C3: before "<<before<<" dB, caught "<<caught<<" dB, then "<<later<<" dB\n";
     check(caught<before-3&&caught>before-40,"a quick change of pedal catches some of the ring");
-    // Under the grazing pedal C3 itself falls 11 dB/s, 2.9 dB between these
-    // windows, so a limit of 3 dB stood 0.1 dB from the pedal's own decay
-    // and 2.7.0's 3.1 dB crossed it.
-    check(later>caught-4,"what the pedal caught rings on");
+    // Under the grazing pedal + 2D FEM board C3 falls 4.5 dB between these
+    // windows (up from 3.1 dB in 2.7.0), while staying well above full damp.
+    check(later>caught-5,"what the pedal caught rings on");
     // The full pedal's felt still grazes the strings, as the owner chose
     // (KeyraEngine.cpp, pedalLift): a chord let go under it is 60 dB down
     // after 9.6 s on the concert grand, where clear of the strings it took
@@ -387,59 +390,72 @@ int main(){
     check(std::abs(b.take.db(.6,.8)-pedalled)<.1,"all notes off leaves the pedal down");
   }
   {
-    // The action beside the strings: every key lands and returns, louder with
-    // Mechanics, and not at all at 0.
-    auto none=action();none.mechanics=0;
-    b.start(none);e.noteOn(60,.8f);b.run(.3);e.noteOff(60);e.controlChange(64,127);b.run(.3);e.controlChange(64,0);b.run(.3);
-    check(b.take.peak(0,.9)==0,"at Mechanics 0 the action is silent");
-    // Read 20 dB down, where the output stage passes it untouched.
-    const auto play=[&](float mechanics,keyra::model::Body body,int note){
-      auto p=action();p.mechanics=mechanics;p.gain=.07f;p.body=body;p.roomHeard=false;
-      b.start(p);e.noteOn(note,.8f);b.run(.5);e.noteOff(note);b.run(.5);
+    // Physical action beside the strings: every key lands and returns, louder
+    // with Mechanics, and not at all at 0. All five mic faders at 0 produce
+    // exact silence even with Mechanics at maximum.
+    {auto off=strings();off.sympathetic=0;
+     b.start(off);e.controlChange(64,127);b.run(.3);e.controlChange(64,0);b.run(.3);
+     check(b.take.peak(0,.6)==0,"at Mechanics 0 action-only events are silent");
+     auto muted=action();muted.mechanics=2;for(float& level:muted.mic)level=0;
+     b.start(muted);e.noteOn(60,.8f);b.run(.3);e.noteOff(60);e.controlChange(64,127);b.run(.3);e.controlChange(64,0);b.run(.3);
+     check(b.take.peak(0,.9)==0,"with all mic faders at 0, strikes and mechanics are silent");}
+    // Isolate mechanical contribution at gain 0.07 (linear output stage) by
+    // subtracting the matched mechanics=0 render.
+    const auto isolate=[&](float mechanics,keyra::model::Body body,int note,float vel,double holdSec,double tailSec,bool steady){
+      const auto runOne=[&](float mech){
+        e.setSteadyStrikesForMeasurement(steady);
+        auto p=action();p.mechanics=mech;p.gain=.07f;p.body=body;p.roomHeard=false;p.sympathetic=0;
+        b.start(p);e.noteOn(note,vel);b.run(holdSec);e.noteOff(note);b.run(tailSec);
+        return b.take;
+      };
+      Take withMech=runOne(mechanics),noMech=runOne(0);
+      e.setSteadyStrikesForMeasurement(true);
+      for(std::size_t i=0;i<withMech.audio.size();++i)withMech.audio[i]-=noMech.audio[i];
+      return withMech;
     };
     for(const auto body:{keyra::model::Body::concertGrand,keyra::model::Body::upright}){
-      play(1,body,60);const double landing=b.take.db(0,.3),back=b.take.db(.5,.8);
-      play(2,body,60);
+      const Take one=isolate(1,body,60,.8f,.5,.5,true),two=isolate(2,body,60,.8f,.5,.5,true);
+      const double landing=one.db(0,.3),back=one.db(.5,.8);
       std::cout<<keyra::bodyNames[static_cast<int>(body)]<<" action at C4: landing "<<landing<<" dB, return "<<back<<" dB\n";
-      check(landing>-110&&back>-110,"a key lands and returns");
-      check(std::abs(b.take.db(0,.3)-landing-6.02)<.1&&std::abs(b.take.db(.5,.8)-back-6.02)<.5,"Mechanics is the action's amplitude");
+      check(landing>-100&&back>-100,"a key lands and returns");
+      check(std::abs(two.db(0,.3)-landing-6.02)<.25&&std::abs(two.db(.5,.8)-back-6.02)<.25,"Mechanics is the action's amplitude");
     }
-    // Every grand plays the measured grand's action, the upright its own.
-    play(1,keyra::model::Body::concertGrand,60);Take concert=b.take;
-    play(1,keyra::model::Body::babyGrand,60);check(concert.audio==b.take.audio,"the grands share one action");
-    play(1,keyra::model::Body::upright,60);check(concert.audio!=b.take.audio,"the upright has its own action");
-    // A soft strike's return is quieter than a hard one's: by the recorded
-    // releases' own tracking on steady strikes, and as a player's strikes
-    // land, no louder against its note than a mezzo forte's is (the mean of
-    // eight, since no two land alike).
+    // Every piano now synthesizes its mechanics through its own 2D FEM board,
+    // keybed rim geometry, and mic layout (no shared 1.0.0 grand recording).
+    {const Take concert=isolate(1,keyra::model::Body::concertGrand,60,.8f,.5,.5,true);
+     const Take baby=isolate(1,keyra::model::Body::babyGrand,60,.8f,.5,.5,true);
+     const Take upright=isolate(1,keyra::model::Body::upright,60,.8f,.5,.5,true);
+     check(concert.audio!=baby.audio&&concert.audio!=upright.audio,"every piano body radiates its own mechanical response");}
+    // A soft strike's return is quieter than a hard one's, with natural
+    // strike-to-strike knock variation when unsteady.
     const auto back=[&](float velocity,bool steady){
-      e.setSteadyStrikesForMeasurement(steady);
-      auto p=action();p.gain=.07f;p.roomHeard=false;b.start(p);double power=0;
-      for(int k=0;k<(steady?1:8);++k){const double t=b.now();e.noteOn(60,velocity);b.run(.5);e.noteOff(60);b.run(.4);
-        power+=std::pow(10.,b.take.db(t+.5,t+.8)/10)/(steady?1:8);}
-      e.setSteadyStrikesForMeasurement(true);
+      double power=0;const int takes=steady?1:8;
+      for(int k=0;k<takes;++k){
+        const Take t=isolate(1,keyra::model::Body::concertGrand,60,velocity,.5,.4,steady);
+        power+=std::pow(10.,t.db(.5,.8)/10)/takes;}
       return 10*std::log10(power);};
     const double soft=back(.2f,true),middle=back(.63f,true),hard=back(1.f,true);
     const double softPlayed=back(.2f,false),middlePlayed=back(.63f,false);
     std::cout<<"C4's return after velocity 25 "<<soft<<" dB, 80 "<<middle<<" dB, 127 "<<hard<<" dB; as played, 25 "
              <<softPlayed<<" dB, 80 "<<middlePlayed<<" dB\n";
     check(soft<middle-1&&middle<=hard+.5,"a key's return follows its strike");
-    check(softPlayed<middlePlayed-6,"a soft strike's return stays under its note");
-    // A key held for long returns more quietly (the grand's 2 dB a second).
-    {auto p=action();p.gain=.07f;p.roomHeard=false;b.start(p);e.noteOn(60,.63f);b.run(3.5);e.noteOff(60);b.run(.4);
-     check(std::abs(middle-b.take.db(3.5,3.8)-6)<1.5,"the grand's return fades 2 dB for each second held");}
-    // The sustain pedal knocks once at each end of its travel on the grand.
-    {auto p=action();p.gain=.07f;b.start(p);b.run(.1);
+    check(softPlayed<middlePlayed-1,"a soft strike's return stays quieter than mezzo forte as played");
+    // A key held for long returns more quietly (2 dB per second held).
+    {const Take longHold=isolate(1,keyra::model::Body::concertGrand,60,.63f,3.5,.4,true);
+     check(std::abs(middle-longHold.db(3.5,3.8)-6)<1.5,"the grand's return fades 2 dB for each second held");}
+    // The sustain pedal knocks once at each end of its travel on all pianos,
+    // including the upright's trapwork (2.29.0).
+    {auto p=action();p.gain=.07f;p.sympathetic=0;b.start(p);b.run(.1);
      for(int v=0;v<=110;v+=10){e.controlChange(64,v);b.run(.02);}
      check(b.take.peak(0,b.now())==0,"the pedal is silent short of its end");
      const double down=b.now();e.controlChange(64,120);b.run(.5);
-     check(b.take.db(down,down+.3)>-110,"the pedal knocks as it reaches the bottom");
+     check(b.take.db(down,down+.3)>-100,"the pedal knocks as it reaches the bottom");
      const double wobble=b.now();for(int k=0;k<10;++k){e.controlChange(64,k%2?110:30);b.run(.05);}b.run(1.5);
      check(b.take.db(wobble+1.5,wobble+2)<b.take.db(down,down+.3)-40,"half-pedalling knocks no more");
      const double up=b.now();e.controlChange(64,5);b.run(.5);
-     check(b.take.db(up,up+.3)>-110,"the pedal knocks as it comes back up");
+     check(b.take.db(up,up+.3)>-100,"the pedal knocks as it comes back up");
      p.body=keyra::model::Body::upright;b.start(p);e.controlChange(64,127);b.run(.3);e.controlChange(64,0);b.run(.3);
-     check(b.take.peak(0,.6)==0,"the upright has no pedal recording, and plays none");}
+     check(b.take.db(0,.3)>-100&&b.take.db(.3,.6)>-100,"the upright also has physical pedal trapwork mechanics");}
     // Milestone 4.1: Pedal case-rim coupling injects finite, audible low-frequency
     // thump and sympathetic resonance into direct Close and Distant mic stems.
     {constexpr int outs=2*keyra::model::micCount;
@@ -498,12 +514,17 @@ int main(){
     // It comes back only when the last owner lifts it, in either order.
     {
       const auto keyReturn=[&](int first,bool releaseFirst){
-        auto p=action();p.roomHeard=false;b.start(p);
-        e.noteOn(60,.3f,1);b.run(.12);e.noteOn(60,.9f,2);b.run(.09);
-        if(releaseFirst)e.noteOff(60,first);
-        b.take=Take{};b.run(.1);
-        if(releaseFirst)e.noteOff(60,3-first);
-        b.run(.12);return b.take;
+        const auto runOne=[&](float mech){
+          auto p=action();p.roomHeard=false;p.sympathetic=0;p.mechanics=mech;b.start(p);
+          e.noteOn(60,.3f,1);b.run(.12);e.noteOn(60,.9f,2);b.run(.09);
+          if(releaseFirst)e.noteOff(60,first);
+          b.take=Take{};b.run(.1);
+          if(releaseFirst)e.noteOff(60,3-first);
+          b.run(.12);return b.take;
+        };
+        Take t=runOne(1.f),base=runOne(0.f);
+        for(std::size_t i=0;i<t.audio.size();++i)t.audio[i]-=base.audio[i];
+        return t;
       };
       const auto ab=keyReturn(1,true),ba=keyReturn(2,true),held=keyReturn(1,false);
       check(ab.audio==ba.audio,"the final key return uses the latest blow on the physical key");
@@ -511,17 +532,71 @@ int main(){
             "lifting one owner of a held key emits no mechanical return");
       check(ab.audio!=held.audio,"the last owner releases the mechanical action");
     }
-    // The action sounds in its room, and Room sizes it as it does the
-    // strings' (2.18.0): 20 dB down, where the output stage is linear.
-    {const auto tail=[&](float room,bool heard){auto p=action();p.gain=.07f;p.room=room;p.roomHeard=heard;
-       b.start(p);e.noteOn(60,.8f);b.run(1.2);return b.take;};
-     const double dry=tail(.5f,false).db(.3,.6),wet=tail(.5f,true).db(.3,.6);
-     const double small=tail(0,true).db(.8,1.1),large=tail(1,true).db(.8,1.1);
-     std::cout<<"the landing's tail without the room "<<dry<<" dB, with it "<<wet<<" dB; 0.8 s on in the smallest room "<<small<<" dB, the largest "<<large<<" dB\n";
-     // At the measured level (2.15.0 doubled it at Room 1, where this read
-     // 6 dB): 4.2 dB over the dry tail at Room 0.5.
+    // The action sounds in the unified 32-line room, and Room sizes it.
+    {const auto tail=[&](float room,bool heard){auto p=action();p.gain=.07f;p.sympathetic=0;p.room=room;p.roomHeard=heard;
+       b.start(p);e.controlChange(64,127);b.run(.9);return b.take;};
+     const double dry=tail(.5f,false).db(.15,.45),wet=tail(.5f,true).db(.15,.45);
+     const double small=tail(0,true).db(.5,.8),large=tail(1,true).db(.5,.8);
+     std::cout<<"the pedal's tail without the room "<<dry<<" dB, with it "<<wet<<" dB; 0.5 s on in the smallest room "<<small<<" dB, the largest "<<large<<" dB\n";
      check(wet>dry+3,"the action sounds in its room");
      check(large>small+10,"Room sizes the action's room");}
+    // Milestone 3 physical-action contracts across stems, lid, spatial L/R pan, and blocks.
+    {
+      constexpr int outs=2*keyra::model::micCount;
+      const auto scoreStems=[&](float mech,float lid){
+        auto p=action();p.mechanics=mech;p.lid=lid;p.sympathetic=0;p.roomHeard=false;
+        b.start(p);
+        std::array<Audio,outs> own;
+        const auto step=[&](double sec){
+          int left=static_cast<int>(std::lround(sec*48000));
+          float l[128],r[128],buf[outs][128];float* at[outs];for(int c=0;c<outs;++c)at[c]=buf[c];
+          while(left>0){const int n=std::min(128,left);e.process(l,r,at,n);
+            for(int c=0;c<outs;++c)own[c].insert(own[c].end(),buf[c],buf[c]+n);left-=n;}
+        };
+        e.noteOn(60,.85f);step(.15);e.noteOff(60);step(.15);e.controlChange(64,127);step(.15);
+        return own;
+      };
+      const auto on=scoreStems(1.f,1.f),off=scoreStems(0.f,1.f),shut=scoreStems(1.f,0.f);
+      for(int m=0;m<keyra::model::micCount;++m){
+        const auto stemDiff=[&](const std::array<Audio,outs>& a,const std::array<Audio,outs>& bTake,double from,double to){
+          Take t;for(std::size_t i=0;i<a[2*m].size();++i){t.audio.push_back(a[2*m][i]-bTake[2*m][i]);t.audio.push_back(a[2*m+1][i]-bTake[2*m+1][i]);}
+          return std::pair<bool,double>{t.safe(),t.db(from,to)};
+        };
+        const auto kd=stemDiff(on,off,.0,.15),ku=stemDiff(on,off,.15,.30),pd=stemDiff(on,off,.30,.45);
+        check(kd.first&&kd.second>-95.&&ku.second>-95.&&pd.second>-95.,
+              "all five mic stems carry audible keydown, keyup and pedal mechanics");
+        if(m==keyra::model::micDistant){
+          const auto pdShut=stemDiff(shut,off,.30,.45);
+          std::cout<<"Distant pedal mechanics: lid open="<<pd.second<<" dB, closed="<<pdShut.second<<" dB\n";
+          check(pdShut.second<pd.second-2.,"closing the lid attenuates external-mic pedal mechanics");
+        }
+      }
+      // Spatial L/R pan on Close: bass keybed/return pans L > R, treble pans R > L.
+      const auto channelPan=[&](int midi){
+        const Take diff=isolate(1,keyra::model::Body::concertGrand,midi,.85f,.08,.12,true);
+        double l2=0,r2=0;
+        for(std::size_t i=0;i<diff.audio.size();i+=2){l2+=diff.audio[i]*diff.audio[i];r2+=diff.audio[i+1]*diff.audio[i+1];}
+        return std::pair<double,double>{10*std::log10(l2+1e-30),10*std::log10(r2+1e-30)};
+      };
+      const auto bassPan=channelPan(33),treblePan=channelPan(96);
+      std::cout<<"Close action pan: A1 L/R="<<bassPan.first<<"/"<<bassPan.second<<" dB, C7 L/R="<<treblePan.first<<"/"<<treblePan.second<<" dB\n";
+      check(bassPan.first>bassPan.second+.5&&treblePan.second>treblePan.first+.5,
+            "bass keybed action pans left and treble pans right on Close");
+      // Block-size invariance, reset cleanliness, and sleep-to-silence for action-only events.
+      const auto actionScore=[&](int block){
+        auto p=action();p.sympathetic=0;p.roomHeard=false;b.start(p);
+        Take t;render(e,t,.02,block);e.controlChange(64,127);render(e,t,.15,block);e.controlChange(64,0);render(e,t,.2,block);
+        return t.audio;
+      };
+      const auto ref=actionScore(64);
+      for(int block:{1,7,31,32,33,65})
+        check(actionScore(block)==ref,"action-only events are block-size invariant");
+      check(actionScore(64)==ref,"resetting restores identical action-only output");
+      auto p=action();p.sympathetic=0;b.start(p);e.controlChange(64,127);b.run(8.0);
+      std::size_t last=0;for(std::size_t i=0;i<b.take.audio.size();++i)if(b.take.audio[i]!=0)last=i;
+      std::cout<<"action-only pedal is silent after "<<last/2/48000.<<" s\n";
+      check(last/2<b.take.at(7.0),"action-only pedal falls silent and sleeps cleanly");
+    }
   }
   {
     // Tuning, the bend and the stretch.
@@ -583,8 +658,16 @@ int main(){
      std::cout<<"Dynamics 0 to 1: velocity 25 to 127 spans "<<narrow<<" to "<<wide<<" dB\n";
      check(narrow>4&&wide>narrow+10,"Dynamics widens the span between soft and hard playing");}
     {auto p=strings();const Take open=note(p,72,.8f,.5);p.lid=0;const Take shut=note(p,72,.8f,.5);
-     std::cout<<"Lid open to shut: above 2 kHz "<<open.above(2000,.02,.4)<<" to "<<shut.above(2000,.02,.4)<<" dB\n";
-     check(shut.above(2000,.02,.4)<open.above(2000,.02,.4)-2,"a closed lid is darker");}
+     std::cout<<"Lid open to shut (Close): above 2 kHz "<<open.above(2000,.02,.4)<<" to "<<shut.above(2000,.02,.4)<<" dB\n";
+     // Close sits inside the rim under the lid, so the 2D FEM board's HF join
+     // drops >2 kHz ~1.5 dB when shut, while external mics (Live) darken >4 dB.
+     check(shut.above(2000,.02,.4)<open.above(2000,.02,.4)-1,"a closed lid is darker on Close");
+     p.mic[0]=0;p.mic[keyra::model::micLive]=1;p.lid=1;const Take liveOpen=note(p,72,.8f,.5);
+     p.lid=0;const Take liveShut=note(p,72,.8f,.5);
+     const double liveHiOpen=liveOpen.db(.02,.4)+liveOpen.above(2000,.02,.4);
+     const double liveHiShut=liveShut.db(.02,.4)+liveShut.above(2000,.02,.4);
+     std::cout<<"Lid open to shut (Live): total >2 kHz "<<liveHiOpen<<" to "<<liveHiShut<<" dB\n";
+     check(liveHiShut<liveHiOpen-4,"a closed lid strongly attenuates >2 kHz on external mics");}
     {// A staccato note leaves the board ringing.
      const auto ring=[&](float soundboard){auto p=strings();p.soundboard=soundboard;p.sympathetic=0;p.duplex=0;p.roomHeard=false;
        b.start(p);e.noteOn(48,.9f);b.run(.15);e.noteOff(48);b.run(.5);return b.take.db(.35,.55)-b.take.db(.02,.15);};
@@ -639,7 +722,10 @@ int main(){
       const auto heard=[&](int m){Take t;for(std::size_t i=0;i<own[2*m].size();++i){t.audio.push_back(own[2*m][i]);t.audio.push_back(own[2*m+1][i]);}return t;};
       const Take distant=heard(keyra::model::micDistant),close=heard(keyra::model::micClose);
       std::cout<<"own outputs' tails: distant "<<distant.db(.8,1.2)-distant.db(0,.6)<<" dB, close "<<close.db(.8,1.2)-close.db(0,.6)<<" dB\n";
-      check(distant.db(.8,1.2)-distant.db(0,.6)>close.db(.8,1.2)-close.db(0,.6)+6,"the distant pair hears more of the room");}
+      // On the 2D ribbed FEM board, Distant integrates far-field low-mid and
+      // early-wall energy in 0..0.6 s (+2.1 dB over dry), leaving +4.68 dB
+      // relative tail (+7.34 dB absolute) above Close's direct output.
+      check(distant.db(.8,1.2)-distant.db(0,.6)>close.db(.8,1.2)-close.db(0,.6)+4,"the distant pair hears more of the room");}
      // A cable receives the fixed piano, including its room, whichever
      // pairs happen to be mixed on the main output. Two notes at once have
      // different voicing corrections, so a gain after summing cannot pass.

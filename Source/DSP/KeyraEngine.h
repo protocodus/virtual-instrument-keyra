@@ -47,7 +47,7 @@ struct Parameters {
 struct PedalState {float sustain=0,sostenuto=0,soft=0;};
 
 // Front-end-neutral piano: the physical model (PianoModel.h) under the keys,
-// pedals and controllers, with the action's recorded noises beside it.
+// pedals and controllers, with its action mechanics inside the model.
 // Construct/prepare outside the callback. All event and render methods are
 // bounded, allocation-free and C++17 compatible.
 class Engine {
@@ -72,7 +72,8 @@ public:
   // The same, and each microphone on its own (model::Piano::process says
   // what `mics` holds): at full level, without Width, Volume or the output
   // stage, in the output's units and as late as the mix, so the two line up.
-  // The action's own sounds are in the mix only.
+  // Each microphone stem carries both strings and physical action mechanics
+  // through the same board, air, lid and room path.
   void process(float* left,float* right,float* const* mics,int frames) noexcept;
   // Total look-ahead of the piano output stage at the prepared rate.
   // Front ends report this frame count to the host.
