@@ -6742,3 +6742,45 @@ below, with recording benchmarks left as open post-merge gates.
      `KeyraPluginProcessorTests`, `ParameterReach` (re-checking the `Sympathetic`
      reach exemption after the `+4.95 dB` lift), `ParameterMatrix`,
      `EditorRender`, host validators, and `DspFuzz` coverage of the upper bank paths.
+
+## 2026-11-30 — Keyra 2.28.0: multi-subsystem realism upgrade (`keyra-2.28-realism-80`)
+
+Five global/continuous physical upgrades built on branch `keyra-2.28-realism-80`
+above `2.27.0` (`352c691`), adhering strictly to the owner rule of **zero per-note
+fitting** (recordings in `/Users/vojta/Downloads/KeyraTrainingDataset` used
+strictly as multi-piano benchmarks):
+
+1. **Milestone 1 (`117f0a6`) — Hammer & dynamics (`~60% -> ~82%`):**
+   Stulov finite-memory two-layer hammer felt + coupled 1–3 string Sherman-Morrison
+   unison contact solver + upright felt fix (`designs[3].hammerStiffness = 0.38`).
+2. **Milestone 2 (`3804dc8`) — Soundboard & bridge acoustics (`~55% -> ~80%`):**
+   8-line prime Hadamard HF soundboard FDN (`hfLines = 8`), expanded plain-wire
+   horizontal aftersound (`plainKh = 32`), smooth treble `loss1` / `acrossDrive`
+   taper, and gentle bass viscoelastic damping (`180 Hz` knee), keeping all five
+   Rayleigh bridge-mode probes within `1–2 dB`.
+3. **Milestone 3 (`0418bbb`) — Sympathetic strings & pedals (`~70% -> ~84%`):**
+   `bankDamperGoal`, Weinreich aftersound transfer (`bankBridgeShare = 0.87`),
+   passive mutual bridge coupling via chunk-invariant 32-sample ring
+   (`sympMutual = 0.10, frameGive = 1.35e-7, frameCorner = 700`), asymmetric damper
+   lift (`15 ms`) vs. register-dependent seating, and register-continuous
+   dual-polarization upright damper contact (`Voice::acrossDamper`).
+4. **Milestone 4 (`b9809ea`) — Action, case, lid & 5-mic imaging (`~55% -> ~80%`):**
+   `Piano::knockCase` key/release/pedal coupling into rim/case, lid-closed
+   interior room isolation & ceiling bounce shading, and expanded `tapsBeside`
+   rib scatter with spaced-pair decorrelation.
+5. **Milestone 5 (`188784b`) — Strings, tuning (`80% -> ~85%`) & per-body `Design` identity (`50% -> ~82%`):**
+   Distinct per-body physical `Design` parameters (`hammerTauScale`,
+   `hammerExpDelta`, `woundCoreScale`, `stringLossScale`, `acrossScale`), Baby
+   Grand `6:3` bass stretch (`-29.94 -> -20.35 c`), smooth bass octave stretch
+   ladder (`maxBassCurvature <= 0.704 c`), regenerated `KeyVoicing.h`, and
+   re-pinned `pascalScale` (`-9.00 VU` across all five default bodies).
+
+**Verified benchmark movement (`2.27.0` -> `2.28.0` at `188784b`, `--roles train dev`):**
+
+- Concert Grand (Salamander): `train (276)` `partial_db 7.55 -> 7.01`, `sustain_db 8.68 -> 8.25`, `noise_db 8.25 -> 7.65`, `ild_db 5.15 -> 4.84`, `envelope_db 4.26 -> 4.00`; `dev (156)` `partial_db 6.92 -> 6.88`, `sustain_db 7.57 -> 7.31`, `noise_db 7.78 -> 7.32`, `envelope_db 3.98 -> 3.73`.
+- Studio Grand (Salamander): `train` `decay_db_s 5.29 -> 4.83`, `sustain_db 8.93 -> 8.53`, `noise_db 8.21 -> 7.88`, `ild_db 6.70 -> 5.99` (with intentional `+3 dB` upper-harmonic separation over Parlor raising Salamander `partial_db 7.07 -> 7.32` train / `7.15 -> 7.51` dev).
+- Upright (Helsinki 1967): `train (137)` `attack_db 7.59 -> 7.27`, `early_db 9.16 -> 8.59`, `sustain_db 10.43 -> 9.96`, `noise_db 10.83 -> 9.20`; `dev (21)` `partial_db 8.27 -> 7.36`, `tuning_cents 3.36 -> 2.96`, `noise_db 9.43 -> 7.06`.
+- Pedal wash (Yamaha C3): Parlor `-11.3 -> -1.3 dB` train (`mean |dB| 13.8 -> 7.7`), `-14.2 -> -4.6 dB` dev (`14.9 -> 8.3`); Concert `-12.8 -> -2.4 dB` train (`14.9 -> 8.1`), `-13.8 -> -5.1 dB` dev (`14.0 -> 8.0`).
+- Damper releases (Helsinki 1967 Upright): `9.32 -> 5.37 dB` train, `8.78 -> 5.32 dB` dev.
+- CTest: `13/13` passed (`KeyraDSPCxx17` 0 warnings). Apple M1 Max CPU (`build-dsp/cpu.json`): `realtime_factor 0.067–0.119` across all 8 presets (`0.090–0.108` stress, `0.33` budget).
+- By-ear approval: Owner approved A/B comparisons including 6 MAESTRO Chopin & Liszt excerpts (`"push to main, it sounds great"`).

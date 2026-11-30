@@ -51,6 +51,16 @@ committed; `Docs/decisions.md` records the verdicts. The
 
 ## Version history
 
+### 2.28.0 — 2026-11-30 — Stulov hammer felt, 8-line HF soundboard FDN, sympathetic mutual coupling, case/lid imaging, and per-body physical identity
+
+Five global and continuous physics upgrades across all five pianos (zero per-note fitting), verified against the Salamander, Helsinki 1967 Upright, and Yamaha C3 recording benchmarks:
+
+- **Hammer & dynamics (`pp → fff`):** Stulov finite-memory two-layer hammer felt combined with a Sherman-Morrison 1–3 string coupled unison contact solver, plus upright felt calibration.
+- **Soundboard & bridge acoustics:** upgraded the high-frequency soundboard Hadamard FDN from 4 to 8 log-spaced prime delay lines, expanded plain-wire horizontal aftersound (`plainKh = 32`), smoothed upper-treble `loss1` / `acrossDrive` tapering, and added gentle bass viscoelastic damping (`180 Hz` knee) while holding all five Rayleigh bridge-mode probes within `1–2 dB`.
+- **Sympathetic strings & pedals:** cleared open-string dampers by full pedal (`bankDamperGoal`), added Weinreich aftersound transfer (`bankBridgeShare = 0.87`) and passive mutual bridge coupling via a chunk-invariant 32-sample ring (`sympMutual = 0.10`), refined asymmetric damper lift (`15 ms`) vs. register-dependent seating, and added smooth dual-polarization damper contact on the Upright (Yamaha C3 Parlor pedal-wash signed bias `-11.3 -> -1.3 dB` train / `-14.2 -> -4.6 dB` dev; Helsinki release error `9.32 -> 5.37 dB` train / `8.78 -> 5.32 dB` dev).
+- **Action, case, lid & 5-mic imaging:** coupled key strike/release and sustain-pedal heave into rim/case resonance via `Piano::knockCase` (zero when `mechanics == 0` or `mic == 0`), added lid-closed interior room isolation and ceiling bounce shading on grand close/tube mics, and expanded early-reflection rib scatter with spaced-pair decorrelation (`0.58` C6–E6 Close ICC).
+- **Per-body physical `Design` identity & tuning:** extended `Design` with felt time-constant/exponent scaling, wound-core stiffness scaling, wire loss scaling, and horizontal/vertical balance across all five bodies (distinct Studio clarity vs. rounded Parlor warmth vs. punchy Baby Grand with `6:3` bass stretch `-29.9 -> -20.4 c`), smoothed bass octave stretch (`maxBassCurvature <= 0.70 c`), re-pinned `KeyVoicing.h` / `pascalScale` (`-9.00 VU` across all five bodies), with Apple M1 Max CPU `realtime_factor 0.067–0.119` (6.7%–11.9% demo average across all 8 presets).
+
 ### 2.27.0 — 2026-11-30 — clean HF soundboard FDN crossover, uniform bridge injection and low-key open-string upper partials
 
 Refinements to the high-frequency soundboard FDN crossover and lower-register open-string sympathetic spectrum across all five pianos (recording benchmarks remain open while `out/salamander`, `out/helsinki`, and `out/yamaha-c3` are absent locally):
