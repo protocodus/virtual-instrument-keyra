@@ -675,7 +675,12 @@ int main(){
      c.soundboard=0;b.start(c);piano.knockBridge(keyOf(60),.01f);b.run(.04);const double lo=b.take.db(.008,.028)+b.take.above(4500,.008,.028);
      c.soundboard=1;b.start(c);piano.knockBridge(keyOf(60),.01f);b.run(.04);const double hi=b.take.db(.008,.028)+b.take.above(4500,.008,.028);
      std::cout<<"HF soundboard knock >4.5 kHz (8..28 ms, Soundboard 1 vs 0): "<<hi-lo<<" dB (1="<<hi<<", 0="<<lo<<")\n";
-     check(hi>-33.0&&lo>-60.0&&hi-lo>20.0,"above-modes HF soundboard decay sustains >4.5 kHz energy by Soundboard loss");}
+     check(hi>-33.0&&lo>-60.0&&hi-lo>20.0,"above-modes HF soundboard decay sustains >4.5 kHz energy by Soundboard loss");
+     c.soundboard=1;
+     b.start(c);piano.knockBridge(keyOf(77),.01f);b.run(.04);const double evenHf=b.take.db(.008,.028)+b.take.above(4500,.008,.028);
+     b.start(c);piano.knockBridge(keyOf(65),.01f);b.run(.04);const double oddHf=b.take.db(.008,.028)+b.take.above(4500,.008,.028);
+     std::cout<<"HF soundboard bridge-point evenness >4.5 kHz (F5 vs F4, 8..28 ms): "<<evenHf-oddHf<<" dB (F5="<<evenHf<<", F4="<<oddHf<<")\n";
+     check(std::abs(evenHf-oddHf)<0.5,"uniform HF FDN bridge feed removes the ~3 dB odd/even bridge-point swing");}
     {Controls c=bare();c.room=0;
      b.start(c);piano.pullKey(keyOf(96),0);piano.strike(keyOf(96),.9f);b.run(.03);
      piano.pullKey(keyOf(96),-1);
