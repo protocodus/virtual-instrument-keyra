@@ -420,7 +420,8 @@ constexpr double keyboardWidth=1.23;    // m, centred on the board's edge
 // The bridge's own travel left the first 25 dB short in the median and the
 // second 40. The two disagree by a few dB: at this give the first is still
 // 6 to 8 dB short and the second within 3 dB.
-constexpr double frameGive=1.2e-7,frameCorner=500;
+constexpr double frameGive=1.35e-7,frameCorner=700;
+constexpr double sympMutual=.10,bankBridgeShare=.87;
 
 // The blow: 5 m/s at full velocity before the top's rise below, and under
 // it the velocity to a power: 1 at Dynamics 0.5, where the notes' levels
@@ -1322,6 +1323,7 @@ struct Voice : StringMotion {
   float couplingRe[maxK]{},couplingIm[maxK]{}; // per sample
   float bridge[maxK]{};         // newtons on the bridge per metre
   float open[maxK]{},damped[maxK]{}; // the loss per sample, damper off and on
+  float acrossDamper=1;         // grazing damper share on across-the-bridge planes
   float tension[maxK]{};        // the longitudinal force's share
   float lift[maxK]{};           // radians a sample a partial gains per unit of glide
   // The string's longitudinal modes: two poles each, and what they hold.
@@ -1507,6 +1509,8 @@ struct Piano::Impl {
   int bankPoint[keyCount]{};float bankMix[keyCount]{};
   double travel[points]{};   // the bridge's displacement at each point
   double travelLeak=1,mobility=0;
+  alignas(32) float sympRing[points][chunk]{};
+  int sympAt=0;
   // Separate a sounding key's own excitation from the total. Its voice
   // already takes its own bridge loading; its speaking bank takes only the
   // other sources. Its duplex takes the whole bridge, including this key.
@@ -1723,6 +1727,9 @@ struct Piano::Impl {
   }
   void applyDamper(Voice& v) noexcept {
     const float d=v.damper;
+    // The damper felt presses perpendicular to the vertical plane and
+    // grazes the across-the-bridge polarization, leaving an aftersound.
+    const float acrossDamper=v.acrossDamper;
     for(int plane=0;plane<6;++plane){const int n=planeLength(v,plane),o=planeStart[plane];
       // Across the bridge a string meets u^2 of the admittance it meets
       // down into it, and meets it alone.
@@ -1732,7 +1739,8 @@ struct Piano::Impl {
       // Taken whole, the wound pairs' partials 49 to 64 lost twice their
       // share there, since 2.14.0 carried them to 64 across.
       const float alone=plane>=3&&v.strings>1?1.f/v.strings:1.f;
-      for(int k=0;k<n;++k){const float g=v.open[k]+(v.damped[k]-v.open[k])*d;
+      const float dampStep=d*(plane>=3?acrossDamper:1.f);
+      for(int k=0;k<n;++k){const float g=v.open[k]+(v.damped[k]-v.open[k])*dampStep;
         const float lift=v.glide*v.lift[k];const float self=own*(k>=v.apart?alone:1.f);
         v.turnRe[o+k]=(v.cosine[o+k]-lift*v.sine[o+k])*g-self*v.couplingRe[k];v.turnIm[o+k]=(v.sine[o+k]+lift*v.cosine[o+k])*g-self*v.couplingIm[k];}}
     v.appliedDamper=d;v.appliedGlide=v.glide;
@@ -1819,6 +1827,11 @@ struct Piano::Impl {
     const KeyData& key=table->keys[index];
     const double f0=key.hertz*tuningRatio(key);
     tune(v,index);
+    const double dampU=clamp(index/static_cast<double>(std::max(1,table->design.undamped)),0.,1.);
+    const double dampT=clamp((dampU-.69)/.08,0.,1.);
+    v.acrossDamper=table->design.upright
+      ?static_cast<float>(mix(.028,1.,dampT*dampT*(3-2*dampT)))
+      :1.f;
     const int count=v.partials;
     // The share of the strings' pull along their length that bends the
     // board (below): a fifth, and a tenth on the upright. With a fifth the
@@ -2281,6 +2294,14 @@ struct Piano::Impl {
   }
   // Mute lays felt on every string, held or not, lightly at first.
   float muted() const noexcept {return controls.mute*controls.mute;}
+  float bankDamperGoal(int index) const noexcept {
+    const float felt=muted();
+    if(index>=table->design.undamped||held[index])return felt;
+    // Open sympathetic strings clear the felt slightly sooner than struck keys
+    // so full sustain pedal resonance does not suffer grazing-damper loss.
+    const double on=1-clamp((pedal-.2)/.48,0,1);
+    return std::max(felt,static_cast<float>(on*on));
+  }
   float damperGoal(int index,bool withMute=true) const noexcept {
     const float felt=withMute?muted():0;
     if(index>=table->design.undamped||held[index])return felt;
@@ -2349,9 +2370,6 @@ struct Piano::Impl {
       bankHasDuplex[i]=hasDuplex;bankSpeaking[i]=hasDuplex?bankPartials:bankSlots;
       const bool hasUpper=!hasDuplex&&key.partials>bankSlots&&key.hertz*key.ratio[bankSlots-1]<table->crossover;
       bankUpperActive[i]=hasUpper;
-      // How far the unison's strings stand apart, as tune() sets them.
-      double apart=0;for(int j=0;j<key.strings;++j)apart+=key.detune[j]*key.detune[j];
-      apart=std::pow(2.,unisonSpread(key)*std::sqrt(apart/key.strings)/1200)-1;
       const auto clearSlot=[](float& re,float& im,float& in,float& out,float& cs,float& sn,float& op,float& dp){
         re=im=in=out=0;cs=1;sn=0;op=dp=0;
       };
@@ -2360,16 +2378,9 @@ struct Piano::Impl {
           clearSlot(re,im,in,out,cs,sn,op,dp);return;
         }
         const double hertz=still*key.ratio[slot],w=2*pi*hertz;
-        // One mode for the unison, set going with its strings in step.
-        // In tune they stay so and load the bridge once each; further
-        // apart than the bridge couples them (the loss it gives one
-        // string, in rad/s) each rings on alone and loads it once in all:
-        // the faster of a coupled pair's two decays (G. Weinreich,
-        // "Coupled piano strings", JASA 62, 1977), taken for three too.
-        // Loaded three times, the Salamander's top strings died at 35 to
-        // 80 dB/s under a treble note where the recording's take 8 to 35.
-        const double split=apart*w/std::max(1e-9,static_cast<double>(key.couplingRe[slot]));
-        const double loss=stringLoss(key,w)+(1+(key.strings-1)*std::sqrt(std::max(0.,1-split*split)))*key.couplingRe[slot];
+        // Sympathetic strings ring on as Weinreich horizontal/anti-symmetric
+        // aftersound modes whose bridge loss is a gentle share of prompt load.
+        const double loss=stringLoss(key,w)+bankBridgeShare*key.couplingRe[slot];
         const double damper=key.damper*damperFelt(table->design,i,key.length,slot+1);
         const double pullOne=key.tension*(slot+1)*pi/key.length*(1+key.inharmonicity*(slot+1)*(slot+1))*((slot&1)?-1:1);
         const double drive=2/(key.density*key.length*w)*pullOne;
@@ -2736,6 +2747,7 @@ struct Piano::Impl {
     std::memset(bankUpRe,0,sizeof(bankUpRe));std::memset(bankUpIm,0,sizeof(bankUpIm));
     clearRadiation();
     for(double& x:travel)x=0;
+    std::memset(sympRing,0,sizeof(sympRing));sympAt=0;
     for(float& x:knocks)x=0;
     for(auto& state:catchAt)state[0]=state[1]=0;
     for(int& in:catchIn)in=-1;
@@ -2779,7 +2791,7 @@ struct Piano::Impl {
     quietChunks=0;
     if(!quiet)return;
     quiet=false;
-    for(int i=0;i<keyCount;++i){bankDamper[i]=damperGoal(i);damperOn[i]=damperGoal(i,false);bankApplied[i]=-1;}
+    for(int i=0;i<keyCount;++i){bankDamper[i]=bankDamperGoal(i);damperOn[i]=damperGoal(i,false);bankApplied[i]=-1;}
   }
   // Every `chunk` samples, the same samples however the host cuts its blocks:
   // the bend is taken up, the dampers and the mix move on, and what has
@@ -2790,31 +2802,34 @@ struct Piano::Impl {
         const int sounding=v.sounding;tune(v,i);v.sounding=std::min(sounding,v.partials);v.appliedDamper=-1;}
       tuneBank(true);retune=false;
     }
-    // The dampers fall and lift over about 15 ms.
-    const float damperStep=static_cast<float>(std::min(1.,chunk/(.015*sampleRate)));
-    // Whatever has decayed this far is put to rest, before the processor
-    // slows over numbers too small for it.
+    // Dampers lift briskly (~15 ms), while heavy bass strings settle under
+    // falling felt slower than the treble.
+    const float liftStep=static_cast<float>(std::min(1.,chunk/(.015*sampleRate)));
     constexpr float still=1e-18f;
     bool sounding=false;
     for(int i=0;i<keyCount;++i){
+      const double seatU=clamp(i/static_cast<double>(std::max(1,table->design.undamped)),0.,1.);
+      const double seatSec=table->design.upright?mix(.040,.015,seatU):mix(.032,.012,seatU);
+      const float seatStep=static_cast<float>(std::min(1.,chunk/(seatSec*sampleRate)));
       const float goal=damperGoal(i);
       Voice& v=voices[i];
       if(v.active){
         auto& own=ownMotion[i];
         if(std::abs(own.frame.z1)+std::abs(own.frame.z2)<still)own.frame.z1=own.frame.z2=0;
         for(double& x:own.travel)if(std::abs(x)<still)x=0;
-        if(v.damper!=goal){v.damper+=(goal-v.damper)*damperStep;if(std::abs(v.damper-goal)<.002f)v.damper=goal;}
+        if(v.damper!=goal){v.damper+=(goal-v.damper)*(goal>v.damper?seatStep:liftStep);if(std::abs(v.damper-goal)<.002f)v.damper=goal;}
         v.glide=glideOf(v);
         if(v.damper!=v.appliedDamper||std::abs(v.glide-v.appliedGlide)>glideStep)applyDamper(v);
         if(!v.forcing)prune(v,i);
         sounding=sounding||v.active;
       }
-      if(bankDamper[i]!=goal){bankDamper[i]+=(goal-bankDamper[i])*damperStep;if(std::abs(bankDamper[i]-goal)<.002f)bankDamper[i]=goal;}
+      const float bGoal=bankDamperGoal(i);
+      if(bankDamper[i]!=bGoal){bankDamper[i]+=(bGoal-bankDamper[i])*(bGoal>bankDamper[i]?seatStep:liftStep);if(std::abs(bankDamper[i]-bGoal)<.002f)bankDamper[i]=bGoal;}
       // The damper alone, without Mute's felt, which lets go of no string
       // at once. No two dampers leave their strings at the same height.
       const float lifted=damperGoal(i,false);
       if(damperOn[i]!=lifted){const float before=damperOn[i];
-        damperOn[i]+=(lifted-before)*damperStep;if(std::abs(damperOn[i]-lifted)<.002f)damperOn[i]=lifted;
+        damperOn[i]+=(lifted-before)*(lifted>before?seatStep:liftStep);if(std::abs(damperOn[i]-lifted)<.002f)damperOn[i]=lifted;
         const float leaves=.2f+.6f*static_cast<float>(seeded(i,17).uniform());
         if(before>=leaves&&damperOn[i]<leaves&&muted()<leaves&&!v.active)whisper(i,std::min(1.f,(before-lifted)/leaves));}
       const bool was=bankAwake[i];
@@ -2847,6 +2862,7 @@ struct Piano::Impl {
       for(int m=0;m<micCount;++m){const float step=(levelGoal[m]-levelNow[m])*slew;levelNow[m]+=step;furthest=std::max(furthest,std::abs(step));}
       if(furthest<1e-9f)snapMix();}
     for(double& x:travel)if(std::abs(x)<still)x=0;
+    for(auto& row:sympRing)for(float& x:row)if(std::abs(x)<still)x=0;
     radiation[mainReceiver].flushTiny(modes,still);
     for(int m=0;m<micCount;++m)if(radiation[m].computed[m])radiation[m].flushTiny(modes,still);
     quietChunks=sounding||loud>1e-9f?0:quietChunks+1;loud=0;
@@ -2856,6 +2872,7 @@ struct Piano::Impl {
       std::memset(bankRe,0,sizeof(bankRe));std::memset(bankIm,0,sizeof(bankIm));
       std::memset(bankUpRe,0,sizeof(bankUpRe));std::memset(bankUpIm,0,sizeof(bankUpIm));
       for(double& x:travel)x=0;
+      std::memset(sympRing,0,sizeof(sympRing));sympAt=0;
       for(int i=0;i<keyCount;++i){bankAwake[i]=false;bankEnergy[i]=0;}
       rest();}
   }
@@ -2881,8 +2898,8 @@ struct Piano::Impl {
     }
     // `bridged` is `struck` with each key at its pull at the default mix: what
     // moves the bridge under the open strings (mixMics, standardVoicing).
-    alignas(32) float stemStruck[micCount][points][chunk],struck[points][chunk],bridged[points][chunk],answered[points][chunk],each[chunk];
-    std::memset(struck,0,sizeof(struck));std::memset(bridged,0,sizeof(bridged));std::memset(answered,0,sizeof(answered));
+    alignas(32) float stemStruck[micCount][points][chunk],struck[points][chunk],bridged[points][chunk],answered[points][chunk],sympBack[points][chunk],each[chunk];
+    std::memset(struck,0,sizeof(struck));std::memset(bridged,0,sizeof(bridged));std::memset(answered,0,sizeof(answered));std::memset(sympBack,0,sizeof(sympBack));
     bool contactRemains[keyCount]{};
     for(int i=0;i<contactSpan;++i){
       auto& c=contacts[i];
@@ -3001,11 +3018,15 @@ struct Piano::Impl {
         }
       }
     }else for(auto& f:frameTravel)f.z1=f.z2=0;
-    // The bridge's displacement under what was struck, which drives every
-    // string whose damper is off it.
+    // The bridge's displacement under what was struck plus passive mutual
+    // feedback from the open strings, driving every open string.
     alignas(32) float moved[points][chunk];
+    const double mutual=sympMutual/(1.+controls.sympathetic);
     for(int p=0;p<points;++p){double x=travel[p];
-      for(int s=0;s<frames;++s){x=x*travelLeak+mobility*bridged[p][s]/sampleRate;moved[p][s]=static_cast<float>(x);}
+      for(int s=0;s<frames;++s){
+        const float back=sympRing[p][(sympAt+s)&(chunk-1)];
+        x=x*travelLeak+mobility*(bridged[p][s]+mutual*back)/sampleRate;
+        moved[p][s]=static_cast<float>(x);}
       travel[p]=x;}
     for(int i=0;i<keyCount;++i){
       const int o=i*bankSlots,uo=i*bankUpperSlots;
@@ -3063,9 +3084,10 @@ struct Piano::Impl {
             product[j]=Four::at(out+4*j)*im[j];
           }
           const Four low=none+product[0],high=none+product[1];
+          const float dup=keyHasDuplex?(product[2][2]+product[2][3]):0.f;
           const float rest=(((0.f+product[2][0])+product[2][1])+product[2][2])+product[2][3];
           const float basePull=((low[0]+low[1])+(low[2]+low[3]))+((high[0]+high[1])+(high[2]+high[3]))+rest;
-          onSample(s,x,y,basePull);
+          onSample(s,x,y,basePull,dup);
         }
         for(int j=0;j<3;++j){re[j].to(bankRe+o+4*j);im[j].to(bankIm+o+4*j);}
       };
@@ -3074,14 +3096,16 @@ struct Piano::Impl {
       // what the bridge hears. When upper partials are active, run them in a
       // second chunk pass so both passes stay comfortably within 16 SIMD registers.
       if(!keyHasUpper){
-        runBase([&](int s,float,float y,float basePull){
-          const float pull=basePull-follow*y;
-          answered[p][s]+=a*pull;answered[p+1][s]+=b*pull;energy+=pull*pull;
+        runBase([&](int s,float,float y,float basePull,float dup){
+          const float pull=basePull-follow*y,speak=pull-dup;
+          answered[p][s]+=a*pull;answered[p+1][s]+=b*pull;
+          sympBack[p][s]+=a*speak;sympBack[p+1][s]+=b*speak;
+          energy+=pull*pull;
         });
       }else{
-        float xBuf[chunk],yBuf[chunk],baseBuf[chunk];
-        runBase([&](int s,float x,float y,float basePull){
-          xBuf[s]=x;yBuf[s]=y;baseBuf[s]=basePull;
+        float xBuf[chunk],yBuf[chunk],baseBuf[chunk],dupBuf[chunk];
+        runBase([&](int s,float x,float y,float basePull,float dup){
+          xBuf[s]=x;yBuf[s]=y;baseBuf[s]=basePull;dupBuf[s]=dup;
         });
         static_assert(bankUpperSlots==16,"the upper open strings' modes fill four vectors");
         Four upRe[4],upIm[4];
@@ -3100,13 +3124,17 @@ struct Piano::Impl {
           }
           const Four upLow=upProduct[0]+upProduct[1],upHigh=upProduct[2]+upProduct[3];
           const float upperPull=((upLow[0]+upLow[1])+(upLow[2]+upLow[3]))+((upHigh[0]+upHigh[1])+(upHigh[2]+upHigh[3]));
-          const float pull=baseBuf[s]+upperPull-follow*yBuf[s];
-          answered[p][s]+=a*pull;answered[p+1][s]+=b*pull;energy+=pull*pull;
+          const float pull=baseBuf[s]+upperPull-follow*yBuf[s],speak=pull-dupBuf[s];
+          answered[p][s]+=a*pull;answered[p+1][s]+=b*pull;
+          sympBack[p][s]+=a*speak;sympBack[p+1][s]+=b*speak;
+          energy+=pull*pull;
         }
         for(int j=0;j<4;++j){upRe[j].to(bankUpRe+uo+4*j);upIm[j].to(bankUpIm+uo+4*j);}
       }
       bankEnergy[i]+=energy;
     }
+    for(int p=0;p<points;++p)for(int s=0;s<frames;++s)sympRing[p][(sympAt+s)&(chunk-1)]=sympBack[p][s];
+    sympAt=(sympAt+frames)&(chunk-1);
     boardPressure(mixRadiation,0,micCount,struck,answered,rim,rimmed,capoRim,hasCapo,mixHeard,frames);
     for(int m=0;m<micCount;++m){
       sameBoard[m]=sameBoard[m]&&stemHeard[m]&&mixHeard[m]

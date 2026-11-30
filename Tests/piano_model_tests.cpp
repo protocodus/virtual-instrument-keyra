@@ -791,6 +791,41 @@ int main(){
      std::cout<<"A2 18th partial ("<<f18<<" Hz, detune=0) decay early="<<earlyRate<<" dB/s, late="<<lateRate<<" dB/s\n";
      check(b.take.finite()&&earlyRate>lateRate+1.0,"plain-string horizontal aftersound extends past partial 16");}
   }
+  {
+    // Milestone 3 contracts:
+    // 1. Parlor & Concert Grand sustain pedal holds sympathetic resonance on non-struck pitches at 1.5..3.2 s.
+    for(const Body body:{Body::parlorGrand,Body::concertGrand}){
+      const int c4=keyOf(60);
+      const double g4Hz=piano.report(body,keyOf(67)).hertz;
+      const auto runCase=[&](bool pedalDown){
+        Controls c=bare();c.body=body;c.room=0;c.sympathetic=1;
+        b.start(c);piano.setPedal(pedalDown?1.f:0.f);
+        piano.holdDamper(c4,true);piano.strike(c4,.85f);b.run(3.5);
+        return b.take.tone(g4Hz,1.5,3.2);
+      };
+      const double dry=runCase(false),wet=runCase(true);
+      std::cout<<(body==Body::parlorGrand?"Parlor":"Concert")<<" G4 pedal-down sympathetic wash (1.5..3.2 s): wet="<<wet<<" dB, dry="<<dry<<" dB\n";
+      check(b.take.finite()&&wet>dry+6.0,"sustain pedal holds sympathetic resonance well above dry held note");
+    }
+    // 2. Mutual sympathetic coupling stays passive and monotonic under a 10-note fortissimo pedalled chord.
+    {Controls c=bare();c.body=Body::concertGrand;c.room=0;c.sympathetic=1;c.soundboard=1;c.duplex=1;
+     b.start(c);piano.setPedal(1.f);
+     for(int m:{36,43,48,52,55,60,64,67,72,79})piano.strike(keyOf(m),1.f);
+     b.run(4.5);
+     const double early=b.take.db(.4,1.4),late=b.take.db(3.0,4.2);
+     std::cout<<"10-note ff chord under full mutual coupling: early="<<early<<" dB, late="<<late<<" dB\n";
+     check(b.take.finite()&&late<early-3.0,"extreme mutual coupling decays monotonically and remains finite");}
+    // 3. Upright register-dependent two-slope damper release: both damp >10 dB, bass C2 settles slower than treble C5.
+    {const auto measureRelease=[&](int midi){
+       Controls c=bare();c.body=Body::upright;c.room=0;
+       b.start(c);piano.holdDamper(keyOf(midi),true);piano.strike(keyOf(midi),.85f);
+       b.run(.3);piano.holdDamper(keyOf(midi),false);b.run(.8);
+       return std::pair<double,double>{b.take.db(.05,.25)-b.take.db(.35,.55),b.take.db(.05,.25)-b.take.db(.6,.9)};
+     };
+     const auto c2=measureRelease(36),c5=measureRelease(72);
+     std::cout<<"Upright damper release drop: C2 (250ms/final)="<<c2.first<<"/"<<c2.second<<" dB, C5="<<c5.first<<"/"<<c5.second<<" dB\n";
+     check(b.take.finite()&&c2.second>10.0&&c5.second>10.0&&c2.first<c5.first,"upright bass damps more gently than treble on release");}
+  }
   std::cout<<"piano_model_failures="<<failures<<'\n';
   return failures?1:0;
 }
