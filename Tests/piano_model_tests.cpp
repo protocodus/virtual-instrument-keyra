@@ -757,6 +757,40 @@ int main(){
      std::cout<<label<<" C1 16th partial pitch-bend (+2 st -> "<<bentF<<" Hz): bent="<<bent16<<" dB, unbent="<<unbent16<<" dB\n";
      check(b.take.finite()&&bent16>-85.0&&bent16>unbent16+15.0,"pitch bend shifts upper bank partial 16 along speaking ratio");}
   }
+  {
+    // Milestone 2 contracts:
+    // 1. Concert & Studio upper-treble notes (A7, C8) decay naturally without a
+    //    stuck horizontal/apart treble shelf (< 12 dB/s).
+    for(const Body body:{Body::concertGrand,Body::studioGrand}){
+      for(int midi:{105,108}){
+        Controls c=bare();c.body=body;c.roomHeard=false;b.start(c);
+        piano.strike(keyOf(midi),.8f);b.run(1.3);
+        const double rateDbPerS=(b.take.db(.2,.5)-b.take.db(.9,1.2))/.7;
+        std::cout<<(body==Body::concertGrand?"Concert":"Studio")<<" MIDI "<<midi<<" treble decay rate: "<<rateDbPerS<<" dB/s\n";
+        check(b.take.finite()&&rateDbPerS>14.0,"upper-treble note decays cleanly without a stuck horizontal tail");
+      }
+    }
+    // 2. 8-line HF FDN keeps L/R decorrelated above 4 kHz during a bridge knock.
+    {Controls c=bare();c.roomHeard=false;c.soundboard=1;b.start(c);
+     piano.knockBridge(keyOf(60),.01f);b.run(.045);
+     const std::size_t a=b.take.at(.008),end=b.take.at(.040);
+     double ll=0,rr=0,lr=0;
+     for(std::size_t i=a;i<end;++i){
+       const double l=b.take.left[i]-b.take.left[i-1],r=b.take.right[i]-b.take.right[i-1];
+       ll+=l*l;rr+=r*r;lr+=l*r;}
+     const double corr=std::abs(lr)/std::max(1e-30,std::sqrt(ll*rr));
+     std::cout<<"8-line HF FDN L/R high-band correlation (8..40 ms): "<<corr<<'\n';
+     check(b.take.finite()&&corr<0.55,"8-line HF FDN keeps L/R decorrelated above crossover");}
+    // 3. Plain-string horizontal aftersound (plainKh = 32) extends above partial 16 (A2 partial 18 on Concert).
+    {Controls c=bare();c.detune=0;c.stretch=0;b.start(c);
+     const auto rep=piano.report(Body::concertGrand,keyOf(45));
+     const double f18=18*rep.hertz*std::sqrt((1.+rep.inharmonicity*324.)/(1.+rep.inharmonicity));
+     piano.holdDamper(keyOf(45),true);piano.strike(keyOf(45),.9f);b.run(3.5);
+     const double earlyRate=(b.take.tone(f18,.15,.45)-b.take.tone(f18,.55,.85))/.4;
+     const double lateRate=(b.take.tone(f18,2.2,2.6)-b.take.tone(f18,2.9,3.3))/.7;
+     std::cout<<"A2 18th partial ("<<f18<<" Hz, detune=0) decay early="<<earlyRate<<" dB/s, late="<<lateRate<<" dB/s\n";
+     check(b.take.finite()&&earlyRate>lateRate+1.0,"plain-string horizontal aftersound extends past partial 16");}
+  }
   std::cout<<"piano_model_failures="<<failures<<'\n';
   return failures?1:0;
 }

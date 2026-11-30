@@ -49,7 +49,7 @@ constexpr double steelYoung=2.0e11,steelDensity=7850;
 constexpr int maxK=160;      // partials of a string
 constexpr int maxKv=48;      // partials whose unison strings are kept apart
 constexpr int maxKh=64;      // partials with a second polarisation: a wound string's
-constexpr int plainKh=16;    // and a plain string's
+constexpr int plainKh=32;    // and a plain string's
 constexpr int maxKl=40;      // partials that drive the longitudinal force
 constexpr int maxLong=6;     // a string's longitudinal modes
 constexpr int planeStart[6]{0,maxK,maxK+maxKv,maxK+2*maxKv,maxK+2*maxKv+maxKh,maxK+2*maxKv+2*maxKh};
@@ -65,12 +65,12 @@ static_assert(bankUpperSlots==16,"the upper open strings' modes fill four vector
 constexpr int chunk=32;
 constexpr int hfTapsPerPoint=6;
 constexpr int roomLines=32,roomSpreads=3;
-// High-frequency soundboard modal-overlap decay above modesTop: 4 prime-length
-// Hadamard FDN lines (~1.1-2.7 ms) following T60 = 2.2 / (f eta) from the
+// High-frequency soundboard modal-overlap decay above modesTop: 8 prime-length
+// Hadamard FDN lines (~0.95-3.40 ms) following T60 = 2.2 / (f eta) from the
 // crossover to ~4 kHz (~22-25 ms at 48 kHz, default Soundboard) and ~1.5x
 // longer at 8 kHz (14.8-17.3 ms, shelf places the 8 kHz target at Nyquist).
-constexpr int hfLines=4,hfRingSize=1024;
-constexpr double hfLineSeconds[hfLines]{.0011,.0015,.0020,.0027};
+constexpr int hfLines=8,hfRingSize=1024;
+constexpr double hfLineSeconds[hfLines]{.00095,.00113,.00135,.00161,.00192,.00229,.00274,.00340};
 // Hetenyi beam-on-elastic-foundation decay constant across the keybed front rail
 // (1/beta = 0.25 m chosen by ear on listening set 2; pending joint fit of beta and
 // frameGive on Tools/benchmark_pedal_wash.py once out/ recordings are restored).
@@ -221,7 +221,12 @@ double damperFelt(const Design& d,int key,double length,int partialNumber) noexc
 // The bridge's bending waves are bridgeWave / sqrt(f) m long (maple 33 mm
 // high).
 constexpr double bridgeWave=16.3;
-constexpr double boardLoss=.025;        // loss factor at Soundboard = .5
+constexpr double boardLoss=.025;        // high-mid loss factor at Soundboard = .5
+constexpr double boardLowDamp=.08,boardDampKnee=180.; // gentle bass viscoelastic/rim damping (Ege et al. 2013)
+double boardLossAt(double hertz) noexcept {
+  const double r=hertz/boardDampKnee;
+  return boardLoss*(1.+boardLowDamp/(1.+r*r));
+}
 constexpr double boardEdge=.5;          // edges between hinged (0) and clamped (.5)
 constexpr double modesTop=2600;         // Hz: no mode is kept above it
 // Hz: above it the board radiates less, 6 dB an octave. At 3 kHz (2.0.0) the
@@ -645,8 +650,9 @@ void designStrings(Tables& t,int body) noexcept {
     // from E6, fitted on that bridge to how the Salamander's C7, F#7 and C8
     // fall in their first second and a half. Neither is fitted again to the
     // bridge and board below.
-    k.loss1=.12*std::exp(.013*i)+.75*clamp((i-65)/10.,0,1);
-    k.loss2=.72*(.05+.45*clamp((i-12)/40.,0,1));
+    const double trebleCurve=clamp((i-64)/23.,0,1);
+    k.loss1=.12*std::exp(.013*i)+1.55*std::pow(trebleCurve,1.35);
+    k.loss2=.72*(.08+.42*clamp((i-12)/40.,0,1));
     k.loss3=1.2e-9;
     // The top keys have no dampers: theirs is what Mute's felt takes.
     k.damper=mix(22,150,std::min(1.,i/static_cast<double>(d.undamped)));
@@ -676,8 +682,9 @@ void designStrings(Tables& t,int body) noexcept {
       // fundamentals stand 3.9 dB from the median of the three on average
       // (2.9.0: 4.1). The top octave does not: its fundamentals hold up 14 dB
       // more than theirs.
-      k.across[j]=static_cast<float>(.25+.22*r.uniform());
-      const double acrossDrive=.58*(.5+.5*r.uniform());
+      const double topEnd=clamp((i-51)/36.,0,1);
+      k.across[j]=static_cast<float>(mix(.30,.48,topEnd)+.14*r.uniform());
+      const double acrossDrive=mix(.46,.16,topEnd)*(.75+.25*r.uniform());
       k.acrossDrive[j]=static_cast<float>(acrossDrive*(r.uniform()<.5?-1:1));
     }
     // A unison's strings sit about its pitch.
@@ -959,7 +966,7 @@ void designBoard(Tables& t,int body){
   const auto restHertz=[](int step){return 20*std::pow(2.,step/12.);};
   const std::unique_ptr<std::complex<double>[][maxModes]> mobility(new std::complex<double>[restSteps][maxModes]);
   for(int step=0;step<restSteps;++step){const double w=2*pi*restHertz(step);
-    for(int k=0;k<t.modes;++k){const double wm=2*pi*all[k].hertz,sm=pi*all[k].hertz*boardLoss;
+    for(int k=0;k<t.modes;++k){const double wm=2*pi*all[k].hertz,sm=pi*all[k].hertz*boardLossAt(all[k].hertz);
       mobility[step][k]=std::complex<double>(0,w)/(modalMass*std::complex<double>(wm*wm-w*w,2*sm*w));}}
   const std::unique_ptr<double[][restSteps]> rest(new double[keyCount][restSteps]);
   for(int i=0;i<keyCount;++i){KeyData& key=t.keys[i];
@@ -968,7 +975,7 @@ void designBoard(Tables& t,int body){
     for(int n=0;n<key.partials;++n){
       const double hertz=key.hertz*key.ratio[n],w=2*pi*hertz;
       std::complex<double> Y=0;
-      for(int k=0;k<t.modes;++k){const double wm=2*pi*all[k].hertz,sm=pi*all[k].hertz*boardLoss;
+      for(int k=0;k<t.modes;++k){const double wm=2*pi*all[k].hertz,sm=pi*all[k].hertz*boardLossAt(all[k].hertz);
         Y+=std::complex<double>(0,w)*shape2[k]/(modalMass*std::complex<double>(wm*wm-w*w,2*sm*w));}
       const Met m=meets(i,key,hertz,Y);
       // The bridge takes from a stiff string as it is pulled by it (build).
@@ -1537,19 +1544,19 @@ struct Piano::Impl {
   // Beside the modes: each point's force through the board's filter, to
   // each microphone by the direct path, the floor and the lid.
   Tap tapsBeside[outs][points*4]{};int tapBesideCount[outs]{};
-  // High-frequency board modal-overlap decay above modesTop (B1): 4-line Hadamard FDN.
+  // High-frequency board modal-overlap decay above modesTop (B1): 8-line Hadamard FDN.
   int hfAt=0,hfDelay[hfLines]{};
   float hfB0[hfLines]{},hfB1[hfLines]{},hfA1=0,hfPowerNorm=0;
   float hfFdnGain[outs]{};
   static constexpr float hfSigns[outs][hfLines]{
-    { 1,-1, 1,-1},{ 1, 1,-1,-1}, // Close L, R
-    { 1,-1,-1, 1},{-1, 1,-1, 1}, // XY L, R
-    {-1,-1, 1, 1},{ 1,-1,-1, 1}, // Live L, R
-    { 1, 1, 1, 1},{ 1,-1, 1,-1}, // Distant L, R
-    {-1, 1, 1,-1},{-1, 1, 1,-1}, // Tube L, R
-    { 1, 1,-1,-1},{-1, 1, 1,-1}, // Room L, R
+    { 1,-1, 1,-1, 1,-1, 1,-1},{ 1, 1,-1,-1, 1, 1,-1,-1}, // Close L, R
+    { 1,-1, 1,-1,-1, 1,-1, 1},{ 1, 1,-1,-1,-1,-1, 1, 1}, // XY L, R
+    { 1,-1,-1, 1, 1,-1,-1, 1},{ 1, 1, 1, 1,-1,-1,-1,-1}, // Live L, R
+    { 1,-1,-1, 1,-1, 1, 1,-1},{-1, 1,-1, 1,-1, 1,-1, 1}, // Distant L, R
+    { 1, 1, 1, 1,-1,-1,-1,-1},{ 1, 1, 1, 1,-1,-1,-1,-1}, // Tube L, R
+    {-1, 1,-1, 1, 1,-1, 1,-1},{ 1,-1,-1, 1,-1, 1, 1,-1}, // Room L, R
   };
-  static constexpr float hfInSign[hfLines]{1,-1,1,-1};
+  static constexpr float hfInSign[hfLines]{1,-1,-1,1,1,-1,-1,1};
   float voicing[keyCount]{};   // each key's pull on the board, evened for the mix
   float standardVoicing[keyCount]{};  // the same at the default mix, for the open strings' drive
   float pull[keyCount];        // a tool's own pull in its place; negative, none
@@ -2413,8 +2420,8 @@ struct Piano::Impl {
   }
   void tuneBoard() noexcept {
     const Tables& t=*table;modes=t.modes;
-    const double loss=boardLoss*std::pow(2.,1-2*controls.soundboard);
-    for(int k=0;k<modes;++k){const double hertz=t.modeHertz[k],w=2*pi*hertz/sampleRate,g=std::exp(-pi*hertz*loss/sampleRate);
+    const double lossScale=std::pow(2.,1-2*controls.soundboard),loss=boardLoss*lossScale;
+    for(int k=0;k<modes;++k){const double hertz=t.modeHertz[k],w=2*pi*hertz/sampleRate,g=std::exp(-pi*hertz*boardLossAt(hertz)*lossScale/sampleRate);
       boardTurnRe[k]=static_cast<float>(std::cos(w)*g);boardTurnIm[k]=static_cast<float>(std::sin(w)*g);
       for(int p=0;p<points;++p){boardIn[p][k]=static_cast<float>(t.modeIn[p][k]/sampleRate);
         boardRim[p][k]=static_cast<float>(t.modeEdge[p][k]/sampleRate);}
@@ -2424,7 +2431,7 @@ struct Piano::Impl {
     // Second 4th-order Butterworth HPF at t.crossover on the summed bridge FDN
     // feed isolates sub-crossover modal frequencies from FDN resonances (-3 dB
     // extra at t.crossover, ~-7 dB extra at ~0.84*t.crossover, ~-0.14 dB at 4 kHz
-    // folded into hfPowerNorm), while 0.5 * hfInSign[k] * sum(line) injects
+    // folded into hfPowerNorm), while 8^(-1/2) * hfInSign[k] * sum(line) injects
     // unit total power for a single bridge-split force regardless of even or
     // odd-straddling bridge-point placement. path.line / hfDirect stay at 4th
     // order to join the explicit modes at crossover cleanly.
@@ -2477,7 +2484,7 @@ struct Piano::Impl {
         extra4kPower*=(nr*nr+ni*ni)/std::max(1e-12,dr*dr+di*di);
       }
       const double g4kSqMean=g4kSqSum/hfLines;
-      hfPowerNorm=static_cast<float>(std::sqrt(.2925*(1-g4kSqMean)/std::max(g4kSqMean*extra4kPower,1e-6)));
+      hfPowerNorm=static_cast<float>(std::sqrt(.2068*(1-g4kSqMean)/std::max(g4kSqMean*extra4kPower,1e-6)));
     }
   }
   // Each microphone's share of every mode and of the bridge's direct sound,
@@ -3204,14 +3211,21 @@ struct Piano::Impl {
           const float y=hfB0[k]*x+hfB1[k]*path.hfIn[k]-hfA1*path.hfState[k];
           path.hfIn[k]=x;path.hfState[k]=y;hfBack[k]=y;
         }
-        const float s0=hfBack[0]+hfBack[1],s1=hfBack[2]+hfBack[3];
-        const float d0=hfBack[0]-hfBack[1],d1=hfBack[2]-hfBack[3];
-        const float h[hfLines]{.5f*(s0+s1),.5f*(d0+d1),.5f*(s0-s1),.5f*(d0-d1)};
+        const float a0=hfBack[0]+hfBack[1],a1=hfBack[0]-hfBack[1];
+        const float a2=hfBack[2]+hfBack[3],a3=hfBack[2]-hfBack[3];
+        const float a4=hfBack[4]+hfBack[5],a5=hfBack[4]-hfBack[5];
+        const float a6=hfBack[6]+hfBack[7],a7=hfBack[6]-hfBack[7];
+        const float b0=a0+a2,b1=a1+a3,b2=a0-a2,b3=a1-a3;
+        const float b4=a4+a6,b5=a5+a7,b6=a4-a6,b7=a5-a7;
+        constexpr float hfScale=.35355339f;
+        const float h[hfLines]{
+          hfScale*(b0+b4),hfScale*(b1+b5),hfScale*(b2+b6),hfScale*(b3+b7),
+          hfScale*(b0-b4),hfScale*(b1-b5),hfScale*(b2-b6),hfScale*(b3-b7)};
         double hfSum=0;
         for(int p=0;p<points;++p)hfSum+=path.line[p][write];
         const float hfFed=static_cast<float>(path.hfInputHp[1].run(path.hfInputHp[0].run(hfSum)));
         for(int k=0;k<hfLines;++k)
-          path.hfRing[k][(hfAt+s)&hfMask]=h[k]+.5f*hfInSign[k]*hfFed;
+          path.hfRing[k][(hfAt+s)&hfMask]=h[k]+hfScale*hfInSign[k]*hfFed;
       }
       if(rimmed)for(int p=0;p<=points;++p){
         const float push=rim[p][s];
