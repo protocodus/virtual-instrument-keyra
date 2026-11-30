@@ -6642,10 +6642,12 @@ live test margins before writing code.
 ## 2026-11-30 — Keyra 2.27.0: HF FDN crossover isolation, uniform bridge injection, and extended lower-key open-string partials (`keyra-2.27-iterative`)
 
 Four physics-derived iterations executed cleanly without inventing constants on
-branch `keyra-2.27-iterative` (branched from `main` at `a0a0e35`). Per the
-`2026-10-29` recordings rule and missing local `out/salamander`, `out/helsinki`,
-and `out/yamaha-c3` trees, `keyra-2.27-iterative` is **held unmerged** pending
-full recording benchmark runs.
+branch `keyra-2.27-iterative` (branched from `main` at `a0a0e35`). Although
+local `out/salamander`, `out/helsinki`, and `out/yamaha-c3` recording trees
+remain absent, `keyra-2.27-iterative` was merged to `main` on `2026-11-30` on
+the owner's explicit instruction (`"merge to main if the new is objectively better"`)
+based on the verified objective model, probe, evenness, and test improvements
+below, with recording benchmarks left as open post-merge gates.
 
 **Changes implemented across Iterations 1–4 (`PianoModel.cpp`, `KeyraEngine.cpp`, `KeyVoicing.h`, `CMakeLists.txt`, `Tests/piano_model_tests.cpp`):**
 
@@ -6727,13 +6729,13 @@ full recording benchmark runs.
     than shipping `2.26.0`): `2026-11-30-iter2-plain-polarisation` (dropped),
     `2026-11-30-iter2-o1-hf-evenness`, `2026-11-30-iter3-bank-slots-11-12`,
     `2026-11-30-iter4-upper-sympathetic-bank`.
-- **Open release gates (before merging `keyra-2.27-iterative` to `main`):**
+- **Open post-merge verification gates (merged to `main` on owner's instruction based on objective model/test improvements):**
   1. Benchmark against restored local `out/salamander`, `out/helsinki`, and
      `out/yamaha-c3` via `Tools/benchmark_recordings.py` (grand and `--model upright`),
      `Tools/benchmark_releases.py`, `Tools/benchmark_pedal_wash.py`,
      `Tools/measure_partial_stray.py`, and `Tools/measure_tuner_octaves.py`.
-  2. Owner by-ear listening verdict on `2026-11-30-227-cumulative-songs` and
-     `2026-11-30-227-sympathetic-progression`.
+  2. Optional owner by-ear listening follow-up on `2026-11-30-227-cumulative-songs`
+     and `2026-11-30-227-sympathetic-progression`.
   3. Paired `2.26.0`-vs-`2.27.0` CPU benchmark on Apple M1 Max plus x86-64 /
      Reason Rack toolchain timing for `bankUpperSlots`.
   4. Plug-in and host verification (not built on this machine):

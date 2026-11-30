@@ -51,9 +51,9 @@ committed; `Docs/decisions.md` records the verdicts. The
 
 ## Version history
 
-### 2.27.0 — 2026-11-30 — clean HF soundboard FDN crossover, uniform bridge injection and low-key open-string upper partials (unmerged pending recording benchmarks)
+### 2.27.0 — 2026-11-30 — clean HF soundboard FDN crossover, uniform bridge injection and low-key open-string upper partials
 
-Refinements to the high-frequency soundboard FDN crossover and lower-register open-string sympathetic spectrum across all five pianos, held on `keyra-2.27-iterative` while `out/salamander`, `out/helsinki`, and `out/yamaha-c3` are absent locally:
+Refinements to the high-frequency soundboard FDN crossover and lower-register open-string sympathetic spectrum across all five pianos (recording benchmarks remain open while `out/salamander`, `out/helsinki`, and `out/yamaha-c3` are absent locally):
 
 - **Isolated HF soundboard FDN crossover:** an additional 4th-order Butterworth high-pass filter (`8th` order total at `table->crossover`) isolates sub-crossover soundboard modes from FDN tail coloration, restoring the Studio Grand's `2172 Hz` bridge-mode probe from `+1.66 dB` to `+0.19 dB` off reference (`< 1 dB` across all five probes), with the HF filter's attenuation at `4 kHz` folded into the FDN power normalization.
 - **Bridge-point-invariant uniform HF injection:** the eight bridge-point lines now sum into a single `hfInputHp` filter and drive the 4 Hadamard delay lines with alternating unit weights (`0.5 * {+1, -1, +1, -1}`), eliminating the `+3.46 dB` (`2.26.0`) HF-tail swing between even- and odd-straddling bridge points (`F5` vs. `F4` now `−0.06 dB`).
@@ -1798,7 +1798,7 @@ is written independently of it.
   spatial distance kernel (`1/beta = 0.25 m`, chosen by ear, cutting
   `C6`-to-`A0` frame bleed by `7.5 dB`), with `beta` and `frameGive` still to
   be scored jointly against `Tools/benchmark_pedal_wash.py` once the
-  recordings are restored. In `2.27.0` (`keyra-2.27-iterative`), reclaimed
+  recordings are restored. In `2.27.0`, reclaimed
   non-duplex speaking slots (`11–12`) and `16` upper sympathetic partials
   (`13–28` where partial `12` lies below crossover) raise `C3`'s open-string
   answer at `0.5 s` by `+4.95 dB` (`−15.89` to `−10.94 dB`) in model tests,
