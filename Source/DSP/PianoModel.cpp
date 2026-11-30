@@ -1546,8 +1546,8 @@ struct Piano::Impl {
   int lineAt=0;
   Tap taps[outs][points*hfTapsPerPoint]{};int tapCount[outs]{};
   // Beside the modes: each point's force through the board's filter, to
-  // each microphone by the direct path, the floor and the lid.
-  Tap tapsBeside[outs][points*4]{};int tapBesideCount[outs]{};
+  // each microphone by the direct path, the floor, the lid and rib scatter.
+  Tap tapsBeside[outs][points*6]{};int tapBesideCount[outs]{};
   // High-frequency board modal-overlap decay above modesTop (B1): 8-line Hadamard FDN.
   int hfAt=0,hfDelay[hfLines]{};
   float hfB0[hfLines]{},hfB1[hfLines]{},hfA1=0,hfPowerNorm=0;
@@ -1665,6 +1665,7 @@ struct Piano::Impl {
   int spreadDelay[roomSpreads]{};
   double dcPole=0;
   float boardRim[points+1][maxModes]{}; // the edge's places, and last all of them alike
+  float casePulse[points+1]{},caseLow[points+1]{},caseLowPole=0;
   int catchIn[keyCount]{},catches=0;  // samples until a key's hammer is caught (-1: none), and how many wait
   float catchPush[keyCount]{};        // newtons for one sample
   double catchAt[keyCount][2]{};      // each catch's push, twice smoothed, newtons
@@ -2522,8 +2523,10 @@ struct Piano::Impl {
       levelGoal[mic]=static_cast<float>(polarity[mic]*clamp(controls.mic[mic],0,2));
       // Its share of the room, by where it stands (MicSpec::room), at the
       // level 2.15.0 gave it at its default Room; the room's size sets how
-      // much and how long it rings (sizeRoom).
-      roomShare[mic]=static_cast<float>(controls.roomHeard?even*spec.room:0);
+      // much and how long it rings (sizeRoom). Closing a grand's lid shields
+      // inside microphones (Close and Tube) from the room.
+      const double lidIsolation=!t.design.upright&&(mic==micClose||mic==micTube)?mix(.58,1.,std::pow(lid,.7)):1.;
+      roomShare[mic]=static_cast<float>(controls.roomHeard?even*spec.room*lidIsolation:0);
       // The room hears the piano as the distant pair does.
       for(int feed=0;feed<2;++feed){
         if(feed==1&&mic!=micDistant)continue;
@@ -2544,14 +2547,20 @@ struct Piano::Impl {
               const int delay=std::min(lineSize-1,static_cast<int>(tap.seconds*sampleRate+.5));
               taps[out][tapCount[out]++]={p,delay,static_cast<float>(g*tap.gain)};
               if(beside)tapsBeside[out][tapBesideCount[out]++]={p,delay,static_cast<float>(g*tap.gain)};};
+            const auto addBesideOnly=[&](HfTap tap,double g){
+              if(tap.gain==0||g==0)return;
+              const int delay=std::min(lineSize-1,static_cast<int>(tap.seconds*sampleRate+.5));
+              tapsBeside[out][tapBesideCount[out]++]={p,delay,static_cast<float>(g*tap.gain)};};
             const double directGain=gain*(1-.85*shut);
             add(t.hfDirect[mic][ch][p],directGain,true);
             directSq+=directGain*t.hfDirect[mic][ch][p].gain*directGain*t.hfDirect[mic][ch][p].gain;
             add(t.hfFloor[mic][ch][p],gain*spec.floor,true);
             add(t.hfLid[stop][mic][ch][p],gain*spec.lid*(1-between),true);
             add(t.hfLid[stop+1][mic][ch][p],gain*spec.lid*between,true);
+            for(int e=0;e<2;++e)addBesideOnly(t.hfDiffuse[mic][ch][p][e],gain*(1-.6*shut)*.45);
             // Scattered high-frequency board arrivals above modesTop flow through the
-            // 4-line Hadamard FDN (tuneBoard / boardPressure) rather than static taps.
+            // 8-line Hadamard FDN (tuneBoard / boardPressure) while beside-the-modes
+            // uses the two rib-scattered arrivals per capsule.
           }
           hfFdnGain[out]=static_cast<float>(std::sqrt(directSq/points));
         }
@@ -2749,6 +2758,8 @@ struct Piano::Impl {
     for(double& x:travel)x=0;
     std::memset(sympRing,0,sizeof(sympRing));sympAt=0;
     for(float& x:knocks)x=0;
+    for(float& x:casePulse)x=0;
+    for(float& x:caseLow)x=0;
     for(auto& state:catchAt)state[0]=state[1]=0;
     for(int& in:catchIn)in=-1;
     catches=0;
@@ -2862,6 +2873,8 @@ struct Piano::Impl {
       for(int m=0;m<micCount;++m){const float step=(levelGoal[m]-levelNow[m])*slew;levelNow[m]+=step;furthest=std::max(furthest,std::abs(step));}
       if(furthest<1e-9f)snapMix();}
     for(double& x:travel)if(std::abs(x)<still)x=0;
+    for(float& x:caseLow){if(std::abs(x)<still)x=0;sounding=sounding||x!=0;}
+    for(float& x:casePulse)sounding=sounding||x!=0;
     for(auto& row:sympRing)for(float& x:row)if(std::abs(x)<still)x=0;
     radiation[mainReceiver].flushTiny(modes,still);
     for(int m=0;m<micCount;++m)if(radiation[m].computed[m])radiation[m].flushTiny(modes,still);
@@ -2991,6 +3004,25 @@ struct Piano::Impl {
     // What the case gives the room of the knock.
     alignas(32) float cased[chunk]{};
     if(rimmed)for(int p=0;p<points;++p)for(int s=0;s<frames;++s)cased[s]+=caseSound*rim[p][s];
+    // Action keybed, damper return, and sustain-pedal case/lyre impulses.
+    {
+      bool hasCase=false;
+      for(int p=0;p<=points;++p)if(casePulse[p]!=0||caseLow[p]!=0){hasCase=true;break;}
+      if(hasCase){
+        if(!rimmed){std::memset(rim,0,sizeof(rim));rimmed=true;}
+        const float lp=caseLowPole,drive=1-lp;
+        for(int p=0;p<=points;++p){
+          float low=caseLow[p],pulse=casePulse[p];casePulse[p]=0;
+          if(low==0&&pulse==0)continue;
+          for(int s=0;s<frames;++s){
+            low=low*lp+(s==0?pulse:0.f)*drive;
+            rim[p][s]+=low;
+            cased[s]+=.35f*caseSound*low;
+          }
+          caseLow[p]=low;
+        }
+      }
+    }
     // The hammers the action catches in this chunk, and what the case hands
     // on of them.
     if(catches>0){
@@ -3435,12 +3467,21 @@ struct Piano::Impl {
       for(int c=2*firstMic;c<2*endMic;++c)earlyHistory[c][earlyAt&earlyMask]=heard[c/2]?o[c][s]:0.f;
       float early[2*micCount]{};
       if(controls.roomHeard){
+        const float ceilingShade=table->design.upright?1.f:static_cast<float>(mix(.35,1.,clamp(controls.lid,0.,1.)));
         for(int m=firstMic;m<endMic;++m)if(heard[m])for(int ch=0;ch<(m==micTube?1:2);++ch){const int c=2*m+ch;
+          const bool blendSides=m!=micTube&&m!=micXY;
+          const int other=2*m+(1-ch);
           float sum=0;
           for(int w=0;w<earlyWalls;++w){
             const float at=earlyDelay[c][w];const int whole=static_cast<int>(at);const float part=at-whole;
             const float a=earlyHistory[c][(earlyAt-whole)&earlyMask],b=earlyHistory[c][(earlyAt-whole-1)&earlyMask];
-            sum+=earlyGain[c][w]*(a+(b-a)*part);}
+            float tap=a+(b-a)*part;
+            if(blendSides&&(w==2||w==3)){
+              const float oa=earlyHistory[other][(earlyAt-whole)&earlyMask],ob=earlyHistory[other][(earlyAt-whole-1)&earlyMask];
+              tap=.85f*tap+.15f*(oa+(ob-oa)*part);
+            }
+            const float g=w==4?earlyGain[c][w]*ceilingShade:earlyGain[c][w];
+            sum+=g*tap;}
           const float y=earlyB0*sum+earlyB1*path.earlyShelfIn[c]-earlyA1*path.earlyShelfState[c];
           path.earlyShelfIn[c]=sum;path.earlyShelfState[c]=y;
           early[c]=y;}
@@ -3504,6 +3545,7 @@ void Piano::prepare(double sampleRate){
   {const double w=2*pi*frameCorner/p.sampleRate,alpha=std::sin(w)/std::sqrt(2.),c=std::cos(w),a0=1+alpha;
     for(Biquad& f:p.frameTravel){f.b0=f.b2=(1-c)/2/a0;f.b1=(1-c)/a0;f.a1=-2*c/a0;f.a2=(1-alpha)/a0;}}
   p.casePole=1-std::exp(-2*pi*caseHertz/p.sampleRate);
+  p.caseLowPole=static_cast<float>(std::exp(-2*pi*140./p.sampleRate));
   // A fourth-order high-pass.
   for(auto& place:p.frameKnock)for(int stage=0;stage<2;++stage){Biquad& f=place[stage];
     const double w=2*pi*knockHertz/p.sampleRate,alpha=std::sin(w)/(2*(stage?1.3066:.5412)),c=std::cos(w),a0=1+alpha;
@@ -3623,6 +3665,20 @@ void Piano::knockBridge(int key,float newtonSeconds) noexcept {
   auto& p=*impl;const double at=p.table->keys[key].bridge;const int point=std::min(points-2,static_cast<int>(at));
   const float impulse=static_cast<float>(newtonSeconds*p.sampleRate),b=static_cast<float>(at-point);
   p.knocks[point]+=(1-b)*impulse;p.knocks[point+1]+=b*impulse;p.wake();
+}
+void Piano::knockCase(int key,float newtonSeconds,bool pedalHeave) noexcept {
+  if(newtonSeconds==0||!std::isfinite(newtonSeconds))return;
+  auto& p=*impl;const float impulse=static_cast<float>(newtonSeconds*p.sampleRate);
+  if(pedalHeave||key<0||key>=keyCount){
+    p.casePulse[points]+=impulse;
+    if(pedalHeave&&newtonSeconds>0)
+      for(int q=points/2;q<points;++q)p.knocks[q]+=.04f*impulse;
+  }else{
+    const int place=p.table->bankFramePlace[key];
+    const float share=p.table->bankFrameMix[key];
+    p.casePulse[place]+=(1-share)*impulse;p.casePulse[place+1]+=share*impulse;
+  }
+  p.wake();
 }
 void Piano::pullKey(int key,float gain) noexcept {pullKey(key,gain,1);}
 void Piano::pullKey(int key,float gain,float onsetRatio) noexcept {

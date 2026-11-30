@@ -447,7 +447,7 @@ struct Engine::Impl {
   model::Piano piano;
   // Pascals at the microphones to the output's units, for each piano: what
   // puts its typical playing at -9 VU on Reason's meter (Tools/KeyraLevels.cpp).
-  static constexpr double pascalScale[model::bodyCount]{.184391,.137251,.099605,.171710,.158934};
+  static constexpr double pascalScale[model::bodyCount]{.181374,.134452,.096563,.166406,.152499};
   std::array<float,chunk> pianoLeft{},pianoRight{};
   // Each microphone's own output through a chunk, and held back by the
   // output stage's look-ahead (ForteOutput::maxDelay < 2048) to meet the mix.
@@ -826,6 +826,10 @@ struct Engine::Impl {
     lastStrikeFrame[key]=clock;
     ++serial;
     actionKnock(keys,true);
+    if(parameters.mechanics>0){
+      const double vel=bounded(velocity);
+      piano.knockCase(key,parameters.mechanics*static_cast<float>(.00018+.00045*vel*vel),false);
+    }
     syncPiano();
     piano.strike(key,bounded(model::touched(velocity,static_cast<float>(touchDb),set.dynamics),1/127.f,1.f),
                  static_cast<float>(pedal),steady?0:touch);
@@ -935,7 +939,10 @@ struct Engine::Impl {
     if(key>=piano.firstUndampedKey()){releaseKnock(note,keyOnlyNote,1);return;}
     const float contact=piano.damperWeight(key);
     if(contact<1)releaseKnock(note,keyOnlyNote,1-contact);
-    if(contact>0)releaseKnock(note,note,contact);
+    if(contact>0){
+      releaseKnock(note,note,contact);
+      if(parameters.mechanics>0)piano.knockCase(key,-parameters.mechanics*.00025f*contact,false);
+    }
   }
   void releaseKnock(int note,int recordedNote,float gain) noexcept {
     const int key=note-21;
@@ -964,6 +971,10 @@ struct Engine::Impl {
       const auto* click=down?nullptr:m.pedalUpNoise;
       if(k)sides[p]={k,k,0,(down?m.pedalDownDb:m.pedalUpDb)+20*std::log10(m.outputScale),m.bodyModeCount,click,click};}
     actionKnock(sides);
+    if(parameters.mechanics>0){
+      const float bodyScale=set.body==model::Body::upright?.75f:1.f;
+      piano.knockCase(-1,parameters.mechanics*bodyScale*(down?.0012f:-.00075f),true);
+    }
   }
   void pedalEdge(bool audible=true) noexcept {
     const float level=sharedSustain(parameters.sustain);

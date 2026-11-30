@@ -119,6 +119,7 @@ public:
   // (negative: the voicing's again; KeyraLevels voices the scale with it),
   // and what a key is built as.
   void knockBridge(int key,float newtonSeconds) noexcept;
+  void knockCase(int key,float newtonSeconds,bool pedalHeave=false) noexcept;
   void pullKey(int key,float gain) noexcept;
   // Measure the same new-strike transition as the voiced instrument, with
   // explicit first and settled pulls independent of the installed voicing.

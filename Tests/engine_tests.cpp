@@ -440,6 +440,32 @@ int main(){
      check(b.take.db(up,up+.3)>-110,"the pedal knocks as it comes back up");
      p.body=keyra::model::Body::upright;b.start(p);e.controlChange(64,127);b.run(.3);e.controlChange(64,0);b.run(.3);
      check(b.take.peak(0,.6)==0,"the upright has no pedal recording, and plays none");}
+    // Milestone 4.1: Pedal case-rim coupling injects finite, audible low-frequency
+    // thump and sympathetic resonance into direct Close and Distant mic stems.
+    {constexpr int outs=2*keyra::model::micCount;
+     const auto runPedalStems=[&](float mech){
+       auto p=strings();p.body=keyra::model::Body::concertGrand;p.mechanics=mech;p.sympathetic=1;p.gain=.7f;
+       b.start(p);
+       std::array<Audio,outs> own;
+       const auto step=[&](double sec){
+         int left=static_cast<int>(std::lround(sec*48000));
+         float l[128],r[128],buf[outs][128];float* at[outs];
+         for(int c=0;c<outs;++c)at[c]=buf[c];
+         while(left>0){const int n=std::min(128,left);e.process(l,r,at,n);
+           for(int c=0;c<outs;++c)own[c].insert(own[c].end(),buf[c],buf[c]+n);left-=n;}
+       };
+       step(.05);e.controlChange(64,127);step(.45);
+       const auto stemDb=[&](int m){
+         Take t;for(std::size_t i=0;i<own[2*m].size();++i){t.audio.push_back(own[2*m][i]);t.audio.push_back(own[2*m+1][i]);}
+         return std::pair<bool,double>{t.safe(),t.db(.05,.45)};
+       };
+       return std::pair<std::pair<bool,double>,std::pair<bool,double>>{stemDb(keyra::model::micClose),stemDb(keyra::model::micDistant)};
+     };
+     const auto off=runPedalStems(0.f),on=runPedalStems(1.f);
+     std::cout<<"Pedal stems Close="<<on.first.second<<" dB (off "<<off.first.second<<"), Distant="<<on.second.second<<" dB (off "<<off.second.second<<")\n";
+     check(on.first.first&&on.second.first&&on.first.second>-100.&&on.second.second>-100.
+           &&on.first.second>off.first.second+6.&&on.second.second>off.second.second+6.,
+           "pedal mechanics couple physically into Close and Distant direct stems");}
     // Only a fitted damper can fall. Compare the key-up impulse against an
     // otherwise identical held take, with the mechanical action isolated.
     {

@@ -825,6 +825,42 @@ int main(){
      const auto c2=measureRelease(36),c5=measureRelease(72);
      std::cout<<"Upright damper release drop: C2 (250ms/final)="<<c2.first<<"/"<<c2.second<<" dB, C5="<<c5.first<<"/"<<c5.second<<" dB\n";
      check(b.take.finite()&&c2.second>10.0&&c5.second>10.0&&c2.first<c5.first,"upright bass damps more gently than treble on release");}
+    // Milestone 4 contracts:
+    // 1. Keybed/case rim impacts pan naturally across Close L/R from bass (C1) to treble (C7).
+    {const auto lrBalance=[&](int key){
+       Controls c=bare();c.body=Body::concertGrand;c.room=0;
+       b.start(c);piano.knockCase(key,.02f,false);b.run(.3);
+       double ll=0,rr=0;
+       for(std::size_t i=0;i<b.take.left.size();++i){ll+=b.take.left[i]*b.take.left[i];rr+=b.take.right[i]*b.take.right[i];}
+       return 10*std::log10((ll+1e-30)/(rr+1e-30));
+     };
+     const double bass=lrBalance(keyOf(24)),treble=lrBalance(keyOf(96));
+     std::cout<<"Case knock Close L-R balance: C1="<<bass<<" dB, C7="<<treble<<" dB\n";
+     check(b.take.finite()&&bass>treble,"bass keybed case impact favors left Close capsule relative to treble");}
+    // 2. Lid closing shields Close mic room tail, and C6-E6 treble cluster on Close stays stereo-decorrelated.
+    {const auto roomTail=[&](float lid){
+       Controls c=bare();c.body=Body::concertGrand;c.room=.7f;c.lid=lid;
+       c.roomHeard=false;b.start(c);piano.knockBridge(keyOf(60),.01f);b.run(.7);
+       const auto dryL=b.take.left,dryR=b.take.right;
+       c.roomHeard=true;b.start(c);piano.knockBridge(keyOf(60),.01f);b.run(.7);
+       double sum=0;const std::size_t a=b.take.at(.2),end=b.take.at(.65);
+       for(std::size_t i=a;i<end;++i){
+         const double dl=b.take.left[i]-dryL[i],dr=b.take.right[i]-dryR[i];
+         sum+=.5*(dl*dl+dr*dr);}
+       return 10*std::log10(sum/std::max<std::size_t>(1,end-a)+1e-30);
+     };
+     const double openTail=roomTail(1.f),closedTail=roomTail(0.f);
+     std::cout<<"Close isolated room tail (0.2..0.65 s): lid open="<<openTail<<" dB, lid closed="<<closedTail<<" dB\n";
+     check(b.take.finite()&&closedTail<openTail-2.5,"closing grand lid reduces room spill into inside Close pair");
+     Controls c=bare();c.body=Body::concertGrand;c.roomHeard=true;
+     b.start(c);for(int m:{84,86,88})piano.strike(keyOf(m),.85f);
+     b.run(1.2);
+     const std::size_t a=b.take.at(.05),end=b.take.at(1.0);
+     double ll=0,rr=0,lr=0;
+     for(std::size_t i=a;i<end;++i){ll+=b.take.left[i]*b.take.left[i];rr+=b.take.right[i]*b.take.right[i];lr+=b.take.left[i]*b.take.right[i];}
+     const double corr=lr/std::sqrt(ll*rr+1e-30);
+     std::cout<<"Concert Close C6-E6 correlation (0.05..1.0 s): "<<corr<<'\n';
+     check(b.take.finite()&&std::abs(corr)<0.85,"Close pair stays stereo-decorrelated in upper treble");}
   }
   std::cout<<"piano_model_failures="<<failures<<'\n';
   return failures?1:0;
