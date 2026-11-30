@@ -6535,3 +6535,106 @@ written.
   `Tools/benchmark_recordings.py`, `Tools/benchmark_releases.py`,
   `Tools/measure_partial_stray.py`, and `Tools/measure_tuner_octaves.py` still
   need to run once those recordings are restored.
+
+### 2026-11-30 — High-frequency board decay, broadband capo knock, and spatial frame kernel (2.26.0)
+
+Three realism proposals were audited with Claude Opus against
+`PianoModel.cpp`, `KeyraEngine.cpp`, `CLAUDE.md`, `README.md` (Known gaps), and
+live test margins before writing code.
+
+**Rejected by the audit (not implemented):**
+
+- **Broadband strike-noise burst injected into `struck[v.point]`:** arrives
+  4–13.5 ms before transverse waves reach the bridge, violates `C1` pre-knock
+  silence (`-27.20 dB`, `< -20` limit), invents bandpass centers/Q/gains, and
+  breaks stem-null invariance if not mirrored to `stemStruck`.
+- **Invented per-piano board/strike table edits and cross-rib averaging:**
+  no recordings distinguish Parlor/Baby soundboards, `strike = 0.125` introduces
+  an 8th-partial null up to C4, and cross-rib averaging cancels odd shapes across
+  nodal lines rather than fixing separated-mode roughness.
+- **Constant neighbor weight on `moved[p]`:** plate transfer mobility
+  $J_0(kr)$ changes sign above ~354 Hz where pedal wash is measured.
+- **Direct pedal-rail heave into `rim`:** cannot excite open strings and breaks
+  the `Mechanics 0` / `Sympathetic 0` whisper checks in `Keyra.Engine`.
+
+**Approved and implemented (2.26.0):**
+
+- **B1 — 4-line passive Hadamard HF board FDN (`tuneBoard`, `boardPressure`,
+  `mixMics`, `Radiation`):** replaces the two static `hfDiffuse` taps
+  (`0.4–3.9 ms`) with 4 odd-prime lines (`1.1, 1.5, 2.0, 2.7 ms`, `hfRingSize = 1024`
+  in `Radiation`, synced in `mirrorReceiver()`), first-order shelf at `5200 Hz`
+  with decay following $T_{60}(f) = 2.2 / (f \eta)$ from the crossover to ~4 kHz
+  (`21.8–24.9 ms` at `48 kHz` and default `Soundboard = 0.5`) and ~1.5x longer at
+  `8 kHz` (`14.8–17.3 ms`, since the shelf places the `8 kHz` target at Nyquist),
+  with `hfPowerNorm` matching the `0.2925` diffuse share at `4 kHz` (assuming
+  uncorrelated bridge points) and a $\propto 1 / (f \eta)$ steady-state tilt
+  (`+1.5 dB` at `2.6 kHz`, `-2.4 dB` at `8 kHz`, `-4.0 dB` at `12 kHz`). Eliminated
+  the static comb null on Upright `C7` Tube (`keyHeard[3][75][14]` rose from
+  `0.02678` to `0.2031`); the settled-pickup-null check in
+  `Tests/piano_model_tests.cpp` was updated to select the deepest active Upright
+  Tube outlier in `keyAttackPullRatios` (F6 `key = 68`, `ratio = 0.3505`) with
+  all thresholds unchanged.
+- **B2 — Broadband capo-bar knock above `2.6 kHz` (`designBoard`,
+  `renderChunk`, `boardPressure`):** captures `capoRim` from `frameKnock[p]`
+  (`i >= capoFrom - 3`, before keybed `catches` enter `rim`) and adds
+  `rimToBridge * capoRim[points - 1 - p][s]` into `highpass[p]` (`> 2.6 kHz`)
+  using the derived `RMS(|modeEdge|) / RMS(|modeIn|)` ratio over
+  `[0.5 * crossover, crossover]`. Bass pre-knock remains untouched (`C1` `-27.20 dB`).
+- **3.1 — Hetényi beam-on-elastic-foundation spatial frame kernel (`designBoard`,
+  `renderChunk`, `Piano::prepare`, `Piano::strike`):** replaces single global
+  `blow` / `frameTravel` with 8 keyboard `placeOf` places coupled by
+  $K(\Delta x) = e^{-\beta|\Delta x|}(\cos\beta\Delta x + \sin\beta\Delta x)$
+  (`frameTravel[points]`), with `blowAt` split in `double` precision and exact
+  own-key subtraction `own.nearEnd[s] * frameSelf[i]`, keeping `bankSlots == 12`
+  untouched. `frameBeta = 1/.25` (`4.0` 1/m, `1/beta = 0.25 m`) is a provisional
+  constant chosen by ear from three auditioned candidates (`0.50 m`, `0.35 m`,
+  `0.25 m`) — not derived from the plate's `EI` or pin-block stiffness — and
+  shipped unmeasured without the earlier plan's `Tools/benchmark_pedal_wash.py`
+  joint fit (against the `2026-10-29` recordings rule) on the owner's explicit
+  decision. Null-tested against `2.25.0` at $\beta = 0$ (B1/B2 off):
+  `-200.00 dB`, `0.000e+00` max sample difference.
+
+**Verification, levels, CPU and listening sets (`2.26.0`, Apple M1 Max):**
+
+- `KeyVoicing.h` regenerated via `KeyraLevels --write-keys` and `pascalScale`
+  re-pinned (`0.177187, 0.140830, 0.103451, 0.166414, 0.156445`), bringing all
+  5 default pianos to `-9.00 VU` (`x0.99999` to `x1.00001`; factory presets
+  `-10.55` to `-8.60 VU`, furthest key `<= 1.56 dB`).
+- `KeyraDSPCxx17` (`-Wall -Wextra -Wpedantic`, 0 warnings), `unit` (`9/9`,
+  `80.97 s`), `audio` (`2/2`, `165.90 s`), and `perf` (`2/2`, `95.51 s`,
+  `realtime_factor` `0.0542–0.1313` in `build-dsp/cpu.json`) all pass with no
+  existing test threshold loosened.
+- Bridge-mode probes (`Keyra.PianoModel`): all five bridge-mode probes moved
+  from `<= 0.4 dB` to `1.1–1.8 dB` off their references due to the FDN's tail
+  in the crossover transition band, leaving the studio grand's `2172 Hz` probe
+  with `0.34 dB` of its `2 dB` tolerance remaining.
+- Negative test against `main` (`2.25.0`): all three new checks in
+  `Tests/piano_model_tests.cpp` fail on `2.25.0` and pass on `2.26.0`:
+  HF knock `> 4.5 kHz` (`hi > -33.0 && lo > -60.0 && hi - lo > 20.0`, where
+  `Soundboard = 1` is `-43.09 dB` on `2.25.0` vs `-29.85 dB` on `2.26.0`, and
+  `Soundboard = 0` `lo` is `-68.97 dB` on `2.25.0` vs `-52.37 dB` on `2.26.0`;
+  `hi - lo = +22.52 dB` on `2.26.0`); `C7` silenced capo knock `> 4.5 kHz`
+  (`-41.37 dB` on `2.25.0` vs `-33.71 dB` on `2.26.0`, threshold `> -38.0`);
+  and `C6` pedalled `A0` ring (`-86.60 dB` on `2.25.0` vs `-94.13 dB` on
+  `2.26.0`, threshold `< -90.0`).
+- Listening sets rendered outside the checkout and RMS-matched to `A` (`2.25.0`)
+  within `< 0.001 dB`:
+  - `2026-11-29-hf-board-and-capo` (**chosen: D**): `A` (`2.25.0`), `B` (`+B1`),
+    `C` (`+B2`), `D` (`+B1 + B2`) on `01-treble-etude` and `02-bell-prelude`
+    (`B−A` `-4.3` / `-5.8 dB`, `C−A` `-18.3` / `-26.5 dB`, `D−A` `-4.1` / `-5.7 dB`).
+  - `2026-11-29-spatial-frame-kernel` (**chosen: C**): `A` (`beta = 0`),
+    `B` (`1/beta = 0.50 m`), `C` (`1/beta = 0.25 m`) on `01-parlor-pedal-clarity`
+    and `02-concert-pedal-melody` (`B−A` `-30.3` / `-34.4 dB`, `C−A` `-26.2` / `-29.7 dB`).
+  - `2026-11-29-226-combined-songs` (**chosen: B**, `1/beta = 0.35 m`): `2.25.0`
+    vs. combined `B1 + B2 + 3.1` at `1/beta = 0.35 m` (not the shipped `0.25 m`,
+    so the shipped combination `B1 + B2 + 1/beta = 0.25 m` was not auditioned as
+    a single combined render) on `01-simple-ballad`, `04-complex-romantic-etude`,
+    and `06-complex-impressionist-prelude` (`B−A` `-30.3`, `-24.7`, `-21.6 dB`).
+- **Owner verdict (2026-11-30):** asked to ship candidate `C` (and `B` where `C`
+  was absent), and explicitly confirmed shipping all three together with Set 2
+  **C** (`1/beta = 0.25 m`) as `2.26.0` on `main`.
+- **Remaining unverified recording gates:** once `out/salamander`, `out/helsinki`,
+  and `out/yamaha-c3` are restored locally, run `Tools/benchmark_recordings.py`
+  (grand and `--model upright`), `Tools/benchmark_releases.py`,
+  `Tools/benchmark_pedal_wash.py` (to jointly score `beta` and `frameGive`),
+  `Tools/measure_partial_stray.py`, and `Tools/measure_tuner_octaves.py`.

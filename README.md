@@ -51,6 +51,15 @@ committed; `Docs/decisions.md` records the verdicts. The
 
 ## Version history
 
+### 2.26.0 — 2026-11-30 — high-frequency soundboard decay, broadband capo knock and spatial frame coupling
+
+Refinements to high-frequency board decay, upper-register attack transients, and frame-coupled sympathetic bleed across all five pianos:
+
+- **High-frequency soundboard decay above `2.6 kHz`:** a passive 4-line Hadamard feedback delay network (`1.1` to `2.7` ms) replaces the two static scattered HF bridge taps (`0.4` to `3.9` ms). Its decay tracks the board's loss factor ($T_{60} = 2.2 / (f \eta)$ from the crossover to about `4 kHz`, `21.8–24.9 ms` at `48 kHz` and default `Soundboard`, and about `1.5×` longer at `8 kHz`, `14.8–17.3 ms`, because the shelf places the `8 kHz` target at Nyquist); its gain matches the `0.2925` diffuse patch share at `4 kHz` (assuming uncorrelated bridge points) with a $\propto 1/(f\eta)$ steady-state tilt (`+1.5 dB` at `2.6 kHz`, `−2.4 dB` at `8 kHz`, `−4.0 dB` at `12 kHz`), and eliminates the static comb null on the Upright's `C7` Tube pickup.
+- **Broadband capo-bar knock above `2.6 kHz`:** the top-key capo-bar impulse (`capoFrom = 60` upward) now also excites the board's above-modes path (`> 2.6 kHz`) via the derived `modeEdge / modeIn` RMS ratio over `[0.5 * crossover, crossover]`, leaving bass keys and pre-onset silence untouched.
+- **Spatial frame coupling (`1/beta = 0.25 m`):** the strings' front-rail frame compliance is evaluated across the eight `placeOf` keyboard places with a Hetényi beam-on-elastic-foundation distance kernel $K(\Delta x) = e^{-\beta|\Delta x|}(\cos\beta\Delta x + \sin\beta\Delta x)$ and exact own-key subtraction, cutting pedalled `C6`-to-`A0` far-bass frame bleed by `7.5 dB` pending joint `beta` / `frameGive` scoring against `Tools/benchmark_pedal_wash.py`.
+- **Voicing and playing levels:** `KeyVoicing.h` and `pascalScale` are re-pinned so every default sound remains at `−9.00 VU`.
+
 ### 2.25.0 — 2026-11-29 — finite-width dampers, darker early reflections and smoothed bass stretch
 
 Refinements to dampers, early room reflections, bass stretch and low-bass partials across all five pianos:
@@ -1417,8 +1426,13 @@ Soundboard and at half velocity; the knocks under a note are not voiced.
 lifted, by its key, the sostenuto or the pedal, answers what is played, ten
 partials and two duplex-scale modes a key. Two things drive it: the
 bridge's motion, and the iron frame, which gives under a blow's lean and
-moves the string's near end (1.2e-7 m/N below 500 Hz, less above, fitted to
-the Yamaha C3's pedal-down takes and the Salamander grand's top strings). A
+moves the string's near end across eight keyboard places coupled by a
+Hetényi beam-on-elastic-foundation distance kernel
+$K(\Delta x) = e^{-\beta|\Delta x|}(\cos\beta\Delta x + \sin\beta\Delta x)$
+at `1/beta = 0.25 m` (a provisional constant chosen by ear; the `1.2e-7 m/N`
+below-500-Hz frame give was fitted at `beta = 0` to the Yamaha C3's
+pedal-down takes and the Salamander grand's top strings and remains
+provisional until a joint `beta` / `frameGive` fit). A
 unison rings as one mode: in tune its strings load the bridge once each,
 and further apart than the bridge couples them, once in all (Weinreich
 1977). The top keys have no dampers (from F♯6 on the concert grand) and
@@ -1513,7 +1527,9 @@ reflection, its delay and its strength together (2.18.1). The default 0.6
 is a recital room's 1 s, heard in the close pair as a small hint. The
 room also hears the case: the knock the blow gives the frame under the top
 strings goes to it directly, through three allpass sections (Schroeder
-1962), as well as through the board. Width at 0.75 is the pairs' own image and
+1962), as well as through the board and its above-modes radiation (`> 2.6 kHz`),
+where a 4-line Hadamard network gives the scattered high-frequency board field
+the decay implied by the soundboard's loss. Width at 0.75 is the pairs' own image and
 0 is mono.
 
 Each microphone hears a mode at the level Rayleigh's integral gives it, and
@@ -1761,11 +1777,17 @@ is written independently of it.
 - **The open strings, where they are still off.** Under the pedal a note
   leaves 6 to 8 dB less between its partials than the Yamaha C3's
   pedal-down takes (`Tools/benchmark_pedal_wash.py` on the parlor grand), 10
-  to 12 dB less after three seconds, and a key from about C♯4 up rings the
-  strings below its own pitch 8 to 13 dB too much. The top strings ring 7 to
-  10 dB too much under A7 and C8 and die about twice as fast as the
-  Salamander's. The note itself does not gain under the pedal where the
-  takes gain 3 to 7 dB between C3 and A4. The frame's give is fitted to two
+  to 12 dB less after three seconds, and in `2.25.0` a key from about C♯4 up
+  rang the strings below its own pitch 8 to 13 dB too much. In `2.26.0` that
+  C♯4+ excess is unmeasured (the Yamaha C3 recordings are missing locally):
+  `2.26.0` replaces the global scalar frame travel with a provisional Hetényi
+  spatial distance kernel (`1/beta = 0.25 m`, chosen by ear, cutting
+  `C6`-to-`A0` frame bleed by `7.5 dB`), with `beta` and `frameGive` still to
+  be scored jointly against `Tools/benchmark_pedal_wash.py` once the
+  recordings are restored. The top
+  strings ring 7 to 10 dB too much under A7 and C8 and die about twice as
+  fast as the Salamander's. The note itself does not gain under the pedal where
+  the takes gain 3 to 7 dB between C3 and A4. The frame's give was fitted to two
   recordings that disagree by a few dB.
 - **The knocks under a note.** Key by key the thump stands up to 14 dB
   from the Salamander's (within 4 dB in the median), and it rings on for a

@@ -137,33 +137,42 @@ int main(){
     }
   }
   {
-    // At C7 the upright's single tube capsule has a settled frequency-response
-    // null. Compare its first arrival and held note with the full steady pull.
+    // Select the deepest upright single-tube entry with a settled pickup-null
+    // attack-pull correction in keyAttackPullRatios (B1's 4-line HF board FDN
+    // removes the old static hfDiffuse comb null on C7 key 75, leaving F6 key
+    // 68 as the active upright tube outlier). Compare its first arrival and held
+    // note with the full steady pull.
     using namespace keyra::model;
     Controls c;c.body=Body::upright;c.mic[micClose]=0;c.mic[micTube]=1;
     c.sympathetic=c.duplex=0;
-    constexpr int key=96-21,body=static_cast<int>(Body::upright);
-    const auto& products=keyHeard[body][key];
-    const double tubePower=products[sizeof(products)/sizeof(products[0])-1];
-    const auto play=[&](float pull,bool restrike=false){
-      b.start(c);piano.pullKey(key,pull);piano.setPedal(.8f);piano.holdDamper(key,true);
-      piano.strike(key,112/127.f);b.run(.19);
-      if(restrike)piano.strike(key,1/127.f);
-      b.run(.21);return b.take;
-    };
-    const auto peak=[](const Take& take){
-      double loud=0;
-      for(std::size_t i=0;i<take.at(.04);++i)loud=std::max(loud,std::abs(double(take.left[i])));
-      return loud;
-    };
-    const Take corrected=play(-1);
-    const Take steady=play(static_cast<float>(std::sqrt(keyEven[body][key][micTube]/tubePower)));
-    check(peak(corrected)<.5*peak(steady),"the tube's first arrival avoids its settled pickup-null boost");
-    check(std::abs(corrected.db(.06,.4)-steady.db(.06,.4))<1,"the tube keeps its measured held-note voicing");
-    const Take repeated=play(-1,true);
-    check(std::abs(corrected.db(.19,.195)-repeated.db(.19,.195))<2,
-          "a very soft restrike leaves the older ringing stroke at its own level");
-    piano.pullKey(key,-1);
+    constexpr int body=static_cast<int>(Body::upright);
+    int key=-1;double bestRatio=1;
+    for(const auto& entry:keyAttackPullRatios)
+      if(entry.body==body&&entry.mic==micTube&&entry.ratio<bestRatio){key=entry.key;bestRatio=entry.ratio;}
+    check(key>=0,"the upright tube has a settled pickup-null correction");
+    if(key>=0){
+      const auto& products=keyHeard[body][key];
+      const double tubePower=products[sizeof(products)/sizeof(products[0])-1];
+      const auto play=[&](float pull,bool restrike=false){
+        b.start(c);piano.pullKey(key,pull);piano.setPedal(.8f);piano.holdDamper(key,true);
+        piano.strike(key,112/127.f);b.run(.19);
+        if(restrike)piano.strike(key,1/127.f);
+        b.run(.21);return b.take;
+      };
+      const auto peak=[](const Take& take){
+        double loud=0;
+        for(std::size_t i=0;i<take.at(.04);++i)loud=std::max(loud,std::abs(double(take.left[i])));
+        return loud;
+      };
+      const Take corrected=play(-1);
+      const Take steady=play(static_cast<float>(std::sqrt(keyEven[body][key][micTube]/tubePower)));
+      check(peak(corrected)<.5*peak(steady),"the tube's first arrival avoids its settled pickup-null boost");
+      check(std::abs(corrected.db(.06,.4)-steady.db(.06,.4))<1,"the tube keeps its measured held-note voicing");
+      const Take repeated=play(-1,true);
+      check(std::abs(corrected.db(.19,.195)-repeated.db(.19,.195))<2,
+            "a very soft restrike leaves the older ringing stroke at its own level");
+      piano.pullKey(key,-1);
+    }
   }
   {
     // The calibration generator measures each new strike twice at unit pull.
@@ -656,6 +665,24 @@ int main(){
      const double d96=distantAt(96000),d48=distantAt(48000);
      piano.prepare(rate);
      check(std::abs(d96-d48)<1,"distant room stays consistent across sample rates");}
+    // Above-modes HF soundboard decay (B1), broadband capo knock (B2), and
+    // Hetenyi spatial frame kernel (3.1):
+    {Controls c=bare();c.room=0;
+     c.soundboard=0;b.start(c);piano.knockBridge(keyOf(60),.01f);b.run(.04);const double lo=b.take.db(.008,.028)+b.take.above(4500,.008,.028);
+     c.soundboard=1;b.start(c);piano.knockBridge(keyOf(60),.01f);b.run(.04);const double hi=b.take.db(.008,.028)+b.take.above(4500,.008,.028);
+     std::cout<<"HF soundboard knock >4.5 kHz (8..28 ms, Soundboard 1 vs 0): "<<hi-lo<<" dB (1="<<hi<<", 0="<<lo<<")\n";
+     check(hi>-33.0&&lo>-60.0&&hi-lo>20.0,"above-modes HF soundboard decay sustains >4.5 kHz energy by Soundboard loss");}
+    {Controls c=bare();c.room=0;
+     b.start(c);piano.pullKey(keyOf(96),0);piano.strike(keyOf(96),.9f);b.run(.03);
+     piano.pullKey(keyOf(96),-1);
+     const double capoHf=b.take.db(0,.020)+b.take.above(4500,0,.020);
+     std::cout<<"Capo knock >4.5 kHz (0..20 ms, C7 silenced strings): "<<capoHf<<" dB\n";
+     check(capoHf>-38.0,"top-key capo knock excites the broadband >4.5 kHz path");}
+    {Controls c=bare();c.room=0;c.sympathetic=1;
+     b.start(c);piano.setPedal(.85f);piano.strike(keyOf(84),.95f);b.run(.4);
+     const double bassLo=b.take.tone(27.5,.05,.35);
+     std::cout<<"C6 pedalled A0 sympathetic frame ring: "<<bassLo<<" dB\n";
+     check(bassLo<-90.0,"spatial frame kernel limits far-bass A0 frame bleed under C6");}
   }
   std::cout<<"piano_model_failures="<<failures<<'\n';
   return failures?1:0;
