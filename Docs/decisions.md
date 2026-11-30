@@ -6784,3 +6784,31 @@ strictly as multi-piano benchmarks):
 - Damper releases (Helsinki 1967 Upright): `9.32 -> 5.37 dB` train, `8.78 -> 5.32 dB` dev.
 - CTest: `13/13` passed (`KeyraDSPCxx17` 0 warnings). Apple M1 Max CPU (`build-dsp/cpu.json`): `realtime_factor 0.067–0.119` across all 8 presets (`0.090–0.108` stress, `0.33` budget).
 - By-ear approval: Owner approved A/B comparisons including 6 MAESTRO Chopin & Liszt excerpts (`"push to main, it sounds great"`).
+
+## 2026-11-30 — Keyra 2.29.0: 2D ribbed FEM soundboards, 4× Verlet contact & air projection, unified physical mechanics (`keyra-2.29-phase1`)
+
+Three foundational physical-modeling upgrades built on branch `keyra-2.29-phase1` above `2.28.0`, preserving zero per-note fitting and zero audio-thread allocations:
+
+1. **Milestone 1 (`0be8f2e`) — 2D ribbed FEM soundboards & 16-pt split bridge:**
+   - Replaced the smeared 1D rectangular plate with precomputed 2D tapered, ribbed, wing-shaped Kirchhoff FEM boards for all 5 bodies (`Tools/solve_ribbed_boards.py` -> `Source/DSP/RibbedBoardData.h`), feeding a 16-point split bridge (`0..11` treble, `12..15` cantilevered bass) and a 4-zone × 4-line Hadamard FDN above `~2.6 kHz`.
+   - Removed the 3-pass flattener and `>160 Hz` L/R phase collapse, replacing them with a soft `±4.5 dB` L/R diffraction bound, 2-pass `±2.5 dB` wood-formant guard, and `hiAnchor` HF join.
+
+2. **Milestone 2 (`3888aad`) — 4× Velocity-Verlet contact & unified spatial air path:**
+   - Upgraded Stulov + Sherman-Morrison contact to 4× substeps (`≤55 kHz`, 2× `<110 kHz`, 1× above) with bridge coupling and damper inside `Contact`.
+   - Added per-key flexural hammer-shank voices (`220–520 Hz` & `1.05–2.1 kHz`) and deterministic felt-on-wire impact noise bursts (`1.2–8.5 kHz`), sized directly to `88` per-key slots after `Keyra.NoteLifecycle` flagged strike-order contention on a simultaneous 88-key chord.
+   - Extended agraffe-to-capo frame lean across all 88 keys with a `~2 kHz` 1-pole agraffe low-pass below key `60`, and projected near-field transient sources through a 3D `airDirect` / `airFloor` / `airLid` tap matrix into all 5 mics and `roomOut`.
+
+3. **Milestone 3 (`4a7a275`) & `2.29.0` Calibration — Unified physical mechanics inside `PianoModel`:**
+   - Removed legacy `1.0.0` `Measured*.h` action synthesis (`#include`s removed from `KeyraEngine.cpp`, frozen `Measured*.h` headers preserved untouched on disk) and separate 16-line room FDN from `KeyraEngine.cpp`.
+   - Implemented `Piano::triggerKeyDown`, `Piano::triggerKeyUp`, and `Piano::triggerPedal` with `ActionBurst[16]` in `PianoModel`, routing keybed, velocity-tracked key return, damper seating (`2 dB/s` hold fade), and pedal trapwork across all 5 bodies, 5 mic stems, lid shading, L/R panning, and the 32-line room (`0` when `mechanics == 0` or all 5 mic faders down).
+   - Regenerated `Source/DSP/KeyVoicing.h` (`0.22–0.37 dB` key-to-key), pinned `pascalScale` to exact `−9.00 VU` across all 5 bodies, scaled `Felt Nocturne` mics to `{1.40, 1.05, 0, 0}`, and tuned practice-felt velocity factor (`1 - 0.05 * felt`).
+
+**Verified benchmarks (`2.28.0` `m5-*` -> `2.29.0`, `--roles train dev`):**
+
+- Concert Grand (Salamander): `train (276)` `partial_db 7.01 -> 6.88`, `early_db 6.70 -> 6.26`, `sustain_db 8.25 -> 7.89`, `envelope_db 4.00 -> 3.89`; `dev (156)` `partial_db 6.88 -> 6.81`, `sustain_db 7.31 -> 7.29`, `noise_db 7.32 -> 7.16`, `envelope_db 3.73 -> 3.52`.
+- Studio Grand (Salamander): `train` `partial_db 7.32 -> 7.22`, `early_db 7.19 -> 6.81`, `ild_db 5.99 -> 4.74`; `dev` `partial_db 7.51 -> 6.84`, `early_db 7.03 -> 6.20`, `ild_db 5.71 -> 5.20`.
+- Upright (Helsinki 1967): `train (137)` `partial_db 7.21 -> 6.95`, `decay_db_s 4.78 -> 4.58`; `dev (21)` `partial_db 7.36 -> 6.37`, `decay_db_s 5.09 -> 4.71`, `early_db 8.77 -> 8.08`.
+- Releases (Helsinki 1967): `5.37 -> 5.33 dB` train, `5.32 -> 5.73 dB` dev.
+- Pedal wash (Yamaha C3): Parlor `+0.2 dB` median train (`mean |dB| 7.5`, `n=484`) & `+0.2 dB` dev (`7.5`, `n=129`); Concert `−1.0 dB` train (`7.6`) & `−3.3 dB` dev (`7.2`).
+- Verification: `KeyraDSPCxx17` builds cleanly (`0` warnings), CTest `13/13` passed, `KeyraLevels --check` passes (`−9.00 VU` across all 5 bodies, all 13 presets passing), Apple M1 Max `build-dsp/cpu.json` `realtime_factor 0.057–0.106` (`0.33` budget).
+- RMS-matched `2.28.0` vs `2.29.0` A/B listening set rendered to `/Users/vojta/.gemini/antigravity/brain/f17e596e-139c-44a0-8dee-529ad019619f/scratch/listening-229/` (`key.md` + 5 stereo WAV pairs).

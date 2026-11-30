@@ -51,6 +51,14 @@ committed; `Docs/decisions.md` records the verdicts. The
 
 ## Version history
 
+### 2.29.0 — 2026-11-30 — 2D ribbed FEM soundboards, 4× Verlet contact & near-field air projection, and unified physical action mechanics
+
+Three foundational physical-modeling architecture upgrades across all five pianos (zero per-note fitting), verified against CTest (`13/13`) and the Salamander, Helsinki 1967 Upright, and Yamaha C3 benchmarks:
+
+- **2D ribbed FEM soundboards & 16-point split bridge:** replaced the smeared rectangular plate with a 2D tapered, ribbed, wing-shaped Kirchhoff finite-element modal solver (`Tools/solve_ribbed_boards.py` -> `Source/DSP/RibbedBoardData.h`), coupled through a 16-point split bridge (`0–11` treble, `12–15` cantilevered bass) and a 4-zone × 4-line Hadamard FDN above ~`2.6 kHz`. Removed the 3-pass modal flattener and above-`160 Hz` stereo phase collapse, keeping a smooth `±2.5 dB` wood-formant guard and `±4.5 dB` L/R diffraction bound (`Studio` vs `Parlor` `−20.36 vs −22.12 dB`; `Upright` dev `partial_db 7.36 -> 6.37`; `Studio` dev `partial_db 7.51 -> 6.84`; `Grand` dev `partial_db 6.88 -> 6.81`).
+- **4× Velocity-Verlet hammer contact & unified spatial air path:** upgraded the Stulov felt + Sherman-Morrison contact solver to 4× substeps (`≤55 kHz`, 2× `<110 kHz`, 1× above) with bridge coupling and damper state inside `Contact`, added a 16-slot action pool + per-key flexural hammer-shank (`220–520 Hz`, `1.05–2.1 kHz`) and deterministic felt-on-wire impact noise bursts (`1.2–8.5 kHz`), extended capillary/capo lean across all 88 keys with a `~2 kHz` agraffe low-pass below key `60`, and projected local air/transient sources through a unified 3D `airDirect` / `airFloor` / `airLid` delay matrix into all five mic pairs and the 32-line room (`C1` pre-onset `-32.4 dB`, capo knock `-29.7 dB`, `96 vs 48 kHz` `-0.06 dB`).
+- **Unified physical mechanics inside `PianoModel`:** retired the legacy `1.0.0` `Measured*` modal/noise action synthesizer and separate 16-line room FDN from `Source/DSP/KeyraEngine.cpp`, routing keybed landing, velocity-tracked key return, register-weighted damper seating (`2 dB/s` hold fade), and sustain-pedal trapwork (all five bodies including Upright) through the FEM rim and near-field air paths via `Piano::triggerKeyDown` / `triggerKeyUp` / `triggerPedal`. All five direct mic stems now carry stereo-panned mechanical action shaped by lid opening and room size, while preserving exact block-size invariance, reset repeatability, zero audio-thread allocations, `−9.00 VU` voicing across all 5 default bodies, and exact silence at `Mechanics = 0` or all five mic faders down (`realtime_factor 0.057–0.106` on Apple M1 Max).
+
 ### 2.28.0 — 2026-11-30 — Stulov hammer felt, 8-line HF soundboard FDN, sympathetic mutual coupling, case/lid imaging, and per-body physical identity
 
 Five global and continuous physics upgrades across all five pianos (zero per-note fitting), verified against the Salamander, Helsinki 1967 Upright, and Yamaha C3 recording benchmarks:
@@ -1343,8 +1351,9 @@ memory far shorter than the contact, its hammers given at C2, C4 and C7 as
 Chaigne and Askenfelt's three are and carried across the keys (Stulov's own
 measured hammers were tried and left: their soft layers stood 20 dB too
 bright). The blow is solved against the motion it gives the string at the
-strike point, twice a sample at 44.1 and 48 kHz, for as long as they touch,
-so a hard blow is brighter because the felt is stiffer under it. A key
+strike point with four-times oversampled Velocity-Verlet integration (`2×` at `88.2–96 kHz`)
+for as long as they touch, plus flexural hammer-shank modes and a deterministic
+felt-on-wire impact noise burst at string contact, so a hard blow is brighter because the felt is stiffer under it. A key
 struck again meets its string as it moves: the contact starts from the mean
 of the unison's motion at the strike point, and the felt's force is added to
 what rings. The hammers' stiffness and
@@ -1391,23 +1400,25 @@ strings, 1.5 cents on wound pairs); a plain string's partials stray 0.45 cents
 of their own up to C5, and the hammer meets a unison's strings up to a tenth
 unevenly; the plain-string stray and hammer unevenness are estimates.
 
-**Soundboard.** The bridge drives the modes of a ribbed plate smeared into
-one orthotropic plate, up to 224 of them under 2.6 kHz, with a point
-impedance of about 2500 kg/s and a modal density of about 0.05 per Hz, as
-measured boards have (Ege, Boutillon and Rebillat 2013; Giordano 1998). The
-bridge's admittance at each key comes from those modes, evened to between
-0.7 and 1.5 times an endless plate's as a ribbed board's is, so a string's
+**Soundboard.** The bridge drives the modes of a two-dimensional finite-element
+Kirchhoff plate (`Tools/solve_ribbed_boards.py` -> `Source/DSP/RibbedBoardData.h`)
+modelling each piano's wing shape, thickness taper, and spruce ribs (`105–152` modes
+under ~`2.6 kHz`, with modal point impedance around `1456–2265 kg/s`, matching
+measured boards in Ege, Boutillon and Rebillat 2013; Giordano 1998), followed
+above crossover by a 4-zone × 4-line Hadamard FDN and a 3D `airDirect` / `airFloor` / `airLid`
+near-field tap matrix. Modal radiation preserves authentic wood/rib formants
+within a `±2.5 dB` envelope guard and `±4.5 dB` spaced-pair diffraction bound, so a string's
 decay depends on where it crosses the bridge. The strings meet the board
-through the bridge itself, a maple beam 33 mm high whose own impedance
+through a 16-point split bridge (`0–11` treble, `12–15` cantilevered bass), a maple beam 33 mm high whose own impedance
 stands in their way, lighter toward the treble (an assumed narrowing to
-25 mm, 0.47 of its impedance at C8). What the smeared plate's few lowest
+25 mm, 0.47 of its impedance at C8). What the lowest
 modes leave out of that, between them a partial dying as fast but reaching
 the air a tenth as strong, radiates about the bridge as the bridge's own
 sound does above the modes: through one filter per piano, from the board's
 lowest mode to a few hundred hertz, after the string's wave has arrived.
-The long bridge is a beam: a plain string's force reaches each mode as the mean of the mode's shape along half
-the bridge's bending wavelength at that frequency; the wound strings' short
-bridge drives the board at a point. Above the modes the board moves and
+The long treble bridge is a beam: a plain string's force reaches each mode as the mean of the mode's shape along half
+the bridge's bending wavelength at that frequency; the wound strings' cantilevered bass
+bridge couples across points `12–15`. Above the modes the board moves and
 radiates near the bridge only.
 
 **The knocks under a note.** Recorded notes hold two knocks under their
@@ -1417,9 +1428,10 @@ time the hammer takes over 11 mm at the speed it rebounds with, so later
 after a soft blow, and at once on the upright. Its momentum goes through the
 key into the keybed, and the case hands it to the board's edge, three
 quarters of it along the whole edge and the rest at the key's own place. The
-knock, above 180 Hz, comes with the blow and only from A5 up, where the
-strings end on the frame's capo d'astro bar instead of on agraffes: the
-blow's lean on that bar reaches the board's edge at the key's place. Both
+knock, above 180 Hz, comes with the blow: from A5 up directly onto the
+capo d'astro bar and below key 60 through an agraffe (~2 kHz low-pass) lean
+into the board's edge at the key's place, accompanied by flexural hammer-shank
+vibration and felt-on-wire impact texture. Both
 are fitted to the Salamander grand's notes, the upright's thump to a
 recorded upright's (MAPS, ENSTDkCl); no catch is like the last, by 2 dB and
 a fifth of its time.
@@ -1608,18 +1620,17 @@ by the next strike; everything else applies to what sounds.
 
 ### The action
 
-The keys landing and coming back, the dampers falling and the sustain
-pedal's knocks are 1.0.0's, unchanged: knocks on measured body modes and
-bursts of band noise, fitted as numbers from the Salamander grand's
-recordings under the three grands and from the Helsinki upright's under the
-upright, in the room those were recorded in. No recorded waveform plays.
-They follow the velocity of the latest strike of the physical key. When its
-last owner releases it, the key returns, and damper contact sets the blend of
-the key-only return and ordinary release. For low keys with the damper lifted,
-MIDI 90 supplies the measured key-only return. Mechanics sets their level. No two are alike: each knock draws its level (1 dB), each body
-mode its level and phase (2 dB, a radian), and the click its rise and each
-band's level (3 dB), set against how far the Salamander's keys stand from
-their neighbours. They play beside the model and do not drive its strings.
+Keybed landings, key returns, falling dampers, and sustain-pedal trapwork on all
+five bodies (including the upright) are synthesized inside `Source/DSP/PianoModel.cpp`
+(`triggerKeyDown`, `triggerKeyUp`, `triggerPedal`, and `ActionBurst`), with no
+legacy `1.0.0` recorded action synthesis or separate room network. Each event
+drives the soundboard rim and spatially localized `airEmit` sources according to
+key position, latest strike velocity, hold duration (`2 dB/s` fade), and actual
+damper contact (`firstUndampedKey` upward return key-only mechanics), projecting
+through the same lid geometry, 3D near-field taps, all five microphone stems,
+and the 32-line acoustic room as the strings. `Mechanics` scales their physical
+amplitude (`0` silent, default `0.175` at 40% knob travel); with all five
+microphone faders down (`0`), both strings and mechanics are exact silence.
 
 ### Pedals and keyswitches
 
@@ -1972,10 +1983,11 @@ is written independently of it.
   own maths library takes over it is not measured. There is no Quality
   setting to lighten it.
 - **Typical dimensions.** The five pianos are typical of their kinds, not
-  one maker's instruments, and they share one board, bridge and strike
-  point. Their soundboards are a smeared plate under a bridge beam, with
-  what the plate leaves out radiated beside its modes by one filter, not a
-  ribbed board.
+  one maker's instruments, though from `2.29.0` each has its own 2D
+  tapered, ribbed, wing-shaped FEM soundboard, 16-point split bridge,
+  felt properties, and winding parameters (`Tools/solve_ribbed_boards.py`),
+  with only modes above ~`2.6 kHz` handled by a 4-zone × 4-line spatial FDN
+  and near-field taps.
 - **The room** is a small feedback delay network, not a measured hall.
 - **1.x sessions do not sound as they did.** They load mapped to the nearest
   piano (Version history).

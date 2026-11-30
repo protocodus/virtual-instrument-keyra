@@ -1532,7 +1532,7 @@ struct Piano::Impl {
   bool airActive=false;
   float agraffeLp[points]{};
   double agraffePole=0;
-  static constexpr int shankSlots=16,noiseSlots=16,actionSlots=16;
+  static constexpr int actionSlots=16;
   struct ShankVoice {
     bool active=false;int key=0,age=0,place=0;float share=0;
     float in1=0,in2=0,out1=0,out2=0,rimScale=0,airScale=0;
@@ -1551,8 +1551,8 @@ struct Piano::Impl {
     double thump1=0,thump2=0,thumpPole=0,rimImpulse=0;
     Biquad woodBp,feltBp;std::uint32_t rng=1;
   };
-  ShankVoice shankPool[shankSlots];
-  FeltBurst feltPool[noiseSlots];
+  ShankVoice shankPool[keyCount];
+  FeltBurst feltPool[keyCount];
   ActionBurst actionPool[actionSlots];
   static void placeOfKey(int key,int& place,float& share) noexcept {
     const double at=clamp(key/(keyCount-1.),0.,1.)*(points-1);
@@ -1881,24 +1881,6 @@ struct Piano::Impl {
     }
     return *oldest;
   }
-  int claimShank(int key) noexcept {
-    int best=0;
-    for(int i=0;i<shankSlots;++i){
-      if(!shankPool[i].active)return i;
-      if(shankPool[i].key==key)return i;
-      if(shankPool[i].age>shankPool[best].age)best=i;
-    }
-    return best;
-  }
-  int claimFelt(int key) noexcept {
-    int best=0;
-    for(int i=0;i<noiseSlots;++i){
-      if(!feltPool[i].active)return i;
-      if(feltPool[i].key==key)return i;
-      if(feltPool[i].age>feltPool[best].age)best=i;
-    }
-    return best;
-  }
   void startContact(int index,float velocity,float soft,double late,double strength,std::uint32_t chance) noexcept {
     const KeyData& key=table->keys[index];
     Contact& c=claimContact(index);
@@ -1989,8 +1971,8 @@ struct Piano::Impl {
     const int kPlace=std::min(points-2,static_cast<int>(placeAt));
     const float kShare=static_cast<float>(placeAt-kPlace);
     const double u=index/87.;
-    // Allocate 16-slot flexural hammer-shank voice (220->520 Hz & 1.05->2.1 kHz).
-    c.shankSlot=claimShank(index);
+    // Allocate per-key flexural hammer-shank voice (220->520 Hz & 1.05->2.1 kHz).
+    c.shankSlot=index;
     {
       ShankVoice& sv=shankPool[c.shankSlot];
       sv=ShankVoice{};
@@ -2006,8 +1988,8 @@ struct Piano::Impl {
       sv.rimScale=static_cast<float>(3.5e-4*bassRamp);
       sv.airScale=static_cast<float>(7.0e-5*bassRamp);
     }
-    // Allocate 16-slot deterministic felt-on-wire impact noise burst.
-    c.feltSlot=claimFelt(index);
+    // Allocate per-key deterministic felt-on-wire impact noise burst.
+    c.feltSlot=index;
     {
       FeltBurst& fb=feltPool[c.feltSlot];
       fb=FeltBurst{};
