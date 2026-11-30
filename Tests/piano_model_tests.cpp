@@ -552,6 +552,10 @@ int main(){
       const double level=b.take.tone(probe.hertz,.008,.048);
       std::cout<<"bridge mode "<<probe.hertz<<" Hz: "<<level<<" dB, reference "<<probe.referenceDb<<" dB\n";
       check(std::abs(level-probe.referenceDb)<2,"the microphone resolves the board's radiating mode");
+      // The 2nd 4th-order HPF on the HF FDN input isolates sub-crossover modes
+      // (2.26.0 measured 1.66 dB off on Studio Grand 2172 Hz; Iter 1 restores < 1 dB).
+      if(probe.body==Body::studioGrand)
+        check(std::abs(level-probe.referenceDb)<1,"isolated HF FDN crossover restores Studio Grand 2172 Hz probe within 1 dB");
     }
   }
   {

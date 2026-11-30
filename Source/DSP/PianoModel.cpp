@@ -1598,6 +1598,7 @@ struct Piano::Impl {
     float roomBondState[micCount][3]{},roomTopState[micCount][2]{};
     float earlyShelfIn[2*micCount]{},earlyShelfState[2*micCount]{};
     float hfRing[hfLines][hfRingSize]{},hfIn[hfLines]{},hfState[hfLines]{};
+    Biquad hfInputHp[hfLines][2]{};
     MicCircuit circuit[micCount][2];
     bool computed[micCount]{};
     void clear(int ringSize) noexcept {
@@ -1609,6 +1610,7 @@ struct Piano::Impl {
       std::memset(hfRing,0,sizeof(hfRing));std::memset(hfIn,0,sizeof(hfIn));std::memset(hfState,0,sizeof(hfState));
       std::memset(roomIn,0,sizeof(roomIn));std::memset(roomState,0,sizeof(roomState));
       for(auto& point:highpass)for(auto& stage:point)stage.z1=stage.z2=0;
+      for(auto& lineHp:hfInputHp)for(auto& stage:lineHp)stage.z1=stage.z2=0;
       for(auto& point:besideFilter)for(auto& stage:point)stage.z1=stage.z2=0;
       for(auto& pair:circuit)for(auto& c:pair)c.clear();
       for(bool& was:computed)was=false;
@@ -1616,6 +1618,7 @@ struct Piano::Impl {
     void flushTiny(int modes,float still) noexcept {
       for(int k=0;k<modes;++k)if(std::abs(boardRe[k])+std::abs(boardIm[k])<still)boardRe[k]=boardIm[k]=0;
       for(auto& point:highpass)for(auto& stage:point){if(std::abs(stage.z1)<still)stage.z1=0;if(std::abs(stage.z2)<still)stage.z2=0;}
+      for(auto& lineHp:hfInputHp)for(auto& stage:lineHp){if(std::abs(stage.z1)<still)stage.z1=0;if(std::abs(stage.z2)<still)stage.z2=0;}
       for(auto& point:besideFilter)for(auto& stage:point){if(std::abs(stage.z1)<still)stage.z1=0;if(std::abs(stage.z2)<still)stage.z2=0;}
       for(float& x:roomState)if(std::abs(x)<still)x=0;
       for(float& x:roomIn)if(std::abs(x)<still)x=0;
@@ -2316,20 +2319,34 @@ struct Piano::Impl {
       double all=0;
       for(int p=0;p<points;++p)all+=t.modeEdge[p][k];
       boardRim[points][k]=static_cast<float>((all/points+rimHeave*t.modeHeave[k])/sampleRate);}
-    for(Radiation& path:radiation)for(int p=0;p<points;++p){for(int stage=0;stage<2;++stage){
-      // A fourth-order high-pass at the modes' top.
+    // Second 4th-order Butterworth HPF at t.crossover on each HF FDN input sum
+    // isolates sub-crossover modal frequencies from FDN resonances (-14.4 dB extra
+    // at 2172 Hz, ~-0.14 dB at 4 kHz folded into hfPowerNorm below) while leaving
+    // path.line / hfDirect at 4th order to join the modes at crossover cleanly.
+    double hpStage[2][5]{};
+    for(int stage=0;stage<2;++stage){
       const double q=stage?1.3066:.5412,w0=2*pi*t.crossover/sampleRate,alpha=std::sin(w0)/(2*q),c=std::cos(w0),a0=1+alpha;
-      Biquad& b=path.highpass[p][stage];
-      b.b0=(1+c)/2/a0;b.b1=-(1+c)/a0;b.b2=(1+c)/2/a0;b.a1=-2*c/a0;b.a2=(1-alpha)/a0;
+      hpStage[stage][0]=(1+c)/2/a0;hpStage[stage][1]=-(1+c)/a0;hpStage[stage][2]=(1+c)/2/a0;
+      hpStage[stage][3]=-2*c/a0;hpStage[stage][4]=(1-alpha)/a0;
     }
-      const double pole=std::exp(-2*pi*std::min(.45*sampleRate,radiationCorner)/sampleRate);
-      Biquad& fall=path.highpass[p][2];fall.b0=1-pole;fall.b1=fall.b2=fall.a2=0;fall.a1=-pole;
-      // Beside the modes: a second-order high-pass at the board's lowest
-      // mode, and one pole above.
-      {const double w0=2*pi*t.besideLow/sampleRate,alpha=std::sin(w0)/std::sqrt(2.),c=std::cos(w0),a0=1+alpha;
-        Biquad& low=path.besideFilter[p][0];low.b0=(1+c)/2/a0;low.b1=-(1+c)/a0;low.b2=(1+c)/2/a0;low.a1=-2*c/a0;low.a2=(1-alpha)/a0;
-        const double top=std::exp(-2*pi*std::min(.45*sampleRate,t.besideHigh)/sampleRate);
-        Biquad& high=path.besideFilter[p][1];high.b0=t.besideGain*(1-top);high.b1=high.b2=high.a2=0;high.a1=-top;}}
+    for(Radiation& path:radiation){
+      for(int p=0;p<points;++p){for(int stage=0;stage<2;++stage){
+        Biquad& b=path.highpass[p][stage];
+        b.b0=hpStage[stage][0];b.b1=hpStage[stage][1];b.b2=hpStage[stage][2];b.a1=hpStage[stage][3];b.a2=hpStage[stage][4];
+      }
+        const double pole=std::exp(-2*pi*std::min(.45*sampleRate,radiationCorner)/sampleRate);
+        Biquad& fall=path.highpass[p][2];fall.b0=1-pole;fall.b1=fall.b2=fall.a2=0;fall.a1=-pole;
+        // Beside the modes: a second-order high-pass at the board's lowest
+        // mode, and one pole above.
+        {const double w0=2*pi*t.besideLow/sampleRate,alpha=std::sin(w0)/std::sqrt(2.),c=std::cos(w0),a0=1+alpha;
+          Biquad& low=path.besideFilter[p][0];low.b0=(1+c)/2/a0;low.b1=-(1+c)/a0;low.b2=(1+c)/2/a0;low.a1=-2*c/a0;low.a2=(1-alpha)/a0;
+          const double top=std::exp(-2*pi*std::min(.45*sampleRate,t.besideHigh)/sampleRate);
+          Biquad& high=path.besideFilter[p][1];high.b0=t.besideGain*(1-top);high.b1=high.b2=high.a2=0;high.a1=-top;}}
+      for(int k=0;k<hfLines;++k)for(int stage=0;stage<2;++stage){
+        Biquad& b=path.hfInputHp[k][stage];
+        b.b0=hpStage[stage][0];b.b1=hpStage[stage][1];b.b2=hpStage[stage][2];b.a1=hpStage[stage][3];b.a2=hpStage[stage][4];
+      }
+    }
     {
       constexpr double fMid=5200.;
       const double w=std::tan(pi*std::min(fMid,.45*sampleRate)/sampleRate),a1=(w-1)/(w+1);
@@ -2347,8 +2364,15 @@ struct Piano::Impl {
         const double g4k=std::exp(-pi*4000.*loss*pass);
         g4kSqSum+=g4k*g4k;
       }
+      const double w4=2*pi*4000./sampleRate,cw=std::cos(w4),sw=std::sin(w4),c2w=std::cos(2*w4),s2w=std::sin(2*w4);
+      double extra4kPower=1;
+      for(int stage=0;stage<2;++stage){
+        const double nr=hpStage[stage][0]+hpStage[stage][1]*cw+hpStage[stage][2]*c2w,ni=-hpStage[stage][1]*sw-hpStage[stage][2]*s2w;
+        const double dr=1+hpStage[stage][3]*cw+hpStage[stage][4]*c2w,di=-hpStage[stage][3]*sw-hpStage[stage][4]*s2w;
+        extra4kPower*=(nr*nr+ni*ni)/std::max(1e-12,dr*dr+di*di);
+      }
       const double g4kSqMean=g4kSqSum/hfLines;
-      hfPowerNorm=static_cast<float>(std::sqrt(.2925*(1-g4kSqMean)/std::max(g4kSqMean,1e-6)));
+      hfPowerNorm=static_cast<float>(std::sqrt(.2925*(1-g4kSqMean)/std::max(g4kSqMean*extra4kPower,1e-6)));
     }
   }
   // Each microphone's share of every mode and of the bridge's direct sound,
@@ -2992,8 +3016,10 @@ struct Piano::Impl {
       copyRing(dst.roomRing.get()+roomStart[k],src.roomRing.get()+roomStart[k],roomAt&roomMask[k],roomMask[k]+1);
     std::memcpy(dst.roomIn,src.roomIn,sizeof(dst.roomIn));
     std::memcpy(dst.roomState,src.roomState,sizeof(dst.roomState));
-    for(int k=0;k<hfLines;++k)
+    for(int k=0;k<hfLines;++k){
+      copyFilterStates(dst.hfInputHp[k],src.hfInputHp[k]);
       copyRing(dst.hfRing[k],src.hfRing[k],hfAt&(hfRingSize-1),hfRingSize);
+    }
     std::memcpy(dst.hfIn,src.hfIn,sizeof(dst.hfIn));
     std::memcpy(dst.hfState,src.hfState,sizeof(dst.hfState));
     for(int c=2*mic;c<2*mic+2;++c){
@@ -3031,8 +3057,11 @@ struct Piano::Impl {
         const float s0=hfBack[0]+hfBack[1],s1=hfBack[2]+hfBack[3];
         const float d0=hfBack[0]-hfBack[1],d1=hfBack[2]-hfBack[3];
         const float h[hfLines]{.5f*(s0+s1),.5f*(d0+d1),.5f*(s0-s1),.5f*(d0-d1)};
-        for(int k=0;k<hfLines;++k)
-          path.hfRing[k][(hfAt+s)&hfMask]=h[k]+path.line[2*k][write]+path.line[2*k+1][write];
+        for(int k=0;k<hfLines;++k){
+          const double in=static_cast<double>(path.line[2*k][write])+path.line[2*k+1][write];
+          const float filtered=static_cast<float>(path.hfInputHp[k][1].run(path.hfInputHp[k][0].run(in)));
+          path.hfRing[k][(hfAt+s)&hfMask]=h[k]+filtered;
+        }
       }
       if(rimmed)for(int p=0;p<=points;++p){
         const float push=rim[p][s];
