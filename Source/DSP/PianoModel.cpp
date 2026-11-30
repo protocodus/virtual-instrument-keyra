@@ -537,6 +537,7 @@ struct Tables {
   float micDistance[micCount]{};
   HfTap hfDirect[micCount][2][points]{},hfFloor[micCount][2][points]{},hfLid[lidStops][micCount][2][points]{};
   HfTap hfDiffuse[micCount][2][points][2]{};
+  HfTap airDirect[micCount][2][points]{},airFloor[micCount][2][points]{},airLid[lidStops][micCount][2][points]{};
   MicSpec mic[micCount]{};
 };
 
@@ -916,9 +917,15 @@ void designBoard(Tables& t,int body){
     {double sum=0;
       for(int a=0;a<16;++a)for(int b=0;b<16;++b)sum+=norm(spec.position[0]-Vec{d.boardX*(a+.5)/16,d.boardY*(b+.5)/16,0});
       t.micDistance[mic]=static_cast<float>(sum/256);}
-    double nearest=1e9;
+    double nearest=1e9,nearestAir=1e9;
     for(int p=0;p<points;++p){
-      for(int ch=0;ch<2;++ch)nearest=std::min(nearest,norm(spec.position[ch]-Vec{t.bridgeX[p],t.bridgeY[p],0}));}
+      const double fx=clamp(.06*d.boardX+.88*d.boardX*p/(points-1.),.06*d.boardX,.94*d.boardX);
+      const Vec airSrc{fx,d.upright?.55*d.boardY:.08,d.upright?-.05:.06};
+      for(int ch=0;ch<2;++ch){
+        nearest=std::min(nearest,norm(spec.position[ch]-Vec{t.bridgeX[p],t.bridgeY[p],0}));
+        nearestAir=std::min(nearestAir,norm(spec.position[ch]-airSrc));
+      }
+    }
     struct Receiver {Vec at,axis;bool on;};
     Receiver receivers[2][2+lidStops];
     for(int ch=0;ch<2;++ch){
@@ -931,14 +938,19 @@ void designBoard(Tables& t,int body){
     Rng taps=seeded(body,mic,31);
     for(int ch=0;ch<2;++ch)for(int p=0;p<points;++p){
       const Vec source{t.bridgeX[p],t.bridgeY[p],0};
-      const auto tap=[&](const Receiver& rec)->HfTap{
+      const double fx=clamp(.06*d.boardX+.88*d.boardX*p/(points-1.),.06*d.boardX,.94*d.boardX);
+      const Vec airSource{fx,d.upright?.55*d.boardY:.08,d.upright?-.05:.06};
+      const auto tapAt=[&](const Receiver& rec,const Vec& src,double rMin)->HfTap{
         if(!rec.on)return {0,0};
-        const Vec path=source-rec.at;const double R=norm(path);
-        const double heard=1-spec.cardioid+spec.cardioid*.5*(1+dot(path,rec.axis)/R);
-        return {static_cast<float>(spec.side*heard/std::hypot(R,patchRadius)),static_cast<float>(std::max(0.,R-nearest)/soundSpeed)};};
-      t.hfDirect[mic][ch][p]=tap(receivers[ch][0]);
-      t.hfFloor[mic][ch][p]=tap(receivers[ch][1]);
-      for(int stop=0;stop<lidStops;++stop)t.hfLid[stop][mic][ch][p]=tap(receivers[ch][2+stop]);
+        const Vec path=src-rec.at;const double R=norm(path);
+        const double heard=1-spec.cardioid+spec.cardioid*.5*(1+dot(path,rec.axis)/std::max(R,1e-6));
+        return {static_cast<float>(spec.side*heard/std::hypot(R,patchRadius)),static_cast<float>(std::max(0.,R-rMin)/soundSpeed)};};
+      t.hfDirect[mic][ch][p]=tapAt(receivers[ch][0],source,nearest);
+      t.hfFloor[mic][ch][p]=tapAt(receivers[ch][1],source,nearest);
+      for(int stop=0;stop<lidStops;++stop)t.hfLid[stop][mic][ch][p]=tapAt(receivers[ch][2+stop],source,nearest);
+      t.airDirect[mic][ch][p]=tapAt(receivers[ch][0],airSource,nearestAir);
+      t.airFloor[mic][ch][p]=tapAt(receivers[ch][1],airSource,nearestAir);
+      for(int stop=0;stop<lidStops;++stop)t.airLid[stop][mic][ch][p]=tapAt(receivers[ch][2+stop],airSource,nearestAir);
       for(int e=0;e<2;++e){const HfTap first=t.hfDirect[mic][ch][p];
         if(mic==micTube&&ch==1)t.hfDiffuse[mic][ch][p][e]=t.hfDiffuse[mic][0][p][e];
         else t.hfDiffuse[mic][ch][p][e]={first.gain*static_cast<float>((e?.3:.45)*(taps.uniform()<.5?-1:1)),
@@ -1178,8 +1190,8 @@ struct Contact {
   bool attackDriven=false;
   StringMotion attack;
   float attackForce[4][chunk]{};
-  int key=0,partials=0,apart=0,strings=1,age=0;
-  double position=0,velocity=0,mass=0,exponent=0,alpha=0,invCore=0,deepest=0;
+  int key=0,partials=0,apart=0,strings=1,age=0,shankSlot=-1,feltSlot=-1;
+  double position=0,velocity=0,lastAccel=0,mass=0,exponent=0,alpha=0,invCore=0,deepest=0;
   double instant[3]{},memory[3]{},hist[3]{};
   double start=0;            // where the hammer met the string, m
   double giveLo=0,giveHi=0;  // per-string and common yielding at the hammer within a step, m/N
@@ -1192,6 +1204,10 @@ struct Biquad {
   double b0=1,b1=0,b2=0,a1=0,a2=0,z1=0,z2=0;
   double run(double x) noexcept {const double y=b0*x+z1;z1=b1*x-a1*y+z2;z2=b2*x-a2*y;return y;}
 };
+Biquad bandpassBiquad(double hertz,double q,double sampleRate) noexcept {
+  const double w=2*pi*std::min(hertz,.45*sampleRate)/sampleRate,c=std::cos(w),alpha=std::sin(w)/(2*q),a0=1+alpha;
+  Biquad f;f.b0=alpha/a0;f.b1=0;f.b2=-alpha/a0;f.a1=-2*c/a0;f.a2=(1-alpha)/a0;return f;
+}
 // R. Bristow-Johnson's cookbook sections.
 Biquad cookbook(int kind,double hertz,double q,double decibels,double sampleRate) noexcept {
   const double w=2*pi*std::min(hertz,.45*sampleRate)/sampleRate,c=std::cos(w),alpha=std::sin(w)/(2*q),A=std::pow(10.,decibels/40);
@@ -1309,7 +1325,7 @@ struct Piano::Impl {
   Voice voices[keyCount];
   Contact contacts[keyCount];
   int contactSpan=0; // one past the last occupied slot; zero between blows
-  int substeps=2;
+  int substeps=4;
 
   // The open strings and duplex scales: bankSlots modes a key.
   float bankRe[keyCount*bankSlots]{},bankIm[keyCount*bankSlots]{};
@@ -1508,6 +1524,29 @@ struct Piano::Impl {
   float catchPush[keyCount]{};        // newtons for one sample
   double catchAt[keyCount][2]{};      // each catch's push, twice smoothed, newtons
   double casePole=0;
+  static constexpr int airLineSize=2048,airSpan=airLineSize+chunk;
+  struct AirTap {int delay=0;float gain=0;};
+  AirTap airTaps[outs][points][4]{};
+  float airRing[points][airSpan]{};
+  int airAt=0,airTail=0;
+  bool airActive=false;
+  float agraffeLp[points]{};
+  double agraffePole=0;
+  static constexpr int shankSlots=16,noiseSlots=16;
+  struct ShankVoice {
+    bool active=false;int key=0,age=0,place=0;float share=0;
+    float in1=0,in2=0,out1=0,out2=0,rimScale=0,airScale=0;
+    double re1=0,im1=0,tr1=1,ti1=0,re2=0,im2=0,tr2=1,ti2=0;
+    float pending[chunk]{};
+  };
+  struct FeltBurst {
+    bool active=false;int key=0,age=0,place=0;float share=0;
+    float loGain=0,hiGain=0,rimScale=0,airScale=0,env=0,envDecay=0;
+    Biquad bpLo,bpHi;std::uint32_t rng=1;
+    float drive[chunk]{};
+  };
+  ShankVoice shankPool[shankSlots];
+  FeltBurst feltPool[noiseSlots];
   bool frameRings=false;              // through this chunk: decided at its boundary, or by a blow in it
   Biquad frameTravel[points];    // the blow to the string ends' travel at each keyboard place, metres
   Biquad frameKnock[points][2];  // the blow's lean on the capo bar to the edge's places, above knockHertz
@@ -1804,7 +1843,25 @@ struct Piano::Impl {
     }
     return *oldest;
   }
-  void startContact(int index,float velocity,float soft,double late,double strength) noexcept {
+  int claimShank(int key) noexcept {
+    int best=0;
+    for(int i=0;i<shankSlots;++i){
+      if(!shankPool[i].active)return i;
+      if(shankPool[i].key==key)return i;
+      if(shankPool[i].age>shankPool[best].age)best=i;
+    }
+    return best;
+  }
+  int claimFelt(int key) noexcept {
+    int best=0;
+    for(int i=0;i<noiseSlots;++i){
+      if(!feltPool[i].active)return i;
+      if(feltPool[i].key==key)return i;
+      if(feltPool[i].age>feltPool[best].age)best=i;
+    }
+    return best;
+  }
+  void startContact(int index,float velocity,float soft,double late,double strength,std::uint32_t chance) noexcept {
     const KeyData& key=table->keys[index];
     Contact& c=claimContact(index);
     const Voice& v=voices[index];
@@ -1815,21 +1872,32 @@ struct Piano::Impl {
     c.active=true;c.key=index;c.age=0;c.partials=v.partials;c.strings=v.strings;
     c.apart=v.strings>1?std::min(v.partials,v.apart):0;
     c.giveLo=c.giveHi=0;c.late=late;c.strength=strength;
+    c.lastAccel=0;
+    const double invSub=1./substeps;
     const auto bankOf=[&](int k,float& bre,float& bim){
       bre=bim=0;
       if(k<bankSpeaking[index]){bre=bankRe[index*bankSlots+k];bim=bankIm[index*bankSlots+k];}
       else if(bankUpperActive[index]&&k>=bankSlots&&k<bankSlots+bankUpperSlots){
         const int u=index*bankUpperSlots+(k-bankSlots);bre=bankUpRe[u];bim=bankUpIm[u];}
     };
+    const auto bridgeTurn=[&](int k,double together,float cosSub,float sinSub,float& outRe,float& outIm){
+      const double gSamp=v.open[k]+(v.damped[k]-v.open[k])*v.damper;
+      const double gSub=gSamp>0?std::pow(gSamp,invSub):0.;
+      const double reC=key.couplingRe[k]*together/rate,imC=key.couplingIm[k]*together/rate;
+      const double cr=reC*cosSub-imC*sinSub,ci=reC*sinSub+imC*cosSub;
+      outRe=static_cast<float>(cosSub*gSub-cr);
+      outIm=static_cast<float>(sinSub*gSub-ci);
+    };
     for(int k=0;k<c.partials;++k){
       const double w=2*pi*f0*key.ratio[k],loss=std::exp(-stringLoss(key,w)/rate);
-      const float tRe=static_cast<float>(std::cos(w/rate)*loss),tIm=static_cast<float>(std::sin(w/rate)*loss);
+      const float cSub=static_cast<float>(std::cos(w/rate)*loss),sSub=static_cast<float>(std::sin(w/rate)*loss);
       c.shape[k]=strikeShape[k];
       c.drive[k]=static_cast<float>(2*strikeShape[k]/(key.density*key.length*w)/rate);
-      const double term=static_cast<double>(c.shape[k])*tIm*c.drive[k];
+      const double term=static_cast<double>(c.shape[k])*sSub*c.drive[k];
       if(k<c.apart)c.giveLo+=term;
       else{
-        c.turnReHi[k]=tRe;c.turnImHi[k]=tIm;
+        const double together=c.strings>1?c.strings:1.;
+        bridgeTurn(k,together,cSub,sSub,c.turnReHi[k],c.turnImHi[k]);
         float bre,bim;bankOf(k,bre,bim);
         c.reHi[k]=v.re[k]/v.strings+bre;c.imHi[k]=v.im[k]/v.strings+bim;
         c.giveHi+=term;
@@ -1844,8 +1912,8 @@ struct Piano::Impl {
       for(int k=0;k<c.apart;++k){
         const double tuned=apart*(1+strays*(key.stray[j][k]-1));
         const double w=2*pi*f0*key.ratio[k]*tuned,loss=std::exp(-stringLoss(key,w)/rate);
-        c.turnReS[j][k]=static_cast<float>(std::cos(w/rate)*loss);
-        c.turnImS[j][k]=static_cast<float>(std::sin(w/rate)*loss);
+        const float cSub=static_cast<float>(std::cos(w/rate)*loss),sSub=static_cast<float>(std::sin(w/rate)*loss);
+        bridgeTurn(k,1.,cSub,sSub,c.turnReS[j][k],c.turnImS[j][k]);
         float bre,bim;bankOf(k,bre,bim);
         c.reS[j][k]=v.re[o+k]+bre;c.imS[j][k]=v.im[o+k]+bim;
         m+=static_cast<double>(c.shape[k])*c.imS[j][k];
@@ -1878,6 +1946,47 @@ struct Piano::Impl {
       c.instant[j]=kInst*instScale*share;
       c.memory[j]=kInst*memScale*share;
     }
+    const double placeAt=index/(keyCount-1.)*(points-1);
+    const int kPlace=std::min(points-2,static_cast<int>(placeAt));
+    const float kShare=static_cast<float>(placeAt-kPlace);
+    const double u=index/87.;
+    // Allocate 16-slot flexural hammer-shank voice (220->520 Hz & 1.05->2.1 kHz).
+    c.shankSlot=claimShank(index);
+    {
+      ShankVoice& sv=shankPool[c.shankSlot];
+      sv=ShankVoice{};
+      sv.active=true;sv.key=index;sv.place=kPlace;sv.share=kShare;
+      const double f1=mix(220.,520.,u),f2=mix(1050.,2100.,u);
+      const double w1=2*pi*f1,w2=2*pi*f2,g1=std::exp(-pi*f1/(18.*sampleRate)),g2=std::exp(-pi*f2/(12.*sampleRate));
+      sv.tr1=std::cos(w1/sampleRate)*g1;sv.ti1=std::sin(w1/sampleRate)*g1;
+      sv.tr2=std::cos(w2/sampleRate)*g2;sv.ti2=std::sin(w2/sampleRate)*g2;
+      sv.in1=static_cast<float>(1./(sampleRate*f1));
+      sv.in2=static_cast<float>(.45/(sampleRate*f2));
+      sv.out1=static_cast<float>(w1);sv.out2=static_cast<float>(w2);
+      const double bassRamp=.12+.88*clamp((index-18)/36.,0.,1.);
+      sv.rimScale=static_cast<float>(3.5e-4*bassRamp);
+      sv.airScale=static_cast<float>(7.0e-5*bassRamp);
+    }
+    // Allocate 16-slot deterministic felt-on-wire impact noise burst.
+    c.feltSlot=claimFelt(index);
+    {
+      FeltBurst& fb=feltPool[c.feltSlot];
+      fb=FeltBurst{};
+      fb.active=true;fb.key=index;fb.place=kPlace;fb.share=kShare;
+      fb.bpLo=bandpassBiquad(mix(1200.,2400.,u),1.3,sampleRate);
+      fb.bpHi=bandpassBiquad(mix(4000.,8500.,u),1.2,sampleRate);
+      const double softScale=std::pow(10.,.35*controls.hammer-1.2*controls.felt-(upright?0:.35*soft));
+      const double compassScale=(.25+.75*clamp((index-8)/40.,0.,1.))*clamp((index-2)/6.,0.,1.);
+      fb.loGain=static_cast<float>(1.0*softScale*compassScale);
+      fb.hiGain=static_cast<float>(.75*softScale*compassScale);
+      fb.rimScale=static_cast<float>(5.0e-5);
+      fb.airScale=static_cast<float>(1.0e-4);
+      fb.envDecay=static_cast<float>(std::exp(-1./(.003*sampleRate)));
+      std::uint32_t seed=chance^(static_cast<std::uint32_t>(index+1)*2654435761u);
+      if(!seed)seed=0x9e3779b9u;
+      seed^=seed<<13;seed^=seed>>17;seed^=seed<<5;
+      fb.rng=seed;
+    }
   }
   // One step of the hammer and all 1..3 strings of the unison together using
   // Sherman-Morrison on the rank-1 hammer-coupling system (D + a 1 dF^T) dx = r.
@@ -1885,9 +1994,9 @@ struct Piano::Impl {
     Voice& v=voices[c.key];
     const double dt=1/(sampleRate*substeps);
     const int sCount=c.strings,apart=c.apart,n=c.partials;
-    const double g=c.giveLo,a=dt*dt/c.mass+c.giveHi/sCount,p=c.exponent;
+    const double g=c.giveLo,a=.5*dt*dt/c.mass+c.giveHi/sCount,p=c.exponent;
     for(int s=0;s<frames;++s){
-      double total[3]{};
+      double total[3]{},compRate=0;
       for(int sub=0;sub<substeps;++sub){
         float yLo[3]{},yHi=0;
         for(int j=0;j<sCount;++j){
@@ -1906,9 +2015,10 @@ struct Piano::Impl {
           c.imHi[k]=c.turnImHi[k]*c.reHi[k]+c.turnReHi[k]*c.imHi[k];c.reHi[k]=nr;
           yHi+=c.shape[k]*c.imHi[k];
         }
+        const double vHalf=c.velocity+.5*dt*c.lastAccel,posPred=c.position+dt*vHalf;
         double u[3]{},x[3]{};bool any=false;
         for(int j=0;j<sCount;++j){
-          u[j]=c.position+c.velocity*dt-(yLo[j]+yHi);
+          u[j]=posPred-(yLo[j]+yHi);
           x[j]=std::max(u[j],0.);
           if(u[j]>0)any=true;
         }
@@ -1954,7 +2064,11 @@ struct Piano::Impl {
           c.hist[j]=c.alpha*c.hist[j]+(1-c.alpha)*felt;
           force[j]=fj;totalForce+=fj;total[j]+=fj;
         }
-        c.velocity-=totalForce/c.mass*dt;c.position+=c.velocity*dt;
+        const double accel=-totalForce/c.mass;
+        c.position=posPred+.5*dt*dt*accel;
+        c.velocity=vHalf+.5*dt*accel;
+        c.lastAccel=accel;
+        if(totalForce>0&&vHalf>0)compRate=std::max(compRate,vHalf);
         for(int j=0;j<sCount;++j){
           const float f=static_cast<float>(force[j]);
           if(f>0){
@@ -1975,6 +2089,10 @@ struct Piano::Impl {
       }
       v.force[3][s]+=sumAvg;
       if(c.attackLeft)c.attackForce[3][s]=sumAvg;
+      if(sumAvg>0){
+        if(c.shankSlot>=0)shankPool[c.shankSlot].pending[s]+=sumAvg;
+        if(c.feltSlot>=0)feltPool[c.feltSlot].drive[s]+=static_cast<float>(std::sqrt(sumAvg)*(.2+std::sqrt(compRate)));
+      }
       ++c.age;
       // The hammer has left once it is falling back clear of the strings.
       const bool departed=c.velocity<0&&c.position-c.start<-2*c.deepest-1e-5;
@@ -2391,6 +2509,14 @@ struct Piano::Impl {
             add(t.hfLid[stop][mic][ch][p],gain*spec.lid*(1-between),true);
             add(t.hfLid[stop+1][mic][ch][p],gain*spec.lid*between,true);
             for(int e=0;e<2;++e)addBesideOnly(t.hfDiffuse[mic][ch][p][e],gain*(1-.6*shut)*.45);
+            const int cIn=mic==micTube?0:ch;
+            const auto setAir=[&](int slot,HfTap tap,double g){
+              airTaps[out][p][slot]={std::min(airLineSize-1,static_cast<int>(tap.seconds*sampleRate+.5)),static_cast<float>(g*tap.gain)};
+            };
+            setAir(0,t.airDirect[mic][cIn][p],directGain);
+            setAir(1,t.airFloor[mic][cIn][p],gain*spec.floor);
+            setAir(2,t.airLid[stop][mic][cIn][p],gain*spec.lid*(1-between));
+            setAir(3,t.airLid[stop+1][mic][cIn][p],gain*spec.lid*between);
           }
           for(int z=0;z<hfZones;++z)
             hfFdnGain[out][z]=static_cast<float>(zoneWeightSq[z]>0?std::sqrt(zoneDirectSq[z]/zoneWeightSq[z]):0.);
@@ -2595,6 +2721,10 @@ struct Piano::Impl {
     for(int& in:catchIn)in=-1;
     catches=0;
     hfAt=0;
+    std::memset(airRing,0,sizeof(airRing));airAt=0;airTail=0;airActive=false;
+    for(float& x:agraffeLp)x=0;
+    for(auto& sv:shankPool)sv.active=false;
+    for(auto& fb:feltPool)fb.active=false;
     frameRings=false;for(auto& f:frameTravel)f.z1=f.z2=0;
     for(auto& place:frameKnock)for(auto& f:place)f.z1=f.z2=0;
     for(int i=0;i<keyCount;++i){bankAwake[i]=false;bankEnergy[i]=0;}
@@ -2698,6 +2828,23 @@ struct Piano::Impl {
     sounding=sounding||catches>0;
     frameRings=false;for(const auto& f:frameTravel)frameRings=frameRings||std::abs(f.z1)+std::abs(f.z2)>still;
     for(const auto& place:frameKnock)for(const auto& f:place)frameRings=frameRings||std::abs(f.z1)+std::abs(f.z2)>still;
+    for(float& x:agraffeLp){if(std::abs(x)<still)x=0;frameRings=frameRings||x!=0;sounding=sounding||x!=0;}
+    for(auto& sv:shankPool){
+      if(!sv.active)continue;
+      bool busy=false;for(int c=0;c<contactSpan;++c)if(contacts[c].active&&contacts[c].key==sv.key){busy=true;break;}
+      sv.age+=chunk;
+      if(!busy&&std::abs(sv.re1)+std::abs(sv.im1)+std::abs(sv.re2)+std::abs(sv.im2)<still){sv.active=false;continue;}
+      sounding=true;
+    }
+    for(auto& fb:feltPool){
+      if(!fb.active)continue;
+      bool busy=false;for(int c=0;c<contactSpan;++c)if(contacts[c].active&&contacts[c].key==fb.key){busy=true;break;}
+      fb.age+=chunk;
+      const double fSum=std::abs(fb.bpLo.z1)+std::abs(fb.bpLo.z2)+std::abs(fb.bpHi.z1)+std::abs(fb.bpHi.z2);
+      if(!busy&&fb.env<still&&fSum<still){fb.active=false;continue;}
+      sounding=true;
+    }
+    if(airTail>0){airTail=std::max(0,airTail-chunk);sounding=true;}
     if(outMoving){float furthest=0;
       for(int out=0;out<outs;++out)for(int part=0;part<2;++part)for(int k=0;k<modes;++k){
         float& now=outNow[out][part][k];const float step=(outGoal[out][part][k]-now)*slew;now+=step;furthest=std::max(furthest,std::abs(step));}
@@ -2757,7 +2904,7 @@ struct Piano::Impl {
     double blowAt[points][chunk]{};
     // What reaches the board's edge at each of its places, and last at all
     // of them alike: the blows' lean on the capo bar and the caught hammers.
-    alignas(32) float rim[points+1][chunk],leans[points][chunk];
+    alignas(32) float rim[points+1][chunk],leans[points][chunk],agraffeLeans[points][chunk];
     bool rimmed=false,leaned=false;
     const auto placeOf=[](int key,int& place,float& share){const double at=key/(keyCount-1.)*(points-1);
       place=std::min(points-2,static_cast<int>(at));share=static_cast<float>(at-place);};
@@ -2765,14 +2912,16 @@ struct Piano::Impl {
       if(!v.active)continue;
       OwnMotion& own=ownMotion[i];
       if(v.forcing){const float near=static_cast<float>(1-table->keys[i].strike);
-        if(!leaned){std::memset(leans,0,sizeof(leans));leaned=true;}
+        if(!leaned){std::memset(leans,0,sizeof(leans));std::memset(agraffeLeans,0,sizeof(agraffeLeans));leaned=true;}
         int place;float share;placeOf(i,place,share);
-        const float arm=static_cast<float>(knockArm*clamp((i-capoFrom+3)/6.,0,1));
+        const double capoW=clamp((i-capoFrom+3)/6.,0,1),agraffeW=1-capoW;
+        const float capoArm=static_cast<float>(knockArm*capoW),agraffeArm=static_cast<float>(clamp((i-4)/24.,.25,1.)*.18*knockArm*agraffeW);
         for(int s=0;s<frames;++s){const float lean=near*v.force[3][s];
           const double s64=share,lean64=lean;
           blowAt[place][s]+=(1.-s64)*lean64;blowAt[place+1][s]+=s64*lean64;
           own.nearEnd[s]=static_cast<float>(own.frame.run(frameGive*lean));
-          leans[place][s]+=arm*(1-share)*lean;leans[place+1][s]+=arm*share*lean;}
+          leans[place][s]+=capoArm*(1-share)*lean;leans[place+1][s]+=capoArm*share*lean;
+          agraffeLeans[place][s]+=agraffeArm*(1-share)*lean;agraffeLeans[place+1][s]+=agraffeArm*share*lean;}
         frameRings=true;}
       else if(own.frame.z1!=0||own.frame.z2!=0){
         for(int s=0;s<frames;++s)own.nearEnd[s]=static_cast<float>(own.frame.run(0));
@@ -2827,14 +2976,57 @@ struct Piano::Impl {
     alignas(32) float capoRim[points][chunk]{};
     const bool hasCapo=frameRings;
     if(frameRings){std::memset(rim,0,sizeof(rim));rimmed=true;
-      if(!leaned)std::memset(leans,0,sizeof(leans));
-      for(int p=0;p<points;++p)for(int s=0;s<frames;++s){
-        const float r=static_cast<float>(frameKnock[p][1].run(frameKnock[p][0].run(leans[p][s])));
-        rim[p][s]=capoRim[p][s]=r;}}
+      if(!leaned){std::memset(leans,0,sizeof(leans));std::memset(agraffeLeans,0,sizeof(agraffeLeans));}
+      const float aLp=static_cast<float>(agraffePole),aDrive=1.f-aLp;
+      for(int p=0;p<points;++p){
+        float alp=agraffeLp[p];
+        for(int s=0;s<frames;++s){
+          const float rk=static_cast<float>(frameKnock[p][1].run(frameKnock[p][0].run(leans[p][s])));
+          alp=alp*aLp+agraffeLeans[p][s]*aDrive;
+          const float r=rk+alp;
+          rim[p][s]=capoRim[p][s]=r;
+        }
+        agraffeLp[p]=alp;
+      }}
     else for(auto& place:frameKnock)for(auto& f:place)f.z1=f.z2=0;
     // What the case gives the room of the knock.
     alignas(32) float cased[chunk]{};
     if(rimmed)for(int p=0;p<points;++p)for(int s=0;s<frames;++s)cased[s]+=caseSound*rim[p][s];
+    // 16-slot hammer-shank flexural modes and deterministic felt-on-wire impact noise bursts.
+    alignas(32) float airEmit[points][chunk]{};
+    bool hasAirEmit=false;
+    for(ShankVoice& sv:shankPool){
+      if(!sv.active)continue;
+      if(!rimmed){std::memset(rim,0,sizeof(rim));rimmed=true;}
+      const float a=1.f-sv.share,b=sv.share;
+      for(int s=0;s<frames;++s){
+        const float drv=sv.pending[s];sv.pending[s]=0;
+        const double nr1=sv.tr1*sv.re1-sv.ti1*sv.im1+sv.in1*drv;sv.im1=sv.ti1*sv.re1+sv.tr1*sv.im1;sv.re1=nr1;
+        const double nr2=sv.tr2*sv.re2-sv.ti2*sv.im2+sv.in2*drv;sv.im2=sv.ti2*sv.re2+sv.tr2*sv.im2;sv.re2=nr2;
+        const float y=static_cast<float>(sv.out1*sv.im1+sv.out2*sv.im2);
+        if(y==0.f)continue;
+        const float rY=sv.rimScale*y,aY=sv.airScale*y;
+        rim[sv.place][s]+=a*rY;rim[sv.place+1][s]+=b*rY;cased[s]+=caseSound*rY;
+        airEmit[sv.place][s]+=a*aY;airEmit[sv.place+1][s]+=b*aY;hasAirEmit=true;
+      }
+    }
+    for(FeltBurst& fb:feltPool){
+      if(!fb.active)continue;
+      const float a=1.f-fb.share,b=fb.share;
+      for(int s=0;s<frames;++s){
+        const float drv=fb.drive[s];fb.drive[s]=0;
+        if(drv>0.f)fb.env=std::max(fb.env*fb.envDecay,drv);else fb.env*=fb.envDecay;
+        if(fb.env==0.f&&std::abs(fb.bpLo.z1)+std::abs(fb.bpLo.z2)+std::abs(fb.bpHi.z1)+std::abs(fb.bpHi.z2)==0.)continue;
+        fb.rng^=fb.rng<<13;fb.rng^=fb.rng>>17;fb.rng^=fb.rng<<5;
+        const double w=(static_cast<double>(fb.rng)*(2./4294967296.)-1.)*fb.env;
+        const float y=static_cast<float>(fb.loGain*fb.bpLo.run(w)+fb.hiGain*fb.bpHi.run(w));
+        if(y==0.f)continue;
+        if(!rimmed){std::memset(rim,0,sizeof(rim));rimmed=true;}
+        const float rY=fb.rimScale*y,aY=fb.airScale*y;
+        rim[fb.place][s]+=a*rY;rim[fb.place+1][s]+=b*rY;cased[s]+=caseSound*rY;
+        airEmit[fb.place][s]+=a*aY;airEmit[fb.place+1][s]+=b*aY;hasAirEmit=true;
+      }
+    }
     // Action keybed, damper return, and sustain-pedal case/lyre impulses.
     {
       bool hasCase=false;
@@ -2998,6 +3190,15 @@ struct Piano::Impl {
     }
     for(int p=0;p<points;++p)for(int s=0;s<frames;++s)sympRing[p][(sympAt+s)&(chunk-1)]=sympBack[p][s];
     sympAt=(sympAt+frames)&(chunk-1);
+    if(hasAirEmit)airTail=airLineSize;
+    airActive=hasAirEmit||airTail>0;
+    if(airActive){
+      const int first=std::min(frames,airSpan-airAt);
+      for(int p=0;p<points;++p){
+        std::copy_n(airEmit[p],first,airRing[p]+airAt);
+        if(first<frames)std::copy_n(airEmit[p]+first,frames-first,airRing[p]);
+      }
+    }
     boardPressure(mixRadiation,0,micCount,struck,answered,rim,rimmed,capoRim,hasCapo,mixHeard,frames);
     for(int m=0;m<micCount;++m){
       sameBoard[m]=sameBoard[m]&&stemHeard[m]&&mixHeard[m]
@@ -3036,6 +3237,8 @@ struct Piano::Impl {
     }
     lineAt+=frames;
     if(lineAt>=lineSpan)lineAt-=lineSpan;
+    airAt+=frames;
+    if(airAt>=airSpan)airAt-=airSpan;
     hfAt=(hfAt+frames)&(hfRingSize-1);
   }
   // When a solo and its stem have received identical forces since silence,
@@ -3203,11 +3406,30 @@ struct Piano::Impl {
     }
     for(int m=firstMic;m<endMic;++m)if(heard[m]){
       addArrivals<false>(path,2*m,frames);
+      if(airActive)addAirArrivals(path,2*m,frames);
       if(m==micTube)std::copy_n(path.pressure[2*m],frames,path.pressure[2*m+1]);
-      else addArrivals<false>(path,2*m+1,frames);
+      else{
+        addArrivals<false>(path,2*m+1,frames);
+        if(airActive)addAirArrivals(path,2*m+1,frames);
+      }
     }
     addArrivals<true>(path,roomOut,frames);
     addArrivals<true>(path,roomOut+1,frames);
+    if(airActive){addAirArrivals(path,roomOut,frames);addAirArrivals(path,roomOut+1,frames);}
+  }
+  void addAirArrivals(Radiation& path,int out,int frames) const noexcept {
+    float* pressure=path.pressure[out];
+    for(int p=0;p<points;++p){
+      for(const AirTap& tap:airTaps[out][p]){
+        if(tap.gain==0)continue;
+        int read=airAt-tap.delay;
+        if(read<0)read+=airSpan;
+        const float* line=airRing[p];
+        const int first=std::min(frames,airSpan-read);
+        for(int s=0;s<first;++s)pressure[s]+=tap.gain*line[read+s];
+        for(int s=first;s<frames;++s)pressure[s]+=tap.gain*line[s-first];
+      }
+    }
   }
   template<bool roomPickup>
   void addArrivals(Radiation& path,int out,int frames) const noexcept {
@@ -3375,7 +3597,8 @@ void Piano::prepare(double sampleRate){
     p.tables.reset(new Tables[bodyCount]);
     for(int b=0;b<bodyCount;++b){Tables& t=p.tables[b];t.design=designs[b];designStrings(t,b);designBoard(t,b);}
   }
-  p.substeps=p.sampleRate<70000?2:1;
+  p.substeps=p.sampleRate<55000?4:p.sampleRate<110000?2:1;
+  p.agraffePole=std::exp(-2*pi*2000./p.sampleRate);
   p.attackFrames=static_cast<int>(std::lround(.040*p.sampleRate));
   p.slew=static_cast<float>(1-std::pow(.75,48000./p.sampleRate));
   p.travelLeak=std::exp(-2*pi*8/p.sampleRate);
@@ -3458,7 +3681,7 @@ void Piano::strike(int key,float velocity,float soft,std::uint32_t chance) noexc
     const double felt=n*pi*feltWidth(key)/(2*made.length); // as the key's own shape is made
     p.strikeShape[n-1]=static_cast<float>(std::sin(n*pi*(made.strike+shift/made.length))*std::sin(felt)/felt);}
   p.setDrive(v,key,clampf(soft,0,1));
-  p.startContact(key,clampf(velocity,0,1),clampf(soft,0,1),late,strength);
+  p.startContact(key,clampf(velocity,0,1),clampf(soft,0,1),late,strength,chance);
 }
 void Piano::holdDamper(int key,bool held) noexcept {if(key>=0&&key<keyCount)impl->held[key]=held;}
 int Piano::firstUndampedKey() const noexcept {return impl->table->design.undamped;}
