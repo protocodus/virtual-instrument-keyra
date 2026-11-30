@@ -178,30 +178,27 @@ struct Design {
   double bridgeTaper;     // its treble end's impedance against the bass end's
   double strike;          // where the hammers strike from the bass to C5, as a share of the string
   int bassOctave;         // the lower note's partial the lowest octaves are tuned on (designStrings)
+  double hammerTauScale;  // felt relaxation time multiplier (>1 warmer/softer, <1 crisper)
+  double hammerExpDelta;  // felt compression exponent shift
+  double woundCoreScale;  // effective wound-string core/winding bending stiffness scale
+  double stringLossScale; // wire/pin internal loss multiplier
+  double acrossScale;     // across-the-bridge horizontal polarization coupling multiplier
 };
-// One board, bridge and strike point stand for all five. The plate is chosen
-// so that its point impedance, 8 sqrt(D m), is about 2.5e3 kg/s and its modal
-// density about 0.05 per Hz for 1.6 m^2, as measured boards' are (Ege et al.
-// 2013; N. Giordano, "Mechanical impedance of a piano soundboard", JASA 103,
-// 1998). The bridge is maple 33 mm high and 30 wide at the bass end; toward
-// the treble it is taken as narrowing to 25 by 25 mm, an assumption, which
-// leaves 0.47 of its impedance (as width times height to the 3/2). A maker's
-// piano differs from another's in these numbers, and in the hammers and the
-// scale above.
+// One board geometry/plate per piano keeps the five modal boards stable while
+// letting bridge mass/taper, strike point, hammer felt relaxation/stiffness/
+// exponent, wound core stiffness, string loss, across-bridge coupling, and
+// bass octave tuning give each body its own physical character.
 constexpr Design designs[bodyCount]{
-  // 2.74 m concert grand
-  {false,2.01,8,20,20,1.45,1.55,{.86,.10},{.22,.80},69,true,1.,1.,50,.014,.011,.25,19.5,6500,3800,.64,.47,.12,8},
-  // 1.86 m parlor grand
-  {false,1.40,8,26,26,1.42,1.12,{.86,.11},{.20,.82},69,true,.96,1.1,65,.014,.011,.25,19.5,6500,3800,.64,.47,.12,8},
-  // 1.50 m baby grand
-  {false,1.14,10,28,28,1.40,.86,{.86,.13},{.18,.84},68,true,.92,1.2,80,.014,.011,.25,19.5,6500,3800,.64,.47,.12,8},
-  // 1.25 m upright.
-  {true,1.18,10,30,30,1.40,.95,{.84,.80},{.14,.22},66,false,.9,.38,90,0,0,.5,19.5,6500,3800,.64,.47,.12,4},
-  // 2.0 m studio grand, the size of the grand the benchmark's recordings
-  // are of (Salamander: a Yamaha C5). Its bass length and the key where
-  // plain steel begins are set against those recordings' inharmonicity
-  // below C4, eleven notes at one layer; the rest is typical of the size.
-  {false,1.60,8,26,26,1.43,1.22,{.86,.11},{.20,.82},69,true,.97,1.08,62,.014,.011,.25,19.5,6500,3800,.64,.47,.12,8},
+  // 2.74 m concert grand (deep, singing, wide dynamic bloom)
+  {false,2.01,8,20,20,1.45,1.55,{.86,.10},{.22,.80},69,true,1.,1.,50,.014,.011,.25,19.5,6500,3800,.64,.47,.120,8, 1.00, 0.00,1.00,0.96,1.04},
+  // 1.86 m parlor grand (warm, woody, intimate singing)
+  {false,1.40,8,26,26,1.42,1.12,{.86,.11},{.20,.82},69,true,.98,.78,65,.014,.011,.25,19.5,6500,3800,.60,.52,.125,8, 1.14,-0.08,1.01,0.98,1.08},
+  // 1.50 m baby grand (crisp, percussive, quicker sustain, musical 6:3 bass tuning)
+  {false,1.14,10,28,28,1.40,.86,{.86,.13},{.18,.84},68,true,.90,1.28,80,.014,.011,.25,19.5,6500,3800,.56,.42,.114,6, 0.85, 0.06,1.01,1.12,0.88},
+  // 1.25 m upright (warm soft felt, thicker less-tapered bridge, realistic wound bass B)
+  {true,1.18,10,30,30,1.40,.95,{.84,.80},{.14,.22},66,false,.90,.38,90,0,0,.5,19.5,6500,3800,.70,.55,.122,4, 1.16,-0.04,1.03,1.02,0.98},
+  // 2.00 m studio grand (bright, crisp, focused clarity & Salamander-matched wound bass B)
+  {false,1.60,8,26,26,1.43,1.22,{.86,.11},{.20,.82},69,true,.95,1.24,62,.014,.011,.25,19.5,6500,3800,.68,.43,.116,8, 0.88, 0.06,1.00,1.02,0.94},
 };
 // The width of damper felt along the string, metres: an estimate from typical
 // grand wedge/flat dampers and upright strips, not a measurement.
@@ -587,7 +584,7 @@ void designStrings(Tables& t,int body) noexcept {
       k.length=top*std::pow(d.bassLength/top,(d.plain-1-i)/(d.plain-1.));
       k.tension=1000+300*deep;
       k.density=k.tension/(4*k.length*k.length*k.hertz*k.hertz);
-      core=(1.035+.52*deep)*1e-3;
+      core=d.woundCoreScale*(1.035+.52*deep)*1e-3;
       k.inharmonicity=pi*pi*pi*steelYoung*std::pow(core,4)/(64*k.tension*k.length*k.length);
     }
     k.young=steelYoung*pi*core*core/4;
@@ -625,12 +622,12 @@ void designStrings(Tables& t,int body) noexcept {
     // more between its partials than the recordings hold.
     constexpr double eps=.44,steeper=1.0,kept=1e-3;
     const double fromMiddle=i-39;
-    k.hammerExponent=throughThree(i,2.3,2.5,3.0)+.047-.0033*std::max(0.,-fromMiddle)+steeper;
+    k.hammerExponent=throughThree(i,2.3,2.5,3.0)+.047-.0033*std::max(0.,-fromMiddle)+steeper+d.hammerExpDelta;
     k.hammerMass=d.hammerMass*1e-3*throughThree(i,4.9,2.97,2.2);
     k.hammerStiffness=d.hammerStiffness*.084*std::exp(throughThree(i,std::log(4.0e8),std::log(4.5e9),std::log(1.0e12))
       +2.302585*(fromMiddle>0?-.0075:.0065)*fromMiddle)*std::pow(kept,-steeper)
       *std::pow(10.,.78*clamp((i-51)/36.,0,1));
-    k.hammerTau=2.6e-4*std::exp((fromMiddle>0?-.045:-.020)*fromMiddle);
+    k.hammerTau=d.hammerTauScale*2.6e-4*std::exp((fromMiddle>0?-.045:-.020)*fromMiddle);
     k.hammerEps=eps;
     k.hammerCore=clamp(throughThree(i,1.45e-3,.68e-3,.75e-3),3.5e-4,2.2e-3);
     k.strike=clamp(throughThree(i,d.strike,d.strike,.0625),.05,.125);
@@ -652,8 +649,8 @@ void designStrings(Tables& t,int body) noexcept {
     // fall in their first second and a half. Neither is fitted again to the
     // bridge and board below.
     const double trebleCurve=clamp((i-64)/23.,0,1);
-    k.loss1=.12*std::exp(.013*i)+1.55*std::pow(trebleCurve,1.35);
-    k.loss2=.72*(.08+.42*clamp((i-12)/40.,0,1));
+    k.loss1=d.stringLossScale*(.12*std::exp(.013*i)+1.55*std::pow(trebleCurve,1.35));
+    k.loss2=d.stringLossScale*.72*(.08+.42*clamp((i-12)/40.,0,1));
     k.loss3=1.2e-9;
     // The top keys have no dampers: theirs is what Mute's felt takes.
     k.damper=mix(22,150,std::min(1.,i/static_cast<double>(d.undamped)));
@@ -685,7 +682,7 @@ void designStrings(Tables& t,int body) noexcept {
       // more than theirs.
       const double topEnd=clamp((i-51)/36.,0,1);
       k.across[j]=static_cast<float>(mix(.30,.48,topEnd)+.14*r.uniform());
-      const double acrossDrive=mix(.46,.16,topEnd)*(.75+.25*r.uniform());
+      const double acrossDrive=d.acrossScale*mix(.46,.16,topEnd)*(.75+.25*r.uniform());
       k.acrossDrive[j]=static_cast<float>(acrossDrive*(r.uniform()<.5?-1:1));
     }
     // A unison's strings sit about its pitch.
@@ -793,7 +790,7 @@ void designStrings(Tables& t,int body) noexcept {
   }
   constexpr int breakHalf=3;
   for(int i=35;i>=0;--i){
-    const double steps=std::min((t.design.bassOctave-4)/2.,(36-i)/12.); // octave types past 4:2
+    const double steps=std::min((t.design.bassOctave-4)/2.,(36-i)/9.); // octave types past 4:2
     const int lower=4+2*static_cast<int>(steps);
     pitch[i]=steps>=2?octaveUnder(i,8):octaveUnder(i,lower)*std::pow(octaveUnder(i,lower+2)/octaveUnder(i,lower),steps-std::floor(steps));
     for(int bIdx=0;bIdx<breakCount;++bIdx){

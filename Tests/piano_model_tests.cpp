@@ -861,6 +861,41 @@ int main(){
      const double corr=lr/std::sqrt(ll*rr+1e-30);
      std::cout<<"Concert Close C6-E6 correlation (0.05..1.0 s): "<<corr<<'\n';
      check(b.take.finite()&&std::abs(corr)<0.85,"Close pair stays stereo-decorrelated in upper treble");}
+    // Milestone 5 contracts:
+    // 1. Five-body identity separation: Studio is brighter than Parlor on C4, Baby decays faster than Concert on C2.
+    {const auto bright2500=[&](Body body){
+       double sum=0;const int notes[]{48,55,60,67,72};
+       for(int midi:notes){
+         Controls c=bare();c.body=body;c.room=0;
+         b.start(c);piano.holdDamper(keyOf(midi),true);piano.strike(keyOf(midi),.65f);b.run(.5);
+         sum+=b.take.above(2500,.02,.45);
+       }
+       return sum/5.0;
+     };
+     const double studioBright=bright2500(Body::studioGrand),parlorBright=bright2500(Body::parlorGrand);
+     std::cout<<"C3-C5 mean >2.5 kHz share: Studio="<<studioBright<<" dB, Parlor="<<parlorBright<<" dB\n";
+     check(b.take.finite()&&studioBright>parlorBright+1.5,"Studio Grand is crisper than Parlor Grand in upper harmonics");
+     const auto c2Drop=[&](Body body){
+       Controls c=bare();c.body=body;c.room=0;
+       b.start(c);piano.holdDamper(keyOf(36),true);piano.strike(keyOf(36),.75f);b.run(2.1);
+       return b.take.db(.1,.4)-b.take.db(1.2,2.0);
+     };
+     const double babyDrop=c2Drop(Body::babyGrand),concertDrop=c2Drop(Body::concertGrand);
+     std::cout<<"C2 decay drop (0.1..0.4 vs 1.2..2.0 s): Baby="<<babyDrop<<" dB, Concert="<<concertDrop<<" dB\n";
+     check(b.take.finite()&&babyDrop>concertDrop+1.5,"Baby Grand C2 decays faster than Concert Grand C2");}
+    // 2. Baby Grand musical 6:3 bass tuning keeps A0 stretch within [-24, -10] cents.
+    {const double babyStretch=piano.report(Body::babyGrand,0).stretchCents;
+     std::cout<<"Baby Grand A0 stretch: "<<babyStretch<<" cents\n";
+     check(babyStretch>=-24.0&&babyStretch<=-10.0,"Baby Grand keeps musical 6:3 bass stretch");}
+    // 3. Wound bass inharmonicity ordering & physical targets at A0.
+    {const double bConc=piano.report(Body::concertGrand,0).inharmonicity,
+                  bStud=piano.report(Body::studioGrand,0).inharmonicity,
+                  bParl=piano.report(Body::parlorGrand,0).inharmonicity,
+                  bBaby=piano.report(Body::babyGrand,0).inharmonicity,
+                  bUpri=piano.report(Body::upright,0).inharmonicity;
+     std::cout<<"A0 B: Concert="<<bConc<<" Studio="<<bStud<<" Parlor="<<bParl<<" Baby="<<bBaby<<" Upright="<<bUpri<<'\n';
+     check(bStud>=1.65e-4&&bStud<=2.3e-4&&bUpri>3.4e-4&&bConc<bStud&&bStud<bParl&&bParl<bBaby,
+           "A0 wound inharmonicity matches physical scale targets and orders smoothly across grands");}
   }
   std::cout<<"piano_model_failures="<<failures<<'\n';
   return failures?1:0;
