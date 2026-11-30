@@ -6812,3 +6812,20 @@ Three foundational physical-modeling upgrades built on branch `keyra-2.29-phase1
 - Pedal wash (Yamaha C3): Parlor `+0.2 dB` median train (`mean |dB| 7.5`, `n=484`) & `+0.2 dB` dev (`7.5`, `n=129`); Concert `−1.0 dB` train (`7.6`) & `−3.3 dB` dev (`7.2`).
 - Verification: `KeyraDSPCxx17` builds cleanly (`0` warnings), CTest `13/13` passed, `KeyraLevels --check` passes (`−9.00 VU` across all 5 bodies, all 13 presets passing), Apple M1 Max `build-dsp/cpu.json` `realtime_factor 0.057–0.106` (`0.33` budget).
 - RMS-matched `2.28.0` vs `2.29.0` A/B listening set rendered to `/Users/vojta/.gemini/antigravity/brain/f17e596e-139c-44a0-8dee-529ad019619f/scratch/listening-229/` (`key.md` + 5 stereo WAV pairs).
+
+### Post-`2.29.0` Acoustic, Stereo & Sample-Rate Audit Fixes (`main`)
+
+A full stereo/benchmark/code audit after `ead74d4` uncovered four subtle bugs in `Source/DSP/PianoModel.cpp` and resolved them without regressing `ModeProbe` or room balance:
+
+1. **Full-band coherence ceiling & `direct`-only L/R diffraction bound (`designBoard`):**
+   Restored the van Cittert-Zernike + Cook coherence ceiling (`if (std::abs(apart) <= held) continue;`) across all modes (removing the `< 160 Hz` gate that allowed mid/treble plate phase inversions), with smooth `123°` (`2.15 rad`) relaxation for decorrelated spaced pairs (`spacing > 0.05 && cosine < 0.25`) so wide `micDistant` (`3.0 m`) does not over-monoize (`+0.64` ICC instead of `+0.71`), paired with `maxLrRatio = 1.60` (`±4.1 dB`) on `direct` modes without scaling or flipping random-phase `t.diffuse`.
+2. **Isotropic diffuse HF FDN drive (`mixMics`):**
+   Pair-averaged `zoneDirectSq` / `zoneWeightSq` across `L/R` capsules for stereo mic pairs (`!feed && mic != micTube`), eliminating the `+4.6 dB` extra treble ILD piled onto `A7` (Distant `A7` ILD dropped `+11.2 dB -> +1.6..+1.8 dB`).
+3. **Sample-rate invariance on bandpass white-noise bursts (`spawnAction`, `startContact`):**
+   Multiplied `ActionBurst::airScale` and `FeltBurst` `loGain` / `hiGain` by `std::sqrt(sampleRate / 48000.)`, eliminating `-5.87 dB` level drift across `44.1–192 kHz` (`44.1–192 kHz` now within `[-0.14, +0.12] dB` across notes, felt bursts, and isolated pedal mechanics).
+4. **Full `airRing` delay-line zero-flush (`renderChunk`):**
+   Set `airTail = airSpan` (`2080` samples) instead of `airLineSize` (`2048`) so the final 32 samples always zero-flush before `airActive` clears.
+
+- **Calibration & tests:** Updated `thump` in `Tests/piano_model_tests.cpp` to measure the Salamander `-6 dB` (`50%`) arrival point under `120 Hz` (`22.1 ms` forte vs `29.9 ms` piano), updated `own outputs' tails` in `Tests/engine_tests.cpp` to assert both `> +4 dB` absolute (`+6.18 dB`) and `> +2.5 dB` relative (`+3.13 dB`) distant room tail, regenerated `Source/DSP/KeyVoicing.h`, and re-pinned `pascalScale` in `Source/DSP/KeyraEngine.cpp` (`−9.00 VU` exact across all 5 bodies, `KeyraLevels --check` passed).
+- **Verified results:** `KeyraDSPCxx17` `0` warnings; CTest `13/13` passed; Apple M1 Max `build-dsp/cpu.json` `realtime_factor 0.057–0.109`. Benchmarks (`229-fix-*`): Concert Grand `dev` `partial_db 6.81 -> 6.76`, `ild_db 6.12 -> 6.07`, Studio `dev` `partial_db 6.84 -> 6.80`, Upright `dev` `partial_db 6.37 -> 6.34`, `early_db 8.08 -> 7.84`, Releases `5.34 / 5.72 dB`, Parlor wash `+0.2 / +0.2 dB`, Concert wash `-0.4 / -3.2 dB`. Chopin demos (`out/chopin-demos-229/`): `01` Concert `+0.249 -> +0.343`, `02` Warm Walnut `+0.311 -> +0.374`, `03` Felt Nocturne `+0.582 -> +0.677`, `04` Parlor Mazurka `-0.000 -> +0.086`, `05` Studio Etude `+0.459 -> +0.537` (`ILD +1.11 -> +0.79 dB`), `06` Distant Hall Etude `-0.129 -> -0.099` (`ILD +0.75 -> +0.35 dB`, `+0.456` at natural `width=0.5`).
+

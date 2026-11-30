@@ -1012,9 +1012,8 @@ void designBoard(Tables& t,int body){
       t.diffuse[mic][ch][part][k]=static_cast<float>(diffuse*heard[ch][part][k]);
       heard[ch][part][k]=direct[ch][part][k]+t.diffuse[mic][ch][part][k];}
     anchor[mic]*=1+spec.diffuse*spec.diffuse;
-    // Asymmetric ribbed-wing modes naturally avoid rectangular odd/even cancellations
-    // across mid/high frequencies; only guard bass modes (<160 Hz) against out-of-phase
-    // cancellation on spaced pairs, keeping genuine 2D Rayleigh stereo phases above.
+    // Enforce the van Cittert-Zernike + Cook coherence phase ceiling
+    // across the full band, preserving modes already within [-held, +held].
     const double spacing=norm(spec.position[0]-spec.position[1]);
     double reach=0;
     for(int a=0;a<=16;++a)for(int b=0;b<=16;++b){const Vec source{d.boardX*a/16,d.boardY*b/16,0};
@@ -1022,29 +1021,33 @@ void designBoard(Tables& t,int body){
     const double shared=spec.diffuseCoherence();
     const auto alike=[](double turns){return turns>1e-6?std::sin(turns)/turns:1.;};
     for(int k=0;k<t.modes;++k){
-      const double wLow=clamp((160.-t.modeHertz[k])/100.,0.,1.);
-      if(wLow<=0.)continue;
       const double wave=2*pi*t.modeHertz[k]/soundSpeed;
       double own=1,rooms=1;
       for(int ch=0;ch<2;++ch){const auto& room=t.diffuse[mic][ch];
         own*=std::hypot(heard[ch][0][k]-room[0][k],heard[ch][1][k]-room[1][k]);rooms*=std::hypot(room[0][k],room[1][k]);}
       const double cosine=(own*alike(wave*reach)+rooms*shared*alike(wave*spacing))/std::max(own+rooms,1e-300);
       const std::complex<double> l(heard[0][0][k],-heard[0][1][k]),r(heard[1][0][k],-heard[1][1][k]);
-      const double apart=std::arg(r*std::conj(l)),held=std::acos(clamp(cosine,-1,1));
+      const double apart=std::arg(r*std::conj(l));
+      double held=std::acos(clamp(cosine,-1,1));
+      if(spacing>.05&&cosine<.25)held=mix(held,2.15,clamp((.25-cosine)/.25,0.,1.));
+      if(std::abs(apart)<=held)continue;
       const double whole=(apart<0?-held:held)-apart,halves=std::round(whole/pi),least=whole-pi*halves;
       for(int ch=0;ch<2;++ch){
-        const double turn=wLow*(ch?least/2+pi*halves:-least/2),c=std::cos(turn),sn=std::sin(turn);
+        const double turn=ch?least/2+pi*halves:-least/2,c=std::cos(turn),sn=std::sin(turn);
         const auto rotate=[&](float (*gain)[maxModes]){const float a=gain[0][k],b=gain[1][k];
           gain[0][k]=static_cast<float>(a*c+b*sn);gain[1][k]=static_cast<float>(b*c-a*sn);};
         rotate(t.direct[mic][ch]);rotate(t.floor[mic][ch]);rotate(t.diffuse[mic][ch]);
         for(int stop=0;stop<lidStops;++stop)rotate(t.lid[stop][mic][ch]);
       }
     }
-    // Keep single-mode stereo L/R diffraction within +/-4.5 dB on spaced mics,
-    // conserving |L|^2 + |R|^2 modal power and L/R phase.
+    // Keep single-mode direct stereo L/R diffraction within +/-4.1 dB on spaced mics,
+    // conserving |L|^2 + |R|^2 modal power and L/R phase without disturbing diffuse radiation.
     if(mic!=micTube){
-      constexpr double maxLrRatio=1.68;
+      constexpr double maxLrRatio=1.60;
       for(int k=0;k<t.modes;++k){
+        for(int ch=0;ch<2;++ch)for(int part=0;part<2;++part)
+          direct[ch][part][k]=t.direct[mic][ch][part][k]+spec.floor*t.floor[mic][ch][part][k]
+                              +spec.lid*t.lid[lidStops-1][mic][ch][part][k];
         const std::complex<double> l(direct[0][0][k],direct[0][1][k]),r(direct[1][0][k],direct[1][1][k]);
         const double mL=std::abs(l),mR=std::abs(r),hi=std::max(mL,mR),lo=std::min(mL,mR);
         if(hi<=maxLrRatio*lo||hi<=1e-12)continue;
@@ -1578,7 +1581,7 @@ struct Piano::Impl {
     ab.woodBp=bandpassBiquad(woodHz,woodQ,sampleRate);
     ab.feltBp=bandpassBiquad(feltHz,feltQ,sampleRate);
     ab.woodGain=static_cast<float>(woodGain);ab.feltGain=static_cast<float>(feltGain);
-    ab.airScale=static_cast<float>(airScale);
+    ab.airScale=static_cast<float>(airScale*std::sqrt(sampleRate/48000.));
     ab.envDecay=static_cast<float>(std::exp(-1./(std::max(decaySec,5e-4)*sampleRate)));
     if(!seed)seed=0x6d2b79f5u;
     seed^=seed<<13;seed^=seed>>17;seed^=seed<<5;
@@ -1998,8 +2001,9 @@ struct Piano::Impl {
       fb.bpHi=bandpassBiquad(mix(4000.,8500.,u),1.2,sampleRate);
       const double softScale=std::pow(10.,.35*controls.hammer-1.2*controls.felt-(upright?0:.35*soft));
       const double compassScale=(.25+.75*clamp((index-8)/40.,0.,1.))*clamp((index-2)/6.,0.,1.);
-      fb.loGain=static_cast<float>(1.0*softScale*compassScale);
-      fb.hiGain=static_cast<float>(.75*softScale*compassScale);
+      const double rateNorm=std::sqrt(sampleRate/48000.);
+      fb.loGain=static_cast<float>(1.0*softScale*compassScale*rateNorm);
+      fb.hiGain=static_cast<float>(.75*softScale*compassScale*rateNorm);
       fb.rimScale=static_cast<float>(5.0e-5);
       fb.airScale=static_cast<float>(1.0e-4);
       fb.envDecay=static_cast<float>(std::exp(-1./(.003*sampleRate)));
@@ -2502,6 +2506,7 @@ struct Piano::Impl {
       for(int feed=0;feed<2;++feed){
         if(feed==1&&mic!=micDistant)continue;
         const double gain=feed?1:even;
+        double zoneDirectSq[2][hfZones]{},zoneWeightSq[2][hfZones]{};
         for(int ch=0;ch<2;++ch){const int out=feed?roomOut+ch:2*mic+ch;
           for(int part=0;part<2;++part){
             const float* direct=t.direct[mic][ch][part];const float* floor=t.floor[mic][ch][part];const float* diffuse=t.diffuse[mic][ch][part];
@@ -2511,7 +2516,6 @@ struct Piano::Impl {
               goal[k]+=static_cast<float>(gain*(shade(shut,t.modeHertz[k])*(direct[k]+diffuse[k])+spec.floor*floor[k]
                                                 +spec.lid*(lidA[k]+(lidB[k]-lidA[k])*between)));
           }
-          double zoneDirectSq[hfZones]{},zoneWeightSq[hfZones]{};
           for(int p=0;p<points;++p){
             const auto add=[&](HfTap tap,double g,bool beside){
               if(tap.gain==0||g==0)return;
@@ -2525,7 +2529,7 @@ struct Piano::Impl {
             const double directGain=gain*(1-.85*shut);
             add(t.hfDirect[mic][ch][p],directGain,true);
             const double dg=directGain*t.hfDirect[mic][ch][p].gain,dg2=dg*dg;
-            for(int z=0;z<hfZones;++z){const double wz=t.hfZoneWeight[p][z];zoneDirectSq[z]+=wz*wz*dg2;zoneWeightSq[z]+=wz*wz;}
+            for(int z=0;z<hfZones;++z){const double wz=t.hfZoneWeight[p][z];zoneDirectSq[ch][z]+=wz*wz*dg2;zoneWeightSq[ch][z]+=wz*wz;}
             add(t.hfFloor[mic][ch][p],gain*spec.floor,true);
             add(t.hfLid[stop][mic][ch][p],gain*spec.lid*(1-between),true);
             add(t.hfLid[stop+1][mic][ch][p],gain*spec.lid*between,true);
@@ -2539,8 +2543,15 @@ struct Piano::Impl {
             setAir(2,t.airLid[stop][mic][cIn][p],gain*spec.lid*(1-between));
             setAir(3,t.airLid[stop+1][mic][cIn][p],gain*spec.lid*between);
           }
-          for(int z=0;z<hfZones;++z)
-            hfFdnGain[out][z]=static_cast<float>(zoneWeightSq[z]>0?std::sqrt(zoneDirectSq[z]/zoneWeightSq[z]):0.);
+        }
+        // Keep reverberant HF FDN drive isotropic across L/R capsules on stereo mics.
+        for(int ch=0;ch<2;++ch){const int out=feed?roomOut+ch:2*mic+ch;
+          for(int z=0;z<hfZones;++z){
+            const bool pairAvg=!feed&&mic!=micTube;
+            const double num=pairAvg?zoneDirectSq[0][z]+zoneDirectSq[1][z]:zoneDirectSq[ch][z];
+            const double den=pairAvg?zoneWeightSq[0][z]+zoneWeightSq[1][z]:zoneWeightSq[ch][z];
+            hfFdnGain[out][z]=static_cast<float>(den>0?std::sqrt(num/den):0.);
+          }
         }
       }
     }
@@ -3252,7 +3263,7 @@ struct Piano::Impl {
     }
     for(int p=0;p<points;++p)for(int s=0;s<frames;++s)sympRing[p][(sympAt+s)&(chunk-1)]=sympBack[p][s];
     sympAt=(sympAt+frames)&(chunk-1);
-    if(hasAirEmit)airTail=airLineSize;
+    if(hasAirEmit)airTail=airSpan;
     airActive=hasAirEmit||airTail>0;
     if(airActive){
       const int first=std::min(frames,airSpan-airAt);

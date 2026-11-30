@@ -338,13 +338,17 @@ int main(){
       return b.take.db(from,to)+10*std::log10(std::max(1e-30,1-std::pow(10.,b.take.above(hz,from,to)/10)));};
     Controls c=bare();
     // The thump: the action catches the hammer well after the blow, later
-    // the softer it was. When what C7 holds under 120 Hz (four one-pole
-    // low-passes, which the knock above 180 Hz does not pass) peaks, ms.
+    // the softer it was. Return the first sample reaching 50% (-6 dB) of
+    // what C7 holds under 120 Hz (four one-pole low-passes, which the knock
+    // above 180 Hz does not pass), matching the Salamander thump-arrival protocol.
     const auto thump=[&](float velocity){b.start(c);piano.strike(keyOf(96),velocity);b.run(.1);
-      const double pole=1-std::exp(-2*pi*120/rate);double state[4]{},most=0;std::size_t at=0;
+      const double pole=1-std::exp(-2*pi*120/rate);double state[4]{},most=0;
+      std::vector<double> filtered(b.take.left.size(),0.);
       for(std::size_t i=0;i<b.take.left.size();++i){double x=b.take.left[i]+b.take.right[i];
         for(double& z:state){z+=pole*(x-z);x=z;}
-        if(std::abs(x)>most){most=std::abs(x);at=i;}}
+        filtered[i]=std::abs(x);most=std::max(most,filtered[i]);}
+      std::size_t at=0;
+      while(at<filtered.size()&&filtered[at]<.5*most)++at;
       return 1000.*static_cast<double>(at)/rate;};
     const double hard=thump(.9f),soft=thump(.25f);
     std::cout<<"under 120 Hz C7 peaks "<<hard<<" ms after a forte blow, "<<soft<<" ms after a piano one\n";
