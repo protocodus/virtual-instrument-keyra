@@ -593,8 +593,8 @@ int main(){
     // And how strongly the open strings and the duplex scales answer, which
     // the plug-in's reach test cannot hear under its chord: turned up half a
     // second into a note, they answer what is left of it (the difference
-    // from the note left alone: -15.5 dB of C3 and -28.4 dB of C6 in 2.26.0,
-    // rising to ~-10.9 dB on C3 with open-string partials 11..28 in 2.27.0).
+    // from the note left alone: -15.89 dB of C3 and -25.48 dB of C6 in 2.26.0,
+    // rising to -10.94 dB on C3 with open-string partials 11..28 in 2.27.0).
     const auto answering=[&](int midi,bool duplex,float later){Controls c=bare();b.start(c);piano.setPedal(1);piano.strike(keyOf(midi),.9f);b.run(.5);
       (duplex?c.duplex:c.sympathetic)=later;piano.setControls(c);b.run(1);return b.take;};
     const auto apart=[&](const Take& plain,const Take& other){double sum=0,all=0;
@@ -730,7 +730,7 @@ int main(){
      std::cout<<label<<" C1 16th partial under staccato C5 ("<<withC1.first<<" Hz): held="<<withC1.second<<" dB, alone="<<alone.second<<" dB\n";
      // Without partials 13..28 (Iter 3), held-alone is +0.00 dB on Concert & Upright;
      // C5 drives C1's 16th partial via bridge motion and the frame push to
-     // +17.75 dB (Concert) / +27.85 dB (Upright), so +12 dB sits safely above zero ring.
+     // +17.76 dB (Concert) / +27.86 dB (Upright), so +12 dB sits safely above zero ring.
      check(withC1.second>alone.second+12.0,"upper sympathetic bank rings C1 16th partial under C5");
      Controls c=bare();c.body=body;c.room=0;c.sympathetic=1;
      b.start(c);piano.holdDamper(c1,true);piano.knockBridge(c1,.2f);b.run(.6);

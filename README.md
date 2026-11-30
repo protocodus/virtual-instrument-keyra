@@ -51,6 +51,16 @@ committed; `Docs/decisions.md` records the verdicts. The
 
 ## Version history
 
+### 2.27.0 — 2026-11-30 — clean HF soundboard FDN crossover, uniform bridge injection and low-key open-string upper partials (unmerged pending recording benchmarks)
+
+Refinements to the high-frequency soundboard FDN crossover and lower-register open-string sympathetic spectrum across all five pianos, held on `keyra-2.27-iterative` while `out/salamander`, `out/helsinki`, and `out/yamaha-c3` are absent locally:
+
+- **Isolated HF soundboard FDN crossover:** an additional 4th-order Butterworth high-pass filter (`8th` order total at `table->crossover`) isolates sub-crossover soundboard modes from FDN tail coloration, restoring the Studio Grand's `2172 Hz` bridge-mode probe from `+1.66 dB` to `+0.19 dB` off reference (`< 1 dB` across all five probes), with the HF filter's attenuation at `4 kHz` folded into the FDN power normalization.
+- **Bridge-point-invariant uniform HF injection:** the eight bridge-point lines now sum into a single `hfInputHp` filter and drive the 4 Hadamard delay lines with alternating unit weights (`0.5 * {+1, -1, +1, -1}`), eliminating the `+3.46 dB` (`2.26.0`) HF-tail swing between even- and odd-straddling bridge points (`F5` vs. `F4` now `−0.06 dB`).
+- **Twelve speaking partials on non-duplex keys:** keys without duplex scales (`A0–B4` on grands, all `88` keys on the upright) now reclaim bank slots `10–11` for speaking partials `11–12` (rising `A1` `605.7 Hz` sympathetic ring from `−102.5 dB` in `2.26.0` to `−38.6 dB`).
+- **Sixteen upper open-string partials (`13–28`) on keys whose 12th design partial lies below crossover:** non-duplex keys whose `12th` design partial lies below `table->crossover` (`~A0–G3`) extend into `16` additional speaking partials (`13–28`), raising `C3`'s open-string answer at `0.5 s` from `−15.89 dB` (`2.26.0`) to `−10.94 dB` (`+4.95 dB`), with Concert and Upright `C1` `16th` partial sympathetic excitation (`+17.76` / `+27.86 dB` under `C5`).
+- **Voicing and playing levels:** `KeyVoicing.h` and `pascalScale` are re-pinned so all five default sounds sit at `−9.00 VU`, with pair mixtures within `1.55 dB` of an even scale.
+
 ### 2.26.0 — 2026-11-30 — high-frequency soundboard decay, broadband capo knock and spatial frame coupling
 
 Refinements to high-frequency board decay, upper-register attack transients, and frame-coupled sympathetic bleed across all five pianos:
@@ -1423,8 +1433,12 @@ strings do (2.16.1). The table is measured at the default Lid and
 Soundboard and at half velocity; the knocks under a note are not voiced.
 
 **Sympathetic strings and duplex scales.** Every string whose damper is
-lifted, by its key, the sostenuto or the pedal, answers what is played, ten
-partials and two duplex-scale modes a key. Two things drive it: the
+lifted, by its key, the sostenuto or the pedal, answers what is played:
+ten speaking partials and two duplex-scale modes from `C5` upward on the
+grands, twelve speaking partials on keys without duplex scales (`A0–B4`
+on grands and all `88` keys on the upright), plus sixteen upper
+speaking partials (`13–28`) where the twelfth design partial lies below
+the body's modal crossover (`~A0–G3`). Two things drive it: the
 bridge's motion, and the iron frame, which gives under a blow's lean and
 moves the string's near end across eight keyboard places coupled by a
 Hetényi beam-on-elastic-foundation distance kernel
@@ -1784,7 +1798,14 @@ is written independently of it.
   spatial distance kernel (`1/beta = 0.25 m`, chosen by ear, cutting
   `C6`-to-`A0` frame bleed by `7.5 dB`), with `beta` and `frameGive` still to
   be scored jointly against `Tools/benchmark_pedal_wash.py` once the
-  recordings are restored. The top
+  recordings are restored. In `2.27.0` (`keyra-2.27-iterative`), reclaimed
+  non-duplex speaking slots (`11–12`) and `16` upper sympathetic partials
+  (`13–28` where partial `12` lies below crossover) raise `C3`'s open-string
+  answer at `0.5 s` by `+4.95 dB` (`−15.89` to `−10.94 dB`) in model tests,
+  capped at `16` upper slots (`28` partials total);
+  `Tools/benchmark_recordings.py` (grand and `--model upright`) and
+  `Tools/benchmark_pedal_wash.py` remain unrun while `out/` recordings are
+  missing. The top
   strings ring 7 to 10 dB too much under A7 and C8 and die about twice as
   fast as the Salamander's. The note itself does not gain under the pedal where
   the takes gain 3 to 7 dB between C3 and A4. The frame's give was fitted to two

@@ -6638,3 +6638,105 @@ live test margins before writing code.
   (grand and `--model upright`), `Tools/benchmark_releases.py`,
   `Tools/benchmark_pedal_wash.py` (to jointly score `beta` and `frameGive`),
   `Tools/measure_partial_stray.py`, and `Tools/measure_tuner_octaves.py`.
+
+## 2026-11-30 — Keyra 2.27.0: HF FDN crossover isolation, uniform bridge injection, and extended lower-key open-string partials (`keyra-2.27-iterative`)
+
+Four physics-derived iterations executed cleanly without inventing constants on
+branch `keyra-2.27-iterative` (branched from `main` at `a0a0e35`). Per the
+`2026-10-29` recordings rule and missing local `out/salamander`, `out/helsinki`,
+and `out/yamaha-c3` trees, `keyra-2.27-iterative` is **held unmerged** pending
+full recording benchmark runs.
+
+**Changes implemented across Iterations 1–4 (`PianoModel.cpp`, `KeyraEngine.cpp`, `KeyVoicing.h`, `CMakeLists.txt`, `Tests/piano_model_tests.cpp`):**
+
+- **Iteration 1 (`f38343f`) — 8th-order HF soundboard FDN crossover isolation:**
+  added a second 4th-order Butterworth HPF (`8th`-order total at `table->crossover`)
+  ahead of the HF FDN, preserving `4 kHz` HF power normalization. Restored Studio
+  Grand's `2172.32 Hz` bridge-mode probe from `+1.66 dB` (`2.26.0`) to `+0.19 dB`
+  off its `-58.04 dB` reference (all 5 probes within `< 1 dB`).
+- **Iteration 2 (`ba74bb0`, `O1`) — bridge-point-invariant uniform HF FDN injection:**
+  summed the eight bridge-point lines before the shared crossover filter and
+  drove the 4 Hadamard delay lines with alternating unit weights. Removes the
+  `+3.46 dB` HF-tail swing between even- and odd-straddling bridge points
+  (`F5 vs F4`, `8..28 ms`, `> 4.5 kHz`: `+3.46 dB` on `2.26.0` -> `-0.06 dB` on `2.27.0`).
+- **Dropped candidate — doubled plain-wire vertical/horizontal modal count (`plainKh = 32` / `48`):**
+  screened in an isolated worktree against `2.26.0`: `+0.01` to `+0.03 dB` over
+  `1.4–4.2 kHz` (`-54.64` -> `-54.61 dB`) and `-48.83 dB` null difference on
+  `02-tenor-ballad` (`-46.95 dB` on `01-tenor-exposed`) despite benign CPU (`0.092`
+  -> `0.090`). Dropped on those measured objective/null metrics alone (not by-ear
+  auditioning).
+- **Iteration 3 (`9a4670c`, `1a`) — reclaimed duplex slots `10–11` on non-duplex keys:**
+  on `A0–B4` on grands and all `88` keys on the upright (`!table->design.duplex || i < 51`),
+  bank slots `10–11` run speaking partials `11–12` via shared helpers across all
+  bank, contact, damper, whisper, tune/bend, and sleep paths. `A1` `11th` partial
+  (`605.702 Hz`) sympathetic ring rises from `-102.46 dB` (`2.26.0`) to `-38.62 dB`.
+- **Iteration 4 (`170fc49`, `1b`) — 16 upper open-string partials (`13–28`) when the 12th design partial lies below crossover:**
+  non-duplex keys whose 12th design partial (`key.hertz * key.ratio[bankSlots - 1]`)
+  lies below `table->crossover` activate `bankUp` (`bankUpperSlots = 16`, partials
+  `13–28` — which extend to `~5–6 kHz` near `G3`, not themselves below crossover),
+  gated on design pitch so `Tuning`/`Stretch` changes cannot drop 16 ringing
+  modes mid-pedal. The upper sum runs in a second stack-buffered `chunk` pass
+  when active to preserve exact summation order without allocation (`live_allocations=0`).
+  Raises `C3`'s open-string answer at `0.5 s` from `-15.89 dB` (`2.26.0`,
+  `-15.18 dB` Iter 3) to `-10.94 dB` (`+4.95 dB`).
+- **Vetoed / deferred alternatives:** `O2` (modal bridge velocity coupling),
+  felt-release / attack-knock / top-octave / long-tail wash changes, and any
+  unmeasured constants remain deferred pending `out/` recordings.
+
+**Verification, negative tests, levels, CPU and listening sets (`170fc49`, Apple M1 Max):**
+
+- `KeyVoicing.h` regenerated via `KeyraLevels --write-keys` and `pascalScale`
+  re-pinned (`0.177196, 0.140869, 0.103490, 0.169489, 0.156536` in
+  `KeyraEngine.cpp:450`): all five default sounds at `-9.00 VU`,
+  factory presets `-10.33` to `-8.27 VU`, pair mixtures within `1.55 dB` of an
+  even scale (`0.26–0.36 dB` key-to-key).
+- `KeyraDSPCxx17` (`-Wall -Wextra -Wpedantic`, 0 warnings in `scratch/227-cxx17-build.txt`)
+  and full CTest `13/13` (`282.37 s` total on `170fc49`, plus `Keyra.PianoModel`
+  re-run after final test-comment edit) pass with no relaxed thresholds:
+  `unit` `9/9` (`78.32 s`: `piano_model_failures=0`, `engine_failures=0 live_allocations=0`),
+  `audio` `2/2` (`118.89 s`: `Keyra.AudioDemos 5.98 s`, `Keyra.Levels 112.92 s`),
+  `perf` `2/2` (`85.13 s`: `Keyra.CpuBudget 73.73 s`, max `realtime_factor 0.1141`
+  in `build-dsp/cpu.json`, `0.1154` in separate `iter4-cpu.json`, vs `0.33` budget;
+  `Keyra.CpuRouting 11.40 s`).
+  Standing warn-only CPU notices (Apple M1 Max ARM only): `CpuBudget` warned on all
+  `16` runs (worst blocks `13.2–32.0%` vs `10%` warn ceiling) and `CpuRouting` on
+  `6` runs.
+- Existing metric movements (all passing thresholds): `MIDI 84` resolves `3` partials
+  (was `4`, boundary on `heard >= 3`); distant early-reflection `> 6 kHz` share moved
+  `-1.74` -> `-1.56 dB` (limit `-1.0`); Room `0.3->0.9` high band moved `-14.63` ->
+  `-13.04 dB`; `F#7` knock moved `+1.04` -> `-0.07 dB` re its note.
+- Cumulative negative test against shipping `2.26.0` (`a0a0e35`,
+  `scratch/227-negtest-226.txt`): `piano_model_failures=10` (all 10 new `2.27.0`
+  checks fail on `2.26.0`: Studio Grand `2172 Hz` probe `+1.66 dB`; `F5 vs F4`
+  `+3.46 dB`; `A1` 11th partial `-102.46 dB` and `+2 st` bend; Concert & Upright
+  `C1` 16th partial `+0.00 dB` under `C5`, `-92.30 / -120.60 dB` bridge knock,
+  and `+2 st` bend). Iter 4 negative test against Iter 3 (`9a4670c`,
+  `scratch/iter4-negtest-iter3.txt`): `piano_model_failures=6`; `KeyraEngineTests`
+  `repedalled C3` `caught - later` moved `3.157 dB` (`Iter 3`) to `3.150 dB`
+  (`Iter 4`, `0.85 dB` margin under `4 dB`).
+- Listening sets rendered outside the repo under
+  `/Users/vojta/.gemini/antigravity/brain/4a462507-fdc0-427f-a4a1-bb1c4715a5ea/listening-tests/`,
+  RMS-matched to `A` (`< 0.001 dB` residual):
+  - `2026-11-30-227-cumulative-songs`: `A` (`2.26.0`) vs. `B` (`2.27.0`) across
+    6 songs spanning all 5 bodies (`B−A` `-21.05` to `-24.15 dB`).
+  - `2026-11-30-227-sympathetic-progression`: `A` (`2.26.0`), `B` (`Iter 2 O1`),
+    `C` (`Iter 3 1a`), `D` (`2.27.0`) on `01-concert-pedal-wash`,
+    `02-parlor-pedal-wash`, `03-upright-pedal-bloom` (`D−A` `-22.62` to
+    `-24.05 dB`, direct `D−C` `-25.94` to `-27.19 dB`).
+  - Per-iteration exploratory packs (where `A` is the preceding iteration rather
+    than shipping `2.26.0`): `2026-11-30-iter2-plain-polarisation` (dropped),
+    `2026-11-30-iter2-o1-hf-evenness`, `2026-11-30-iter3-bank-slots-11-12`,
+    `2026-11-30-iter4-upper-sympathetic-bank`.
+- **Open release gates (before merging `keyra-2.27-iterative` to `main`):**
+  1. Benchmark against restored local `out/salamander`, `out/helsinki`, and
+     `out/yamaha-c3` via `Tools/benchmark_recordings.py` (grand and `--model upright`),
+     `Tools/benchmark_releases.py`, `Tools/benchmark_pedal_wash.py`,
+     `Tools/measure_partial_stray.py`, and `Tools/measure_tuner_octaves.py`.
+  2. Owner by-ear listening verdict on `2026-11-30-227-cumulative-songs` and
+     `2026-11-30-227-sympathetic-progression`.
+  3. Paired `2.26.0`-vs-`2.27.0` CPU benchmark on Apple M1 Max plus x86-64 /
+     Reason Rack toolchain timing for `bankUpperSlots`.
+  4. Plug-in and host verification (not built on this machine):
+     `KeyraPluginProcessorTests`, `ParameterReach` (re-checking the `Sympathetic`
+     reach exemption after the `+4.95 dB` lift), `ParameterMatrix`,
+     `EditorRender`, host validators, and `DspFuzz` coverage of the upper bank paths.
