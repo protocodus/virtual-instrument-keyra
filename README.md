@@ -1346,8 +1346,10 @@ grand's). Every partial loses by the string's own damping, which rises with
 frequency, and by what the bridge takes from it.
 
 **Hammers.** A hammer is a mass on felt that stiffens as it is compressed and
-gives way while it is held: Stulov's hysteretic felt, in the limit of a
-memory far shorter than the contact, its hammers given at C2, C4 and C7 as
+gives way while it is held: Stulov's hysteretic felt, whose memory of its
+compression lasts, on a grand, 90 microseconds at middle C and less up the
+scale (2.28.0 gave it 260, which left the treble harsh; 2.29.1; the upright
+keeps 260, which its recordings favour), its hammers given at C2, C4 and C7 as
 Chaigne and Askenfelt's three are and carried across the keys (Stulov's own
 measured hammers were tried and left: their soft layers stood 20 dB too
 bright). The blow is solved against the motion it gives the string at the

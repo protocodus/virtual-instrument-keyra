@@ -635,37 +635,43 @@ void designStrings(Tables& t,int body) noexcept {
     k.hammerStiffness=d.hammerStiffness*.084*std::exp(throughThree(i,std::log(4.0e8),std::log(4.5e9),std::log(1.0e12))
       +2.302585*(fromMiddle>0?-.0075:.0065)*fromMiddle)*std::pow(kept,-(steeper+d.hammerExpDelta))
       *std::pow(10.,.78*clamp((i-51)/36.,0,1));
-    // The felt's memory lasts 90 microseconds at middle C, shorter up the
-    // scale and never under 25, and from C2 down what 2.28.0 gave it (0.42 ms
-    // at C2, 0.57 ms at A0). 2.28.0's memory was 260 microseconds at middle
-    // C, a tenth or more of the contact on every key: the felt was still
-    // holding its compression when the hammer left, so the force met zero
-    // with a corner, and a corner's spectrum falls only 12 dB an octave. On
-    // the Salamander's C4 to F#6 at seven layers that stood the notes' first
-    // 0.3 s 9.5 dB over the recordings from 4 to 8 kHz and 13.5 dB from 8 to
-    // 16 kHz (2.27.0, on the short-memory fit above: 1.5 dB over and 4.2 dB
-    // under). Set against those recordings, with the core below: 0.4 and
-    // 0.2 dB over. From C2 down the long memory stands, where a third of it
-    // left the bass 5 dB short from 4 to 8 kHz and 15 dB short above; the
-    // floor keeps what it can of the top octave's second partials, already
-    // under the recordings' (README, Known gaps).
+    // The grand's felt remembers its compression for 90 microseconds at
+    // middle C, less up the scale and never under 25, and from C2 down what
+    // 2.28.0 gave it (0.42 ms at C2, 0.57 ms at A0). 2.28.0's 260
+    // microseconds at middle C was a tenth or more of the contact on every
+    // key: the felt was still holding its compression when the hammer left,
+    // so the force met zero with a corner, and a corner's spectrum falls only
+    // 12 dB an octave. On the Salamander's C4 to F#6 at seven layers that
+    // stood the notes' first 0.3 s 9.5 dB over the recordings from 4 to 8 kHz
+    // and 13.5 dB from 8 to 16 kHz; with this memory and the core below, 2.0
+    // and 1.3 dB over (130 and 180 microseconds, with a deeper core still,
+    // left 2.5 to 7.9 dB over).
+    // Set against those recordings. From C2 down the long memory stands,
+    // where a third of it left the bass 5 dB short from 4 to 8 kHz and 15 dB
+    // short above; the floor keeps what it can of the top octave's second
+    // partials, already under the recordings' (README, Known gaps).
+    //
+    // The upright keeps 2.28.0's memory and core: on the Helsinki upright's
+    // recordings every score is best with them (partial levels 6.95 and
+    // 6.37 dB on the train and dev notes, against 8.30 and 8.94 with the
+    // grand's), because the long memory also makes the felt act stiffer,
+    // which its soft blows need. Set against those recordings.
     const double belowMiddle=std::max(fromMiddle,-24.);
-    k.hammerTau=d.hammerTauScale*(fromMiddle>0?std::max(25e-6,.9e-4*std::exp(-.045*fromMiddle))
+    k.hammerTau=d.hammerTauScale*(d.upright?2.6e-4*std::exp((fromMiddle>0?-.045:-.020)*fromMiddle)
+      :fromMiddle>0?std::max(25e-6,.9e-4*std::exp(-.045*fromMiddle))
       :.9e-4*std::exp(-.064*belowMiddle-.020*(fromMiddle-belowMiddle)));
     k.hammerEps=eps;
     // The compression at which the felt begins to stiffen onto its wooden
-    // core: thinner felt up the scale, so sooner. 2.28.0 had 0.68 mm at
-    // middle C and 0.75 mm at C7, which a loud blow passes (0.8 to 0.9 mm):
-    // with the memory above and that core the Salamander's two loudest layers
-    // of C4 to F#6 stood 5 dB over the recordings from 4 to 16 kHz; with
-    // this one 3 dB over to 8 kHz and level above. Set against those
-    // recordings.
-    k.hammerCore=clamp(throughThree(i,1.7e-3,1.3e-3,.85e-3),3.5e-4,2.2e-3);
-    // Where the practice felt begins to stiffen before the control deepens
-    // it: 2.28.0's core. No recording here has the felt down, so its sound
-    // stays as it was (with the core above the Felt Upright preset played
-    // 2.9 dB quieter).
+    // core: thinner felt up the scale, so sooner. 2.28.0's, which the
+    // upright and the practice felt keep, is 0.68 mm at middle C and 0.75 mm
+    // at C7, which a loud blow passes (0.8 to 0.9 mm). The grand's is 1.0 mm
+    // at middle C and 0.85 mm at C7, and 2.28.0's 1.45 mm at C2: with the
+    // memory above and 2.28.0's core the Salamander's C4 to F#6 stood 5.2
+    // and 4.2 dB over the recordings from 4 to 8 and 8 to 16 kHz, and a
+    // 1.3 mm core at middle C (1.7 mm at C2) cost C3 to B3 1.4 dB of partial
+    // level at the middle layers. Set against those recordings.
     k.feltCore=throughThree(i,1.45e-3,.68e-3,.75e-3);
+    k.hammerCore=d.upright?k.feltCore:throughThree(i,1.45e-3,1.0e-3,.85e-3);
     k.strike=clamp(throughThree(i,d.strike,d.strike,.0625),.05,.125);
     // Nor does the top keep it: from A6 the rise fades to none at C8 (2.24.0,
     // the owner's choice by ear against the recording). With the whole rise
