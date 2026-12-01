@@ -6812,3 +6812,49 @@ Three foundational physical-modeling upgrades built on branch `keyra-2.29-phase1
 - Pedal wash (Yamaha C3): Parlor `+0.2 dB` median train (`mean |dB| 7.5`, `n=484`) & `+0.2 dB` dev (`7.5`, `n=129`); Concert `−1.0 dB` train (`7.6`) & `−3.3 dB` dev (`7.2`).
 - Verification: `KeyraDSPCxx17` builds cleanly (`0` warnings), CTest `13/13` passed, `KeyraLevels --check` passes (`−9.00 VU` across all 5 bodies, all 13 presets passing), Apple M1 Max `build-dsp/cpu.json` `realtime_factor 0.057–0.106` (`0.33` budget).
 - RMS-matched `2.28.0` vs `2.29.0` A/B listening set rendered to `/Users/vojta/.gemini/antigravity/brain/f17e596e-139c-44a0-8dee-529ad019619f/scratch/listening-229/` (`key.md` + 5 stereo WAV pairs).
+
+## 2026-12-01 — Keyra 2.29.1: the grand treble's harsh upper partials
+
+What was being decided: the owner heard the Concert Grand's treble as harsh
+in its upper partials (`01-chopin-nocturne-op9-no2-concert-grand.wav` at
+0:30 and 0:49). Measured, not chosen by ear: the constants below were set
+against the Salamander and Helsinki recordings with
+`Tools/benchmark_recordings.py` and an octave-band share of each note's
+first 0.3 s, model minus recording.
+
+- **Cause.** 2.28.0's Stulov felt remembers its compression for 260 µs at
+  middle C, a tenth or more of the contact: the force meets zero with a
+  corner, whose spectrum falls only 12 dB an octave. Its 0.68 mm core is
+  passed by loud blows. 2.29.0's 4× contact substeps expose 3 to 6 dB more
+  of both. C4 to F#6, seven layers: 9.5 dB over the recordings from 4 to
+  8 kHz and 13.5 dB from 8 to 16 kHz.
+- **First fix** (`f4c12e3`): 90 µs memory and a 1.3 mm core at middle C,
+  for every piano. Treble 0.4 and 0.2 dB over, but the long memory had
+  also made the felt act about 1.8× stiffer, which the soft layers and the
+  upright needed: upright partials 6.95/6.37 → 8.30/8.94 dB (train/dev),
+  grand 6.88/6.81 → 7.15/6.95.
+- **Sweep** (grand and upright, train and dev): memory 90, 130, 180 and
+  260 µs at middle C; the core alone; the upright on 2.28.0's felt; the
+  core at 2.28.0's below middle C. The upright scores exactly as 2.29.0
+  with its own felt, best on every score, so it keeps it. The 1.3 mm core
+  cost C3 to B3 1.4 dB of partial level at the middle layers; 1.0 mm at
+  middle C with 2.28.0's 1.45 mm at C2 recovers it.
+- **Shipped in 2.29.1** (`854e285`): grand memory 90 µs at middle C, core
+  1.45/1.0/0.85 mm at C2/C4/C7; upright as 2.29.0. Grand (2.28.0 → 2.29.1,
+  train/dev): partials 7.01/6.88 → 6.91/6.69, attack 6.61/6.17 →
+  6.10/6.01, early 6.70/6.03 → 6.01/5.74, noise 7.66/7.33 → 7.12/6.74.
+  Studio (2.29.0 → 2.29.1): partials 7.22/6.84 → 7.09/6.87, attack
+  6.93/6.42 → 6.35/6.00. Treble C4 to F#6: 2.0 and 1.3 dB over from 4 to
+  8 and 8 to 16 kHz.
+- **Rejected:** a felt exponent 0.15 steeper (top octave 8 to 16 kHz +4.8
+  → +0.9 dB, but grand partials 7.09/6.86 → 7.97/7.62, worse in every
+  register); a shorter memory floor in the top octave (no effect under
+  15 µs); the C7 core at 0.75 or 1.1 mm (under 0.5 dB).
+- **Open:** against 2.27.0 the top octave is still brighter on
+  medium-loud blows (README, Known gaps). At the nocturne's two spots, the
+  8 kHz third-octave against the MAESTRO recording: 2.27.0 +9.5/+1.0 dB,
+  2.29.0 +18.3/+21.4, 2.29.1 +16.1/+14.5.
+- **Listening:** A/B against 2.28.0 and a focused set against 2.27.0
+  were sent; the owner's first word on the 2.28.0 A/B was "sounds ok ish".
+- Verification: `KeyraLevels --check` passes, CTest 13/13 (unit, audio,
+  perf), `KeyraDSPCxx17` built.
