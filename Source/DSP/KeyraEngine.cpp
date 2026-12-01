@@ -51,7 +51,7 @@ struct Engine::Impl {
   model::Piano piano;
   // Pascals at the microphones to the output's units, for each piano: what
   // puts its typical playing at -9 VU on Reason's meter (Tools/KeyraLevels.cpp).
-  static constexpr double pascalScale[model::bodyCount]{.193870,.240428,.210709,.262672,.245778};
+  static constexpr double pascalScale[model::bodyCount]{.207115,.243779,.208008,.268432,.246939};
   std::array<float,chunk> pianoLeft{},pianoRight{};
   // Each microphone's own output through a chunk, held back by the output
   // stage's look-ahead (ForteOutput::maxDelay < 2048) to meet the mix.

@@ -493,7 +493,7 @@ struct KeyData {
   int strings=1,partials=1;
   bool wound=false;
   double hertz=0,length=0,tension=0,density=0,inharmonicity=0,impedance=0,strike=0;
-  double hammerMass=0,hammerStiffness=0,hammerExponent=0,hammerTau=0,hammerEps=0,hammerCore=0;
+  double hammerMass=0,hammerStiffness=0,hammerExponent=0,hammerTau=0,hammerEps=0,hammerCore=0,feltCore=0;
   double topRise=0;            // the top velocities' extra speed on this key (hammerSpeed)
   double stretchCents=0;
   double loss1=0,loss2=0,loss3=0; // the string's own losses: loss1 + loss2 f/kHz + loss3 w^2, 1/s
@@ -597,10 +597,9 @@ void designStrings(Tables& t,int body) noexcept {
     k.young=steelYoung*pi*core*core/4;
     k.impedance=std::sqrt(k.tension*k.density);
     // The hammers are a mass on felt that stiffens as it is compressed,
-    // F = K x^p, with a force against the rate of compression beside it (the
-    // felt's hysteresis in the limit of a memory far shorter than the
-    // contact: A. Stulov, "Hysteretic model of the grand piano hammer felt",
-    // JASA 97, 1995). The masses, 4.9, 2.97 and 2.2 g at C2, C4 and C7, and
+    // F = K x^p, less what the felt's memory of its compression holds back
+    // (the felt's hysteresis: A. Stulov, "Hysteretic model of the grand
+    // piano hammer felt", JASA 97, 1995). The masses, 4.9, 2.97 and 2.2 g at C2, C4 and C7, and
     // the exponents and stiffnesses the fit starts from (2.3, 2.5 and 3.0;
     // 4.0e8, 4.5e9 and 1.0e12 N/m^p) are the set A. Chaigne and
     // A. Askenfelt give ("Numerical simulations of piano strings II",
@@ -613,9 +612,11 @@ void designStrings(Tables& t,int body) noexcept {
     // the fundamental to 10 kHz and the levels of their four dynamic layers:
     // felt 0.3 as stiff at middle C, softer than their line towards the
     // treble and stiffer towards the bass, the exponent 0.05 higher and
-    // falling a little down the bass, and a hysteresis time of 65
-    // microseconds at middle C, shorter up the scale, where a longer one
-    // lets a soft blow's felt lie on the string and damp it. A fit to the
+    // falling a little down the bass, and, in the limit of a memory far
+    // shorter than the contact, which the felt had until 2.28.0, a
+    // hysteresis time of 65 microseconds at middle C, shorter up the scale,
+    // where a longer one lets a soft blow's felt lie on the string and damp
+    // it (the memory's own time is below). A fit to the
     // first twenty partials alone left the loud bass 15 to 25 dB short above
     // 2 kHz.
     // Stulov's own measured hammers, as published, left the soft layers'
@@ -634,9 +635,43 @@ void designStrings(Tables& t,int body) noexcept {
     k.hammerStiffness=d.hammerStiffness*.084*std::exp(throughThree(i,std::log(4.0e8),std::log(4.5e9),std::log(1.0e12))
       +2.302585*(fromMiddle>0?-.0075:.0065)*fromMiddle)*std::pow(kept,-(steeper+d.hammerExpDelta))
       *std::pow(10.,.78*clamp((i-51)/36.,0,1));
-    k.hammerTau=d.hammerTauScale*2.6e-4*std::exp((fromMiddle>0?-.045:-.020)*fromMiddle);
+    // The grand's felt remembers its compression for 90 microseconds at
+    // middle C, less up the scale and never under 25, and from C2 down what
+    // 2.28.0 gave it (0.42 ms at C2, 0.57 ms at A0). 2.28.0's 260
+    // microseconds at middle C was a tenth or more of the contact on every
+    // key: the felt was still holding its compression when the hammer left,
+    // so the force met zero with a corner, and a corner's spectrum falls only
+    // 12 dB an octave. On the Salamander's C4 to F#6 at seven layers that
+    // stood the notes' first 0.3 s 9.5 dB over the recordings from 4 to 8 kHz
+    // and 13.5 dB from 8 to 16 kHz; with this memory and the core below, 2.0
+    // and 1.3 dB over (130 and 180 microseconds, with a deeper core still,
+    // left 2.5 to 7.9 dB over).
+    // Set against those recordings. From C2 down the long memory stands,
+    // where a third of it left the bass 5 dB short from 4 to 8 kHz and 15 dB
+    // short above; the floor keeps what it can of the top octave's second
+    // partials, already under the recordings' (README, Known gaps).
+    //
+    // The upright keeps 2.28.0's memory and core: on the Helsinki upright's
+    // recordings every score is best with them (partial levels 6.95 and
+    // 6.37 dB on the train and dev notes, against 8.30 and 8.94 with the
+    // grand's), because the long memory also makes the felt act stiffer,
+    // which its soft blows need. Set against those recordings.
+    const double belowMiddle=std::max(fromMiddle,-24.);
+    k.hammerTau=d.hammerTauScale*(d.upright?2.6e-4*std::exp((fromMiddle>0?-.045:-.020)*fromMiddle)
+      :fromMiddle>0?std::max(25e-6,.9e-4*std::exp(-.045*fromMiddle))
+      :.9e-4*std::exp(-.064*belowMiddle-.020*(fromMiddle-belowMiddle)));
     k.hammerEps=eps;
-    k.hammerCore=clamp(throughThree(i,1.45e-3,.68e-3,.75e-3),3.5e-4,2.2e-3);
+    // The compression at which the felt begins to stiffen onto its wooden
+    // core: thinner felt up the scale, so sooner. 2.28.0's, which the
+    // upright and the practice felt keep, is 0.68 mm at middle C and 0.75 mm
+    // at C7, which a loud blow passes (0.8 to 0.9 mm). The grand's is 1.0 mm
+    // at middle C and 0.85 mm at C7, and 2.28.0's 1.45 mm at C2: with the
+    // memory above and 2.28.0's core the Salamander's C4 to F#6 stood 5.2
+    // and 4.2 dB over the recordings from 4 to 8 and 8 to 16 kHz, and a
+    // 1.3 mm core at middle C (1.7 mm at C2) cost C3 to B3 1.4 dB of partial
+    // level at the middle layers. Set against those recordings.
+    k.feltCore=throughThree(i,1.45e-3,.68e-3,.75e-3);
+    k.hammerCore=d.upright?k.feltCore:throughThree(i,1.45e-3,1.0e-3,.85e-3);
     k.strike=clamp(throughThree(i,d.strike,d.strike,.0625),.05,.125);
     // Nor does the top keep it: from A6 the rise fades to none at C8 (2.24.0,
     // the owner's choice by ear against the recording). With the whole rise
@@ -1012,8 +1047,9 @@ void designBoard(Tables& t,int body){
       t.diffuse[mic][ch][part][k]=static_cast<float>(diffuse*heard[ch][part][k]);
       heard[ch][part][k]=direct[ch][part][k]+t.diffuse[mic][ch][part][k];}
     anchor[mic]*=1+spec.diffuse*spec.diffuse;
-    // Enforce the van Cittert-Zernike + Cook coherence phase ceiling
-    // across the full band, preserving modes already within [-held, +held].
+    // Asymmetric ribbed-wing modes naturally avoid rectangular odd/even cancellations
+    // across mid/high frequencies; only guard bass modes (<160 Hz) against out-of-phase
+    // cancellation on spaced pairs, keeping genuine 2D Rayleigh stereo phases above.
     const double spacing=norm(spec.position[0]-spec.position[1]);
     double reach=0;
     for(int a=0;a<=16;++a)for(int b=0;b<=16;++b){const Vec source{d.boardX*a/16,d.boardY*b/16,0};
@@ -1021,33 +1057,29 @@ void designBoard(Tables& t,int body){
     const double shared=spec.diffuseCoherence();
     const auto alike=[](double turns){return turns>1e-6?std::sin(turns)/turns:1.;};
     for(int k=0;k<t.modes;++k){
+      const double wLow=clamp((160.-t.modeHertz[k])/100.,0.,1.);
+      if(wLow<=0.)continue;
       const double wave=2*pi*t.modeHertz[k]/soundSpeed;
       double own=1,rooms=1;
       for(int ch=0;ch<2;++ch){const auto& room=t.diffuse[mic][ch];
         own*=std::hypot(heard[ch][0][k]-room[0][k],heard[ch][1][k]-room[1][k]);rooms*=std::hypot(room[0][k],room[1][k]);}
       const double cosine=(own*alike(wave*reach)+rooms*shared*alike(wave*spacing))/std::max(own+rooms,1e-300);
       const std::complex<double> l(heard[0][0][k],-heard[0][1][k]),r(heard[1][0][k],-heard[1][1][k]);
-      const double apart=std::arg(r*std::conj(l));
-      double held=std::acos(clamp(cosine,-1,1));
-      if(spacing>.05&&cosine<.25)held=mix(held,2.15,clamp((.25-cosine)/.25,0.,1.));
-      if(std::abs(apart)<=held)continue;
+      const double apart=std::arg(r*std::conj(l)),held=std::acos(clamp(cosine,-1,1));
       const double whole=(apart<0?-held:held)-apart,halves=std::round(whole/pi),least=whole-pi*halves;
       for(int ch=0;ch<2;++ch){
-        const double turn=ch?least/2+pi*halves:-least/2,c=std::cos(turn),sn=std::sin(turn);
+        const double turn=wLow*(ch?least/2+pi*halves:-least/2),c=std::cos(turn),sn=std::sin(turn);
         const auto rotate=[&](float (*gain)[maxModes]){const float a=gain[0][k],b=gain[1][k];
           gain[0][k]=static_cast<float>(a*c+b*sn);gain[1][k]=static_cast<float>(b*c-a*sn);};
         rotate(t.direct[mic][ch]);rotate(t.floor[mic][ch]);rotate(t.diffuse[mic][ch]);
         for(int stop=0;stop<lidStops;++stop)rotate(t.lid[stop][mic][ch]);
       }
     }
-    // Keep single-mode direct stereo L/R diffraction within +/-4.1 dB on spaced mics,
-    // conserving |L|^2 + |R|^2 modal power and L/R phase without disturbing diffuse radiation.
+    // Keep single-mode stereo L/R diffraction within +/-4.5 dB on spaced mics,
+    // conserving |L|^2 + |R|^2 modal power and L/R phase.
     if(mic!=micTube){
-      constexpr double maxLrRatio=1.60;
+      constexpr double maxLrRatio=1.68;
       for(int k=0;k<t.modes;++k){
-        for(int ch=0;ch<2;++ch)for(int part=0;part<2;++part)
-          direct[ch][part][k]=t.direct[mic][ch][part][k]+spec.floor*t.floor[mic][ch][part][k]
-                              +spec.lid*t.lid[lidStops-1][mic][ch][part][k];
         const std::complex<double> l(direct[0][0][k],direct[0][1][k]),r(direct[1][0][k],direct[1][1][k]);
         const double mL=std::abs(l),mR=std::abs(r),hi=std::max(mL,mR),lo=std::min(mL,mR);
         if(hi<=maxLrRatio*lo||hi<=1e-12)continue;
@@ -1581,6 +1613,10 @@ struct Piano::Impl {
     ab.woodBp=bandpassBiquad(woodHz,woodQ,sampleRate);
     ab.feltBp=bandpassBiquad(feltHz,feltQ,sampleRate);
     ab.woodGain=static_cast<float>(woodGain);ab.feltGain=static_cast<float>(feltGain);
+    // White noise through a band fixed in hertz carries power in proportion
+    // to the band over the rate, so the noise's gains (here and the felt's)
+    // take sqrt(rate/48 kHz): without it the bursts fell 2 to 3 dB at 96 kHz
+    // and 4.5 to 5.3 dB at 192 kHz.
     ab.airScale=static_cast<float>(airScale*std::sqrt(sampleRate/48000.));
     ab.envDecay=static_cast<float>(std::exp(-1./(std::max(decaySec,5e-4)*sampleRate)));
     if(!seed)seed=0x6d2b79f5u;
@@ -1961,7 +1997,8 @@ struct Piano::Impl {
     const double kInst=kRel/(1-eps);
     c.alpha=key.hammerTau>0?std::exp(-1/(rate*key.hammerTau)):0.;
     const double instScale=1-eps*(1-c.alpha),memScale=eps*c.alpha;
-    const double core=key.hammerCore*std::pow(10.,-.40*controls.hammer+1.2*controls.felt+(upright?0:.15*soft));
+    const double core=std::max(key.hammerCore,key.feltCore*std::pow(10.,1.2*controls.felt))
+      *std::pow(10.,-.40*controls.hammer+(upright?0:.15*soft));
     c.invCore=core>0?1/core:0.;
     c.exponent=key.hammerExponent;
     for(int j=0;j<3;++j){c.hist[j]=0;c.instant[j]=0;c.memory[j]=0;}
@@ -2506,7 +2543,6 @@ struct Piano::Impl {
       for(int feed=0;feed<2;++feed){
         if(feed==1&&mic!=micDistant)continue;
         const double gain=feed?1:even;
-        double zoneDirectSq[2][hfZones]{},zoneWeightSq[2][hfZones]{};
         for(int ch=0;ch<2;++ch){const int out=feed?roomOut+ch:2*mic+ch;
           for(int part=0;part<2;++part){
             const float* direct=t.direct[mic][ch][part];const float* floor=t.floor[mic][ch][part];const float* diffuse=t.diffuse[mic][ch][part];
@@ -2516,6 +2552,7 @@ struct Piano::Impl {
               goal[k]+=static_cast<float>(gain*(shade(shut,t.modeHertz[k])*(direct[k]+diffuse[k])+spec.floor*floor[k]
                                                 +spec.lid*(lidA[k]+(lidB[k]-lidA[k])*between)));
           }
+          double zoneDirectSq[hfZones]{},zoneWeightSq[hfZones]{};
           for(int p=0;p<points;++p){
             const auto add=[&](HfTap tap,double g,bool beside){
               if(tap.gain==0||g==0)return;
@@ -2529,7 +2566,7 @@ struct Piano::Impl {
             const double directGain=gain*(1-.85*shut);
             add(t.hfDirect[mic][ch][p],directGain,true);
             const double dg=directGain*t.hfDirect[mic][ch][p].gain,dg2=dg*dg;
-            for(int z=0;z<hfZones;++z){const double wz=t.hfZoneWeight[p][z];zoneDirectSq[ch][z]+=wz*wz*dg2;zoneWeightSq[ch][z]+=wz*wz;}
+            for(int z=0;z<hfZones;++z){const double wz=t.hfZoneWeight[p][z];zoneDirectSq[z]+=wz*wz*dg2;zoneWeightSq[z]+=wz*wz;}
             add(t.hfFloor[mic][ch][p],gain*spec.floor,true);
             add(t.hfLid[stop][mic][ch][p],gain*spec.lid*(1-between),true);
             add(t.hfLid[stop+1][mic][ch][p],gain*spec.lid*between,true);
@@ -2543,15 +2580,8 @@ struct Piano::Impl {
             setAir(2,t.airLid[stop][mic][cIn][p],gain*spec.lid*(1-between));
             setAir(3,t.airLid[stop+1][mic][cIn][p],gain*spec.lid*between);
           }
-        }
-        // Keep reverberant HF FDN drive isotropic across L/R capsules on stereo mics.
-        for(int ch=0;ch<2;++ch){const int out=feed?roomOut+ch:2*mic+ch;
-          for(int z=0;z<hfZones;++z){
-            const bool pairAvg=!feed&&mic!=micTube;
-            const double num=pairAvg?zoneDirectSq[0][z]+zoneDirectSq[1][z]:zoneDirectSq[ch][z];
-            const double den=pairAvg?zoneWeightSq[0][z]+zoneWeightSq[1][z]:zoneWeightSq[ch][z];
-            hfFdnGain[out][z]=static_cast<float>(den>0?std::sqrt(num/den):0.);
-          }
+          for(int z=0;z<hfZones;++z)
+            hfFdnGain[out][z]=static_cast<float>(zoneWeightSq[z]>0?std::sqrt(zoneDirectSq[z]/zoneWeightSq[z]):0.);
         }
       }
     }
@@ -3263,6 +3293,8 @@ struct Piano::Impl {
     }
     for(int p=0;p<points;++p)for(int s=0;s<frames;++s)sympRing[p][(sympAt+s)&(chunk-1)]=sympBack[p][s];
     sympAt=(sympAt+frames)&(chunk-1);
+    // Zero the whole ring, not just the delay line's length: its last
+    // chunk's samples would otherwise wait there and sound when it wakes.
     if(hasAirEmit)airTail=airSpan;
     airActive=hasAirEmit||airTail>0;
     if(airActive){

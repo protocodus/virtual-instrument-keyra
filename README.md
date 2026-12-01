@@ -51,6 +51,24 @@ committed; `Docs/decisions.md` records the verdicts. The
 
 ## Version history
 
+### 2.29.1 — 2026-12-01 — a gentler grand treble
+
+The grand's hammer felt forgets its compression sooner: 90 microseconds at
+middle C instead of 260, and less up the scale. Held as long as 2.28.0
+held it, the felt was still pushing when the hammer left the strings, and
+the treble's attack stood 9.5 dB over the Salamander recordings from 4 to
+8 kHz and 13.5 dB from 8 to 16 kHz on C4 to F#6; it now stands 2.0 and
+1.3 dB over. The felt's hard core sits deeper from middle C up (1.0 mm,
+0.68 before) so loud blows reach it later. On the Salamander notes the
+grand's partial levels, attack, early decay and noise all come closer than
+in 2.28.0 or 2.29.0 (partials 6.91 and 6.69 dB off on the train and dev
+notes, 2.29.0 6.88 and 6.81). The upright keeps 2.29.0's felt, which the
+Helsinki recordings favour on every score. Against 2.27.0 the top octave
+is still brighter on medium-loud blows (README, Known gaps).
+The hammers' and the action's noises now keep their level at every sample
+rate (at 192 kHz they had fallen about 5 dB), and the near-field air path
+no longer replays a stale fragment when it wakes.
+
 ### 2.29.0 — 2026-11-30 — 2D ribbed FEM soundboards, 4× Verlet contact & near-field air projection, and unified physical action mechanics
 
 Three foundational physical-modeling architecture upgrades across all five pianos (zero per-note fitting), verified against CTest (`13/13`) and the Salamander, Helsinki 1967 Upright, and Yamaha C3 benchmarks:
@@ -1346,8 +1364,10 @@ grand's). Every partial loses by the string's own damping, which rises with
 frequency, and by what the bridge takes from it.
 
 **Hammers.** A hammer is a mass on felt that stiffens as it is compressed and
-gives way while it is held: Stulov's hysteretic felt, in the limit of a
-memory far shorter than the contact, its hammers given at C2, C4 and C7 as
+gives way while it is held: Stulov's hysteretic felt, whose memory of its
+compression lasts, on a grand, 90 microseconds at middle C and less up the
+scale (2.28.0 gave it 260, which left the treble harsh; 2.29.1; the upright
+keeps 260, which its recordings favour), its hammers given at C2, C4 and C7 as
 Chaigne and Askenfelt's three are and carried across the keys (Stulov's own
 measured hammers were tried and left: their soft layers stood 20 dB too
 bright). The blow is solved against the motion it gives the string at the
@@ -1689,6 +1709,15 @@ against a full-range corpus. None of it is in the plug-in, and 2.0.0's model
 is written independently of it.
 
 ## Known gaps
+
+- **The top octave is brighter than 2.27.0's.** On the Salamander's C6 to
+  C7 at five layers, the first 0.3 s stands 4.8 dB over the recordings
+  from 8 to 16 kHz where 2.27.0 stood 2.0 dB under; at layers 9 to 13 F#6,
+  A6 and C7 stand 10 to 13 dB over. The felt's memory and core no longer
+  carry it: 2.29.0's finer contact solver adds about 2.3 dB of it, the high
+  soundboard network and its radiation 1.4 to 2 dB each. A felt exponent
+  0.15 steeper took it to 0.9 dB over and left every register's partials
+  further off (7.97 and 7.62 dB against 7.09 and 6.86), so it was not kept.
 
 - **Not fitted note by note.** The model is a description of a piano with a
   few constants set against recordings, and note by note it stands further

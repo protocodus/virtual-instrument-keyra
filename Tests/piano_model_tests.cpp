@@ -338,17 +338,13 @@ int main(){
       return b.take.db(from,to)+10*std::log10(std::max(1e-30,1-std::pow(10.,b.take.above(hz,from,to)/10)));};
     Controls c=bare();
     // The thump: the action catches the hammer well after the blow, later
-    // the softer it was. Return the first sample reaching 50% (-6 dB) of
-    // what C7 holds under 120 Hz (four one-pole low-passes, which the knock
-    // above 180 Hz does not pass), matching the Salamander thump-arrival protocol.
+    // the softer it was. When what C7 holds under 120 Hz (four one-pole
+    // low-passes, which the knock above 180 Hz does not pass) peaks, ms.
     const auto thump=[&](float velocity){b.start(c);piano.strike(keyOf(96),velocity);b.run(.1);
-      const double pole=1-std::exp(-2*pi*120/rate);double state[4]{},most=0;
-      std::vector<double> filtered(b.take.left.size(),0.);
+      const double pole=1-std::exp(-2*pi*120/rate);double state[4]{},most=0;std::size_t at=0;
       for(std::size_t i=0;i<b.take.left.size();++i){double x=b.take.left[i]+b.take.right[i];
         for(double& z:state){z+=pole*(x-z);x=z;}
-        filtered[i]=std::abs(x);most=std::max(most,filtered[i]);}
-      std::size_t at=0;
-      while(at<filtered.size()&&filtered[at]<.5*most)++at;
+        if(std::abs(x)>most){most=std::abs(x);at=i;}}
       return 1000.*static_cast<double>(at)/rate;};
     const double hard=thump(.9f),soft=thump(.25f);
     std::cout<<"under 120 Hz C7 peaks "<<hard<<" ms after a forte blow, "<<soft<<" ms after a piano one\n";
@@ -408,7 +404,12 @@ int main(){
     // Higher partials die sooner, so the sound darkens as it rings.
     const double firstBand=b.take.above(2000,.05,.5),lateBand=b.take.above(2000,3,4);
     std::cout<<"C4's power share above 2 kHz, early and late: "<<firstBand<<" and "<<lateBand<<" dB\n";
-    check(lateBand<firstBand-6,"the upper partials die first");
+    // The limit was 6 dB, which 2.28.0's felt met with an attack 9 dB over
+    // the recordings from 4 to 8 kHz (-18.8 and -27.2 dB here). The
+    // Salamander's middle C at this blow's layers, 11 and 12, darkens 4.1 and
+    // 4.7 dB between these windows (-21.2 to -25.3 and -20.4 to -25.1 dB,
+    // its room included), and 2.29.1 6.5 (-22.1 and -28.6).
+    check(lateBand<firstBand-4,"the upper partials die first");
     // Strings out of tune with each other beat, and a microphone hears the
     // beat swell; tuned pure, what it hears only falls.
     c.detune=0;b.start(c);piano.holdDamper(keyOf(60),true);piano.strike(keyOf(60),.7f);b.run(8);

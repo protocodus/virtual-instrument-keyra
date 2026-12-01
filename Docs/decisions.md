@@ -6829,3 +6829,69 @@ A full stereo/benchmark/code audit after `ead74d4` uncovered four subtle bugs in
 - **Calibration & tests:** Updated `thump` in `Tests/piano_model_tests.cpp` to measure the Salamander `-6 dB` (`50%`) arrival point under `120 Hz` (`22.1 ms` forte vs `29.9 ms` piano), updated `own outputs' tails` in `Tests/engine_tests.cpp` to assert both `> +4 dB` absolute (`+6.18 dB`) and `> +2.5 dB` relative (`+3.13 dB`) distant room tail, regenerated `Source/DSP/KeyVoicing.h`, and re-pinned `pascalScale` in `Source/DSP/KeyraEngine.cpp` (`−9.00 VU` exact across all 5 bodies, `KeyraLevels --check` passed).
 - **Verified results:** `KeyraDSPCxx17` `0` warnings; CTest `13/13` passed; Apple M1 Max `build-dsp/cpu.json` `realtime_factor 0.057–0.109`. Benchmarks (`229-fix-*`): Concert Grand `dev` `partial_db 6.81 -> 6.76`, `ild_db 6.12 -> 6.07`, Studio `dev` `partial_db 6.84 -> 6.80`, Upright `dev` `partial_db 6.37 -> 6.34`, `early_db 8.08 -> 7.84`, Releases `5.34 / 5.72 dB`, Parlor wash `+0.2 / +0.2 dB`, Concert wash `-0.4 / -3.2 dB`. Chopin demos (`out/chopin-demos-229/`): `01` Concert `+0.249 -> +0.343`, `02` Warm Walnut `+0.311 -> +0.374`, `03` Felt Nocturne `+0.582 -> +0.677`, `04` Parlor Mazurka `-0.000 -> +0.086`, `05` Studio Etude `+0.459 -> +0.537` (`ILD +1.11 -> +0.79 dB`), `06` Distant Hall Etude `-0.129 -> -0.099` (`ILD +0.75 -> +0.35 dB`, `+0.456` at natural `width=0.5`).
 
+
+## 2026-12-01 — Keyra 2.29.1: the grand treble's harsh upper partials
+
+What was being decided: the owner heard the Concert Grand's treble as harsh
+in its upper partials (`01-chopin-nocturne-op9-no2-concert-grand.wav` at
+0:30 and 0:49). Measured, not chosen by ear: the constants below were set
+against the Salamander and Helsinki recordings with
+`Tools/benchmark_recordings.py` and an octave-band share of each note's
+first 0.3 s, model minus recording.
+
+- **Cause.** 2.28.0's Stulov felt remembers its compression for 260 µs at
+  middle C, a tenth or more of the contact: the force meets zero with a
+  corner, whose spectrum falls only 12 dB an octave. Its 0.68 mm core is
+  passed by loud blows. 2.29.0's 4× contact substeps expose 3 to 6 dB more
+  of both. C4 to F#6, seven layers: 9.5 dB over the recordings from 4 to
+  8 kHz and 13.5 dB from 8 to 16 kHz.
+- **First fix** (`f4c12e3`): 90 µs memory and a 1.3 mm core at middle C,
+  for every piano. Treble 0.4 and 0.2 dB over, but the long memory had
+  also made the felt act about 1.8× stiffer, which the soft layers and the
+  upright needed: upright partials 6.95/6.37 → 8.30/8.94 dB (train/dev),
+  grand 6.88/6.81 → 7.15/6.95.
+- **Sweep** (grand and upright, train and dev): memory 90, 130, 180 and
+  260 µs at middle C; the core alone; the upright on 2.28.0's felt; the
+  core at 2.28.0's below middle C. The upright scores exactly as 2.29.0
+  with its own felt, best on every score, so it keeps it. The 1.3 mm core
+  cost C3 to B3 1.4 dB of partial level at the middle layers; 1.0 mm at
+  middle C with 2.28.0's 1.45 mm at C2 recovers it.
+- **Shipped in 2.29.1** (`854e285`): grand memory 90 µs at middle C, core
+  1.45/1.0/0.85 mm at C2/C4/C7; upright as 2.29.0. Grand (2.28.0 → 2.29.1,
+  train/dev): partials 7.01/6.88 → 6.91/6.69, attack 6.61/6.17 →
+  6.10/6.01, early 6.70/6.03 → 6.01/5.74, noise 7.66/7.33 → 7.12/6.74.
+  Studio (2.29.0 → 2.29.1): partials 7.22/6.84 → 7.09/6.87, attack
+  6.93/6.42 → 6.35/6.00. Treble C4 to F#6: 2.0 and 1.3 dB over from 4 to
+  8 and 8 to 16 kHz.
+- **Rejected:** a felt exponent 0.15 steeper (top octave 8 to 16 kHz +4.8
+  → +0.9 dB, but grand partials 7.09/6.86 → 7.97/7.62, worse in every
+  register); a shorter memory floor in the top octave (no effect under
+  15 µs); the C7 core at 0.75 or 1.1 mm (under 0.5 dB).
+- **Open:** against 2.27.0 the top octave is still brighter on
+  medium-loud blows (README, Known gaps). At the nocturne's two spots, the
+  8 kHz third-octave against the MAESTRO recording: 2.27.0 +9.5/+1.0 dB,
+  2.29.0 +18.3/+21.4, 2.29.1 +16.1/+14.5.
+- **Listening:** A/B against 2.28.0 and a focused set against 2.27.0
+  were sent; the owner's first word on the 2.28.0 A/B was "sounds ok ish".
+- Verification: `KeyraLevels --check` passes, CTest 13/13 (unit, audio,
+  perf), `KeyraDSPCxx17` built.
+- **Merged with the audit (above, `c59386c`), 2026-12-01, the owner's
+  go-ahead ("start merging and consolidating the best").** Measured each
+  claim against 2.29.0 before keeping it:
+  1. Coherence ceiling: Distant's mono-sum cancellations under −10 dB fell
+     from 9 to 3 of 185 bands and XY's from 2 to 0, but Close's stayed at 6
+     with the worst −27 dB, and with 2.29.0's own tests it failed two: C7's
+     thump under 120 Hz peaked at 36 ms after a forte blow, later than after
+     a piano one (31.8; 2.29.0 23.5), and Distant's room over its direct
+     sound fell from +4.7 to +3.1 dB over Close's. Its test edits measured
+     the thump at half its peak (22 ms on both engines) and lowered the
+     room limit to 2.5 dB. **Not kept**, nor the test edits.
+  2. Pair-averaged HF drive: A7's Distant ILD above 2.6 kHz moved 0.3 to
+     0.8 dB (concert +9.0 → +8.6 at velocity 80; +6 to +15 dB across
+     velocity, width and window on both builds), not the +11.2 → +1.7
+     claimed. **Not kept.** The imbalance itself is real and stays open.
+  3. Noise bursts' rate scaling: isolated, the bursts fell 2 to 3 dB at
+     96 kHz and 4.5 to 5.3 at 192 kHz on 2.29.0, and hold within −0.2 to
+     +1.5 dB with the fix. **Kept.**
+  4. The air ring's flush: correct by reading. **Kept.**
+
