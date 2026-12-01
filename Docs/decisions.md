@@ -6910,3 +6910,76 @@ first 0.3 s, model minus recording.
   - Benchmarks (`7b38fef → after`, held-out `dev`): Grand (`156`) partials `6.69 → 6.70 dB`, tuning `2.65 → 2.60 c`, decay `3.40 → 3.32 dB/s`, `ild_db` `6.12 → 5.34 dB` (`-0.78 dB`), `icc` `0.197 → 0.196`; Upright (`21`) `ild_db` `5.78 → 5.10 dB` (`-0.68 dB`); Studio (`156`) partials `6.87 → 6.85 dB`, decay `3.98 → 3.96 dB/s`, `ild_db` `5.19 → 6.59 dB`. Releases (`22/4`) `5.38 / 5.83 dB`; pedal wash Parlor `-0.6 / -1.7 dB` (`train/dev`), Concert `-0.8 / -3.4 dB`.
   - Refreshed Chopin demos `out/chopin-demos-229/01..06*.wav` and RMS-matched A/B pairs in `out/chopin-demos-229/ab-2291-stereo-fix/`.
 
+
+## 2026-12-01 — Passive one-sample open-string loop and Studio preset voicing
+
+Verified and executed on `main` (`0d8a83c`); final reports are in
+`out/bench/2292-final-*` and pre-revert Task 4 reports in `out/bench/2292-arch-*`
+(local, not tracked).
+
+- **The `NaN`.** With A4 at 300 Hz, a Baby Grand under the pedal at
+  Sympathetic 1 grew to `NaN` at 4.44 s. The plug-in's own tuning range,
+  415 to 466 Hz, does not reach it. At rest, the open strings' truncated
+  modes push the bridge the way it went: a negative spring. The frame path
+  subtracted it and the bridge path did not, so only the travel's 8 Hz leak
+  held it. A one-sample delay alone made it worse (+479 /s in a small
+  synthetic loop); a high-pass was not needed.
+- **Shipped, the loop (`Source/DSP/PianoModel.cpp`).** The force returned to
+  the bridge leaves that spring out (`followBridgeBack`) and arrives one sample
+  late (`bridgeBack`), not 32 (`sympRing` removed), integrated in a four-keys-abreast
+  SIMD bank loop. Each mode returns no more than it already lost to the bridge,
+  in place of the fitted `sympMutual` (0.10). A bend rescales what it returns:
+  an open C5 fades at 6.46/6.46/6.45 dB/s unbent, an octave down and an octave
+  up (before that fix it was 10.9 down and 4.2 up; 2.29.1 was 6.2/6.9/6.4).
+  Nothing feeds `voices[]`: a key's motion is already its voice plus its bank,
+  and bridge motion would count twice.
+- **Stability.** There were no growing poles in 2,250 unbent and 4,500 bent
+  settings (an octave each way; five pianos, 44.1 to 192 kHz, Tuning 300 to
+  600), and 20 exact whole-system solves (2,952 to 3,012 states, slowest pole
+  -0.114 /s). Eleven 20 s engine runs stayed finite and decayed.
+- **Open: the spring is still heard.** Taking it out of the radiated pull
+  too moves `Sympathetic reaches a sounding note` from -14.3 to -34.0 dB
+  (limit -21). In 2.29.1 that reading is almost all C3's own fundamental
+  (131 Hz), fading with the note; the rest is real ringing, left unchanged
+  with the existing test. The duplex strings' static pull is also still there
+  (1.1 dB of their answer to C6 in the rejected transfer build).
+- **Rejected: transfer mobility between bridge points.** Each bridge point
+  moves alone, so a string an octave away gets no bridge drive, only the
+  frame's. A 16 x 16 matrix from the FEM modes, with each board's first mode
+  in place of the 8 Hz leak, restored the missing C3-A4 pedal lift: train
+  0.5-1.5 / 1.5-3 / 3-6 s Parlor +2.5/+4.0/+7.0 dB and Concert +1.7/+5.8/+7.7,
+  against +2.3/+4.6/+5.5 in the recordings (shipped: ~0 dB). It overshot in
+  late tails, shrank 150-300 Hz error by only 2.16/2.22 dB (limit 3), and
+  pushed 4/16 Parlor and 3/16 Concert band-windows more than 1 dB worse
+  (one flat frequency-independent matrix is too broad; a frequency-dependent
+  transfer solve is the natural next step). Patch and wash reports are kept in
+  `out/bench/2292-arch-rejected-task3`.
+- **Reverted: the `ka = 1` dipole rule.** Replacing `50/65/80/90/62 Hz` with
+  area-derived `79.5/95.2/110.1/94.7/90.9 Hz` (`out/bench/2292-arch-*`) caused
+  17 regressions on Grand (`noise_db` train/dev +0.30/+0.22, F#3/A3 ~+2 dB
+  worse, `level_db` +0.12/+0.14) and 14 on Studio (`noise_db` +0.39/+0.28,
+  `early_db` +0.19/+0.20). Reverted cleanly to `50/65/80/90/62 Hz` in
+  `PianoModel.cpp`, `solve_ribbed_boards.py`, `RibbedBoardData.h`,
+  `KeyVoicing.h`, and `KeyraEngine.cpp`, eliminating every regression.
+- **Rejected: a lower HF corner or softer Studio design.** Mean 4-16 kHz error
+  on 76 train notes (Concert/Studio) was 5.07/4.67 at 6000 Hz, 4.94/4.57 at
+  5000, 4.87/4.53 at 4500, and 4.82/4.47 at 4000, while C7+ second partials
+  dropped 0.80/0.90 to 1.94/2.14 dB (limit 0.5). Softer Studio design
+  (1.20/+0.02) dropped C7+ 2nd partials 0.81 dB and fell under +1.5 dB over
+  Parlor (+1.29). Instead, the Studio Grand preset's `hammer` moved from
+  `0.3f` to `0.f` in `Source/DSP/KeyraPresets.h` (train error 5.93 -> 4.62;
+  removed "with harder hammers" in `Docs/guide/user-guide.md`).
+- **Tests (`Tests/piano_model_tests.cpp`).** No existing limit changed. Added
+  slack-string stability (11 cases at `Tuning = 300 Hz`; 2.29.1 fails 7),
+  octave bend fade invariance, block-size invariance (1/17/32/256 with inside-chunk
+  events), and `Sympathetic 1 -> 0` click/decay invariance under a ringing chord.
+- **Final Verification (`out/bench/2292-final-*` vs `2291-stereo-*`):**
+  - `KeyraDSPCxx17`: 0 warnings. `KeyraLevels --check`: all checks passed
+    (5 bodies, 13 presets with Studio `-9.11 VU`, 40 voiced scales). CTest: 13/13 pass.
+  - Grand (`156 dev`): partials `6.70 -> 6.69`, decay `3.32 -> 3.29`, **0 regressions**.
+  - Studio (`156 dev`): partials `6.85 -> 6.85`, decay `3.96 -> 3.97`, **0 regressions**.
+  - Upright (`137 train / 21 dev`): partials `6.96/6.48 -> 6.96/6.48`, decay `4.59/4.68 -> 4.59/4.68`, **0 regressions**.
+  - Releases (`22 train / 4 dev`): `5.38 -> 5.37` dB / `5.83 -> 5.76` dB.
+  - Pedal wash: Parlor `-0.9 / -1.5 dB` (`train/dev`), Concert `-0.8 / -3.4 dB`.
+  - Refreshed 6 Chopin demos (`out/chopin-demos-229/01..06*.wav`) and RMS-matched
+    `2.24.0 vs current` A/B pairs in `out/chopin-demos-229/ab-2240-vs-current/`.

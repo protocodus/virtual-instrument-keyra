@@ -96,7 +96,7 @@ five pianos as built come first, then the special versions, piano by piano.
 | Preset | What it is |
 | --- | --- |
 | Concert Grand | The concert grand as built, close pair, lid open, in a recital room |
-| Studio Grand | The studio grand with harder hammers, close and XY, in a studio's live room |
+| Studio Grand | The studio grand, close and XY, in a studio's live room |
 | Parlor Grand | The parlor grand as built, close pair, lid open, in a parlor |
 | Baby Grand | The baby grand, close and XY, in a living room |
 | Upright | The upright as kept at home: slightly aged strings, a little more detune |

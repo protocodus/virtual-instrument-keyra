@@ -821,6 +821,94 @@ int main(){
      const double early=b.take.db(.4,1.4),late=b.take.db(3.0,4.2);
      std::cout<<"10-note ff chord under full mutual coupling: early="<<early<<" dB, late="<<late<<" dB\n";
      check(b.take.finite()&&late<early-3.0,"extreme mutual coupling decays monotonically and remains finite");}
+    // At rest an open string's modes push the bridge on the way it went: a
+    // negative spring, which the bank takes off a near end's drive but through
+    // 2.29.1 left in what the bridge's own travel gave back. With the strings
+    // slackened to A4 = 300 Hz a Baby Grand under the pedal at Sympathetic 1
+    // grew on a real pole (17 to 41 a second) to NaN at 4.44 s. The reference
+    // leaves out the attack, so that a slow growth shows.
+    {struct Case {Body body;double sr;float pedal,bend;};
+     const Case cases[]{{Body::concertGrand,48000,1,0},{Body::parlorGrand,48000,1,0},{Body::babyGrand,48000,1,0},
+       {Body::upright,48000,1,0},{Body::studioGrand,48000,1,0},{Body::babyGrand,44100,1,0},{Body::babyGrand,192000,1,0},
+       {Body::babyGrand,48000,1,2},{Body::babyGrand,48000,1,-2},{Body::babyGrand,48000,.6f,0},{Body::babyGrand,48000,.45f,2}};
+     for(const Case& at:cases){
+       if(at.sr!=rate)piano.prepare(at.sr);
+       Controls c=bare();c.body=at.body;c.sympathetic=1;c.tuning=300;
+       piano.setControls(c);piano.reset();piano.setPedal(1);piano.strike(keyOf(48),1.f);
+       const int half=static_cast<int>(at.sr/2);
+       std::vector<float> l(half),r(half);
+       double early=0,late=0;bool finite=true;
+       for(int h=0;h<12;++h){
+         if(h==2)piano.setPedal(at.pedal);
+         if(h==4)piano.setBend(at.bend);
+         piano.process(l.data(),r.data(),half);
+         double level=0;
+         for(int i=0;i<half;++i){finite=finite&&std::isfinite(l[i])&&std::isfinite(r[i]);
+           level+=static_cast<double>(l[i])*l[i]+static_cast<double>(r[i])*r[i];}
+         if(h==1||h==2)early+=level;
+         if(h>=10)late+=level;}
+       piano.setBend(0);
+       std::cout<<"slack open strings (A4 = 300 Hz), body "<<static_cast<int>(at.body)<<" at "<<at.sr<<" Hz, pedal "<<at.pedal<<", bend "<<at.bend
+                <<": "<<10*std::log10(late/(early+1e-30)+1e-30)<<" dB from 0.5-1.5 s to 5-6 s\n";
+       check(finite&&late<early,"slack open strings stay finite and decay under the pedal");
+       if(at.sr!=rate)piano.prepare(rate);
+     }}
+    // A bend moves an open string's pitch alone: what it gives the bridge
+    // back, and so how fast it fades, stays. 2.29.1 fades at 6.9 and 6.4
+    // dB/s an octave down and up, where it fades at 6.2 unbent.
+    {const double c5=piano.report(Body::concertGrand,keyOf(72)).hertz;
+     const auto fades=[&](float bend){
+       Controls c=bare();c.sympathetic=.5f;
+       b.start(c);piano.setBend(bend);b.run(.05);piano.holdDamper(keyOf(72),true);piano.knockBridge(keyOf(72),.2f);b.run(2.2);
+       const double hz=b.take.pitch(c5*std::pow(2.,bend/12.),.5,2.,30);
+       const double fall=(b.take.tone(hz,.4,1.)-b.take.tone(hz,1.5,2.1))/1.1;
+       piano.setBend(0);return fall;};
+     const double still=fades(0),down=fades(-12),up=fades(12);
+     std::cout<<"an open C5 fades at "<<still<<" dB/s, bent an octave down "<<down<<", up "<<up<<'\n';
+     check(std::abs(down-still)<1.2&&std::abs(up-still)<1.2,"a bend leaves how fast an open string fades");}
+    // The open strings answer each other from sample to sample, so the host's
+    // blocks cannot change what they say, and turning Sympathetic off while
+    // they ring leaves nothing going round.
+    {const auto chord=[&](int block){
+       Controls c=bare();c.body=Body::babyGrand;c.sympathetic=1;c.duplex=1;
+       piano.setControls(c);piano.reset();piano.setPedal(1);
+       for(int m:{36,48,55,64,79})piano.strike(keyOf(m),.8f);
+       std::vector<float> l(24000),r(24000);
+       // Later events fall inside chunks, not at their edges.
+       const int events[]{5003,9001,14011,24000};int next=0;
+       for(int at=0;at<24000;){
+         if(at==events[next]){
+           if(next==0)piano.strike(keyOf(60),.9f);
+           else if(next==1)piano.setPedal(.5f);
+           else piano.setBend(1);
+           ++next;}
+         const int n=std::min(block,events[next]-at);
+         piano.process(l.data()+at,r.data()+at,n);at+=n;}
+       piano.setBend(0);
+       l.insert(l.end(),r.begin(),r.end());return l;};
+     const auto whole=chord(256);
+     for(int block:{1,17,32}){const auto cut=chord(block);
+       double diff=0,all=0;
+       for(std::size_t i=0;i<whole.size();++i){diff=std::max(diff,std::abs(static_cast<double>(cut[i])-whole[i]));all=std::max(all,std::abs(static_cast<double>(whole[i])));}
+       std::cout<<"open strings in blocks of "<<block<<" against 256: "<<diff/all<<" of the peak apart\n";
+       check(diff==0,"the open strings sound the same in any block size");}
+     // Against the same chord left alone: the steepest step in 10 ms before
+     // and after depends on where C2's 15 ms period falls (0.74 to 1.11
+     // between them with nothing turned, at five moments). What the turn adds
+     // is 25 to 28 dB under the chord's own steps, in 2.29.1 as here.
+     const auto turned=[&](bool off){
+       Controls c=bare();c.body=Body::babyGrand;c.sympathetic=1;
+       b.start(c);piano.setPedal(1);
+       for(int m:{36,48,55,64,79})piano.strike(keyOf(m),.8f);
+       b.run(1);if(off){c.sympathetic=0;piano.setControls(c);}b.run(2);return b.take;};
+     const Take alone=turned(false),off=turned(true);
+     double added=0,steps=0;
+     for(std::size_t i=off.at(1)+1;i<off.at(1.01);++i){
+       const double own=static_cast<double>(alone.left[i])-alone.left[i-1];
+       added=std::max(added,std::abs(static_cast<double>(off.left[i])-off.left[i-1]-own));steps=std::max(steps,std::abs(own));}
+     const double click=20*std::log10((added+1e-30)/(steps+1e-30)),fall=off.db(1.1,1.5)-off.db(2.5,2.9);
+     std::cout<<"Sympathetic 1 to 0 under a chord: adds a step "<<click<<" dB to the chord's own, then falls "<<fall<<" dB\n";
+     check(off.finite()&&click<-20&&fall>0,"turning Sympathetic off under a ringing chord neither clicks nor feeds back");}
     // 3. Upright register-dependent two-slope damper release: both damp >10 dB, bass C2 settles slower than treble C5.
     {const auto measureRelease=[&](int midi){
        Controls c=bare();c.body=Body::upright;c.room=0;

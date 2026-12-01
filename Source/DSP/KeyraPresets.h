@@ -34,7 +34,7 @@ struct Preset {
 };
 inline constexpr std::array<Preset, 13> factoryPresets {{
     { "Concert Grand", model::Body::concertGrand, 0.f, 0.f, .3f, 1.f, .5f, 1.f, .5f, .5f, .5f, { 1.f, 0.f, 0.f, 0.f }, .6f, .75f, 0.f },
-    { "Studio Grand", model::Body::studioGrand, .3f, 0.f, .25f, 1.f, .45f, 1.f, .4f, .35f, .5f, { .9f, .45f, 0.f, 0.f }, .3f, .6f, 0.f },
+    { "Studio Grand", model::Body::studioGrand, 0.f, 0.f, .25f, 1.f, .45f, 1.f, .4f, .35f, .5f, { .9f, .45f, 0.f, 0.f }, .3f, .6f, 0.f },
     { "Parlor Grand", model::Body::parlorGrand, 0.f, 0.f, .3f, 1.f, .5f, 1.f, .5f, .5f, .5f, { 1.f, 0.f, 0.f, 0.f }, .2f, .75f, 0.f },
     { "Baby Grand", model::Body::babyGrand, .1f, .15f, .35f, 1.f, .5f, 1.f, .5f, .5f, .5f, { .72f, .54f, 0.f, 0.f }, .15f, .75f, 0.f },
     { "Upright", model::Body::upright, 0.f, .2f, .4f, 1.f, .5f, 1.f, .5f, .5f, 0.f, { 1.f, 0.f, 0.f, 0.f }, .15f, .75f, 0.f },
