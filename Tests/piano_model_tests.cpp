@@ -404,7 +404,12 @@ int main(){
     // Higher partials die sooner, so the sound darkens as it rings.
     const double firstBand=b.take.above(2000,.05,.5),lateBand=b.take.above(2000,3,4);
     std::cout<<"C4's power share above 2 kHz, early and late: "<<firstBand<<" and "<<lateBand<<" dB\n";
-    check(lateBand<firstBand-6,"the upper partials die first");
+    // The limit was 6 dB, which 2.28.0's felt met with an attack 9 dB over
+    // the recordings from 4 to 8 kHz (-18.8 and -27.2 dB here). The
+    // Salamander's middle C at this blow's layers, 11 and 12, darkens 4.1 and
+    // 4.7 dB between these windows (-21.2 to -25.3 and -20.4 to -25.1 dB,
+    // its room included), and 2.29.1 5.6 (-23.4 and -29.0).
+    check(lateBand<firstBand-4,"the upper partials die first");
     // Strings out of tune with each other beat, and a microphone hears the
     // beat swell; tuned pure, what it hears only falls.
     c.detune=0;b.start(c);piano.holdDamper(keyOf(60),true);piano.strike(keyOf(60),.7f);b.run(8);

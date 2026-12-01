@@ -493,7 +493,7 @@ struct KeyData {
   int strings=1,partials=1;
   bool wound=false;
   double hertz=0,length=0,tension=0,density=0,inharmonicity=0,impedance=0,strike=0;
-  double hammerMass=0,hammerStiffness=0,hammerExponent=0,hammerTau=0,hammerEps=0,hammerCore=0;
+  double hammerMass=0,hammerStiffness=0,hammerExponent=0,hammerTau=0,hammerEps=0,hammerCore=0,feltCore=0;
   double topRise=0;            // the top velocities' extra speed on this key (hammerSpeed)
   double stretchCents=0;
   double loss1=0,loss2=0,loss3=0; // the string's own losses: loss1 + loss2 f/kHz + loss3 w^2, 1/s
@@ -597,10 +597,9 @@ void designStrings(Tables& t,int body) noexcept {
     k.young=steelYoung*pi*core*core/4;
     k.impedance=std::sqrt(k.tension*k.density);
     // The hammers are a mass on felt that stiffens as it is compressed,
-    // F = K x^p, with a force against the rate of compression beside it (the
-    // felt's hysteresis in the limit of a memory far shorter than the
-    // contact: A. Stulov, "Hysteretic model of the grand piano hammer felt",
-    // JASA 97, 1995). The masses, 4.9, 2.97 and 2.2 g at C2, C4 and C7, and
+    // F = K x^p, less what the felt's memory of its compression holds back
+    // (the felt's hysteresis: A. Stulov, "Hysteretic model of the grand
+    // piano hammer felt", JASA 97, 1995). The masses, 4.9, 2.97 and 2.2 g at C2, C4 and C7, and
     // the exponents and stiffnesses the fit starts from (2.3, 2.5 and 3.0;
     // 4.0e8, 4.5e9 and 1.0e12 N/m^p) are the set A. Chaigne and
     // A. Askenfelt give ("Numerical simulations of piano strings II",
@@ -613,9 +612,11 @@ void designStrings(Tables& t,int body) noexcept {
     // the fundamental to 10 kHz and the levels of their four dynamic layers:
     // felt 0.3 as stiff at middle C, softer than their line towards the
     // treble and stiffer towards the bass, the exponent 0.05 higher and
-    // falling a little down the bass, and a hysteresis time of 65
-    // microseconds at middle C, shorter up the scale, where a longer one
-    // lets a soft blow's felt lie on the string and damp it. A fit to the
+    // falling a little down the bass, and, in the limit of a memory far
+    // shorter than the contact, which the felt had until 2.28.0, a
+    // hysteresis time of 65 microseconds at middle C, shorter up the scale,
+    // where a longer one lets a soft blow's felt lie on the string and damp
+    // it (the memory's own time is below). A fit to the
     // first twenty partials alone left the loud bass 15 to 25 dB short above
     // 2 kHz.
     // Stulov's own measured hammers, as published, left the soft layers'
@@ -634,9 +635,37 @@ void designStrings(Tables& t,int body) noexcept {
     k.hammerStiffness=d.hammerStiffness*.084*std::exp(throughThree(i,std::log(4.0e8),std::log(4.5e9),std::log(1.0e12))
       +2.302585*(fromMiddle>0?-.0075:.0065)*fromMiddle)*std::pow(kept,-(steeper+d.hammerExpDelta))
       *std::pow(10.,.78*clamp((i-51)/36.,0,1));
-    k.hammerTau=d.hammerTauScale*2.6e-4*std::exp((fromMiddle>0?-.045:-.020)*fromMiddle);
+    // The felt's memory lasts 90 microseconds at middle C, shorter up the
+    // scale and never under 25, and from C2 down what 2.28.0 gave it (0.42 ms
+    // at C2, 0.57 ms at A0). 2.28.0's memory was 260 microseconds at middle
+    // C, a tenth or more of the contact on every key: the felt was still
+    // holding its compression when the hammer left, so the force met zero
+    // with a corner, and a corner's spectrum falls only 12 dB an octave. On
+    // the Salamander's C4 to F#6 at seven layers that stood the notes' first
+    // 0.3 s 9.5 dB over the recordings from 4 to 8 kHz and 13.5 dB from 8 to
+    // 16 kHz (2.27.0, on the short-memory fit above: 1.5 dB over and 4.2 dB
+    // under). Set against those recordings, with the core below: 0.4 and
+    // 0.2 dB over. From C2 down the long memory stands, where a third of it
+    // left the bass 5 dB short from 4 to 8 kHz and 15 dB short above; the
+    // floor keeps what it can of the top octave's second partials, already
+    // under the recordings' (README, Known gaps).
+    const double belowMiddle=std::max(fromMiddle,-24.);
+    k.hammerTau=d.hammerTauScale*(fromMiddle>0?std::max(25e-6,.9e-4*std::exp(-.045*fromMiddle))
+      :.9e-4*std::exp(-.064*belowMiddle-.020*(fromMiddle-belowMiddle)));
     k.hammerEps=eps;
-    k.hammerCore=clamp(throughThree(i,1.45e-3,.68e-3,.75e-3),3.5e-4,2.2e-3);
+    // The compression at which the felt begins to stiffen onto its wooden
+    // core: thinner felt up the scale, so sooner. 2.28.0 had 0.68 mm at
+    // middle C and 0.75 mm at C7, which a loud blow passes (0.8 to 0.9 mm):
+    // with the memory above and that core the Salamander's two loudest layers
+    // of C4 to F#6 stood 5 dB over the recordings from 4 to 16 kHz; with
+    // this one 3 dB over to 8 kHz and level above. Set against those
+    // recordings.
+    k.hammerCore=clamp(throughThree(i,1.7e-3,1.3e-3,.85e-3),3.5e-4,2.2e-3);
+    // Where the practice felt begins to stiffen before the control deepens
+    // it: 2.28.0's core. No recording here has the felt down, so its sound
+    // stays as it was (with the core above the Felt Upright preset played
+    // 2.9 dB quieter).
+    k.feltCore=throughThree(i,1.45e-3,.68e-3,.75e-3);
     k.strike=clamp(throughThree(i,d.strike,d.strike,.0625),.05,.125);
     // Nor does the top keep it: from A6 the rise fades to none at C8 (2.24.0,
     // the owner's choice by ear against the recording). With the whole rise
@@ -1958,7 +1987,8 @@ struct Piano::Impl {
     const double kInst=kRel/(1-eps);
     c.alpha=key.hammerTau>0?std::exp(-1/(rate*key.hammerTau)):0.;
     const double instScale=1-eps*(1-c.alpha),memScale=eps*c.alpha;
-    const double core=key.hammerCore*std::pow(10.,-.40*controls.hammer+1.2*controls.felt+(upright?0:.15*soft));
+    const double core=std::max(key.hammerCore,key.feltCore*std::pow(10.,1.2*controls.felt))
+      *std::pow(10.,-.40*controls.hammer+(upright?0:.15*soft));
     c.invCore=core>0?1/core:0.;
     c.exponent=key.hammerExponent;
     for(int j=0;j<3;++j){c.hist[j]=0;c.instant[j]=0;c.memory[j]=0;}
