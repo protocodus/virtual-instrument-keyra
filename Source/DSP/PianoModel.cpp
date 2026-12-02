@@ -100,6 +100,23 @@ Rng seeded(int a,int b,int c=0) noexcept {
 double clamp(double x,double lo,double hi) noexcept {return x<lo?lo:x>hi?hi:x;}
 float clampf(float x,float lo,float hi) noexcept {return x!=x?lo:x<lo?lo:x>hi?hi:x;}
 double mix(double a,double b,double t) noexcept {return a+(b-a)*t;}
+#if defined(__clang__) || defined(__GNUC__)
+#define KEYRA_FORCE_INLINE __attribute__((always_inline)) inline
+KEYRA_FORCE_INLINE double fastAbs(double x) noexcept {return __builtin_fabs(x);}
+KEYRA_FORCE_INLINE float fastAbsf(float x) noexcept {return __builtin_fabsf(x);}
+KEYRA_FORCE_INLINE double fastSqrt(double x) noexcept {
+#if defined(__has_builtin) && __has_builtin(__builtin_elementwise_sqrt)
+  return __builtin_elementwise_sqrt(x);
+#else
+  return __builtin_sqrt(x);
+#endif
+}
+#else
+#define KEYRA_FORCE_INLINE inline
+inline double fastAbs(double x) noexcept {return std::abs(x);}
+inline float fastAbsf(float x) noexcept {return std::abs(x);}
+inline double fastSqrt(double x) noexcept {return std::sqrt(x);}
+#endif
 // The width of felt on the string, metres (the keys' shape, below).
 double feltWidth(int key) noexcept {return mix(.008,.003,key/87.);}
 // The sum of a[k] b[k] in eight strands: summed in order, every add waits for
@@ -1541,7 +1558,7 @@ struct Piano::Impl {
   // The board's low band under the bridge: the same travel leaked under the
   // board's first mode instead, less the plate's, moves every point.
   double crossTravel[points]{},crossLeak=1,crossIn=0,crossOut=0,duplexTravel[points]{},duplexLeak=1;
-  alignas(16) float cross[points][points]{};
+  float cross[points][points]{};
   double bankCross[keyCount]{};
   double frameAt[points]{};  // where the string ends' travel on the frame stood
   // Sympathetic, eased to over 5 ms: twice the control.
@@ -1696,18 +1713,18 @@ struct Piano::Impl {
       for(bool& was:computed)was=false;
     }
     void flushTiny(int modes,float still) noexcept {
-      for(int k=0;k<modes;++k)if(std::abs(boardRe[k])+std::abs(boardIm[k])<still)boardRe[k]=boardIm[k]=0;
-      for(auto& point:highpass)for(auto& stage:point){if(std::abs(stage.z1)<still)stage.z1=0;if(std::abs(stage.z2)<still)stage.z2=0;}
-      for(auto& zone:hfInputHp)for(auto& stage:zone){if(std::abs(stage.z1)<still)stage.z1=0;if(std::abs(stage.z2)<still)stage.z2=0;}
-      for(auto& point:besideFilter)for(auto& stage:point){if(std::abs(stage.z1)<still)stage.z1=0;if(std::abs(stage.z2)<still)stage.z2=0;}
-      for(auto& stage:lfHp){if(std::abs(stage.z1)<still)stage.z1=0;if(std::abs(stage.z2)<still)stage.z2=0;}
-      for(auto& stage:lfLp){if(std::abs(stage.z1)<still)stage.z1=0;if(std::abs(stage.z2)<still)stage.z2=0;}
-      for(float& x:roomState)if(std::abs(x)<still)x=0;
-      for(float& x:roomIn)if(std::abs(x)<still)x=0;
-      for(float& x:earlyShelfIn)if(std::abs(x)<still)x=0;
-      for(float& x:earlyShelfState)if(std::abs(x)<still)x=0;
-      for(float& x:hfIn)if(std::abs(x)<still)x=0;
-      for(float& x:hfState)if(std::abs(x)<still)x=0;
+      for(int k=0;k<modes;++k)if(fastAbsf(boardRe[k])+fastAbsf(boardIm[k])<still)boardRe[k]=boardIm[k]=0;
+      for(auto& point:highpass)for(auto& stage:point){if(fastAbs(stage.z1)<still)stage.z1=0;if(fastAbs(stage.z2)<still)stage.z2=0;}
+      for(auto& zone:hfInputHp)for(auto& stage:zone){if(fastAbs(stage.z1)<still)stage.z1=0;if(fastAbs(stage.z2)<still)stage.z2=0;}
+      for(auto& point:besideFilter)for(auto& stage:point){if(fastAbs(stage.z1)<still)stage.z1=0;if(fastAbs(stage.z2)<still)stage.z2=0;}
+      for(auto& stage:lfHp){if(fastAbs(stage.z1)<still)stage.z1=0;if(fastAbs(stage.z2)<still)stage.z2=0;}
+      for(auto& stage:lfLp){if(fastAbs(stage.z1)<still)stage.z1=0;if(fastAbs(stage.z2)<still)stage.z2=0;}
+      for(float& x:roomState)if(fastAbsf(x)<still)x=0;
+      for(float& x:roomIn)if(fastAbsf(x)<still)x=0;
+      for(float& x:earlyShelfIn)if(fastAbsf(x)<still)x=0;
+      for(float& x:earlyShelfState)if(fastAbsf(x)<still)x=0;
+      for(float& x:hfIn)if(fastAbsf(x)<still)x=0;
+      for(float& x:hfState)if(fastAbsf(x)<still)x=0;
     }
   };
   // Each direct pair has its own solo-calibrated force, board and room.
@@ -1870,7 +1887,7 @@ struct Piano::Impl {
     const auto exitRange=[&](int o,int k0,int k1){
       for(int k=k0;k<k1;++k){
         const float ti=o==0?v.turnIm[k]-v.couplingIm[k]:v.turnIm[o+k];
-        motion.re[o+k]=std::abs(ti)>1e-12f?(motion.re[o+k]-.5f*v.a1[o+k]*motion.im[o+k])/ti:0.f;
+        motion.re[o+k]=fastAbsf(ti)>1e-12f?(motion.re[o+k]-.5f*v.a1[o+k]*motion.im[o+k])/ti:0.f;
       }
     };
     exitRange(0,s0,n);
@@ -1897,7 +1914,7 @@ struct Piano::Impl {
     for(int k=own;k<s0;++k)together+=(k+1)*(k+1)*(v.re[k]*v.re[k]+v.im[k]*v.im[k]);
     for(int k=std::max(own,s0);k<v.sounding;++k){
       const float ti=v.turnIm[k]-v.couplingIm[k];
-      const float re=std::abs(ti)>1e-12f?(v.re[k]-.5f*v.a1[k]*v.im[k])/ti:0.f;
+      const float re=fastAbsf(ti)>1e-12f?(v.re[k]-.5f*v.a1[k]*v.im[k])/ti:0.f;
       together+=(k+1)*(k+1)*(re*re+v.im[k]*v.im[k]);
     }
     return std::min(glideMost,v.glidePerEnergy*(sum+together/(v.strings*v.strings)));
@@ -2424,7 +2441,7 @@ struct Piano::Impl {
             for(int j=0;j<sCount;++j){
               const double dx=V[j]-coeff*invD[j];
               x[j]=std::max(x[j]-dx,0.);
-              maxStep=std::max(maxStep,std::abs(dx));
+              maxStep=std::max(maxStep,fastAbs(dx));
             }
             if(maxStep<1e-12)break;
           }
@@ -2494,7 +2511,7 @@ struct Piano::Impl {
       if(c.attackLeft)c.attackForce[3][s]=sumAvg;
       if(sumAvg>0){
         if(c.shankSlot>=0)shankPool[c.shankSlot].pending[s]+=sumAvg;
-        if(c.feltSlot>=0)feltPool[c.feltSlot].drive[s]+=static_cast<float>(std::sqrt(sumAvg)*(.2+std::sqrt(compRate)));
+        if(c.feltSlot>=0)feltPool[c.feltSlot].drive[s]+=static_cast<float>(fastSqrt(sumAvg)*(.2+fastSqrt(compRate)));
       }
       ++c.age;
       // The hammer has left once it is falling back clear of the strings.
@@ -2967,7 +2984,7 @@ struct Piano::Impl {
         const bool is2p=v.twoPole&&((plane==0&&k>=s0)||(plane>=3&&k>=sa));
         float re=v.re[o+k];
         if(is2p){const float ti=plane==0?v.turnIm[k]-v.couplingIm[k]:v.turnIm[o+k];
-          re=std::abs(ti)>1e-12f?(re-.5f*v.a1[o+k]*v.im[o+k])/ti:0.f;}
+          re=fastAbsf(ti)>1e-12f?(re-.5f*v.a1[o+k]*v.im[o+k])/ti:0.f;}
         energy+=re*re+v.im[o+k]*v.im[o+k];}
       if(energy*v.bridge[k]*v.bridge[k]>v.floor2)break;
       for(int plane=0;plane<6;++plane){if(k>=planeLength(v,plane))continue;const int o=planeStart[plane];v.re[o+k]=v.im[o+k]=0;}
@@ -3617,12 +3634,12 @@ struct Piano::Impl {
       Voice& v=voices[i];
       if(v.active){
         auto& own=ownMotion[i];
-        if(std::abs(own.frame.z1)+std::abs(own.frame.z2)<still)own.frame.z1=own.frame.z2=0;
-        if(std::abs(own.travel)<still)own.travel=0;
-        if(std::abs(own.crossTravel)<still)own.crossTravel=0;
-        if(v.damper!=goal){v.damper+=(goal-v.damper)*(goal>v.damper?seatStep:liftStep);if(std::abs(v.damper-goal)<.002f)v.damper=goal;}
+        if(fastAbs(own.frame.z1)+fastAbs(own.frame.z2)<still)own.frame.z1=own.frame.z2=0;
+        if(fastAbs(own.travel)<still)own.travel=0;
+        if(fastAbs(own.crossTravel)<still)own.crossTravel=0;
+        if(v.damper!=goal){v.damper+=(goal-v.damper)*(goal>v.damper?seatStep:liftStep);if(fastAbsf(v.damper-goal)<.002f)v.damper=goal;}
         v.glide=glideOf(v);
-        if(v.damper!=v.appliedDamper||std::abs(v.glide-v.appliedGlide)>glideStep)applyDamper(v,i);
+        if(v.damper!=v.appliedDamper||fastAbsf(v.glide-v.appliedGlide)>glideStep)applyDamper(v,i);
         if(!v.forcing){
           prune(v,i);
           if(v.active){
@@ -3631,7 +3648,7 @@ struct Piano::Impl {
               const auto flushRange=[&](int o,int k0,int k1){
                 int k=k0;
                 for(;k+4<=k1;k+=4){Four::flushTiny(Four::at(v.im+o+k)).to(v.im+o+k);Four::flushTiny(Four::at(v.re+o+k)).to(v.re+o+k);}
-                for(;k<k1;++k){if(!(std::abs(v.im[o+k])>still))v.im[o+k]=0.f;if(!(std::abs(v.re[o+k])>still))v.re[o+k]=0.f;}
+                for(;k<k1;++k){if(!(fastAbsf(v.im[o+k])>still))v.im[o+k]=0.f;if(!(fastAbsf(v.re[o+k])>still))v.re[o+k]=0.f;}
               };
               const int s0=twoPoleStart0(v),across=std::min(v.sounding,v.across),sa=twoPoleStartAcross(v,across);
               flushRange(0,s0,v.sounding);
@@ -3642,12 +3659,12 @@ struct Piano::Impl {
         sounding=sounding||v.active;
       }
       const float bGoal=bankDamperGoal(i);
-      if(bankDamper[i]!=bGoal){bankDamper[i]+=(bGoal-bankDamper[i])*(bGoal>bankDamper[i]?seatStep:liftStep);if(std::abs(bankDamper[i]-bGoal)<.002f)bankDamper[i]=bGoal;}
+      if(bankDamper[i]!=bGoal){bankDamper[i]+=(bGoal-bankDamper[i])*(bGoal>bankDamper[i]?seatStep:liftStep);if(fastAbsf(bankDamper[i]-bGoal)<.002f)bankDamper[i]=bGoal;}
       // The damper alone, without Mute's felt, which lets go of no string
       // at once. No two dampers leave their strings at the same height.
       const float lifted=damperGoal(i,false);
       if(damperOn[i]!=lifted){const float before=damperOn[i];
-        damperOn[i]+=(lifted-before)*(lifted>before?seatStep:liftStep);if(std::abs(damperOn[i]-lifted)<.002f)damperOn[i]=lifted;
+        damperOn[i]+=(lifted-before)*(lifted>before?seatStep:liftStep);if(fastAbsf(damperOn[i]-lifted)<.002f)damperOn[i]=lifted;
         const float leaves=.2f+.6f*static_cast<float>(seeded(i,17).uniform());
         if(before>=leaves&&damperOn[i]<leaves&&muted()<leaves&&!v.active)whisper(i,std::min(1.f,(before-lifted)/leaves));}
       const bool was=bankAwake[i];
@@ -3673,32 +3690,32 @@ struct Piano::Impl {
     // at the chunk's boundary, so that the host's blocks do not decide when.
     if(catches>0){catches=0;
       for(int i=0;i<keyCount;++i){double* state=catchAt[i];
-        if(catchIn[i]<0&&std::abs(state[0])+std::abs(state[1])<=1e-9*catchPush[i])state[0]=state[1]=0;
+        if(catchIn[i]<0&&fastAbs(state[0])+fastAbs(state[1])<=1e-9*catchPush[i])state[0]=state[1]=0;
         if(catchIn[i]>=0||state[0]!=0||state[1]!=0)++catches;}}
     sounding=sounding||catches>0;
-    frameRings=false;for(const auto& f:frameTravel)frameRings=frameRings||std::abs(f.z1)+std::abs(f.z2)>still;
-    for(const auto& place:frameKnock)for(const auto& f:place)frameRings=frameRings||std::abs(f.z1)+std::abs(f.z2)>still;
-    for(float& x:agraffeLp){if(std::abs(x)<still)x=0;frameRings=frameRings||x!=0;sounding=sounding||x!=0;}
+    frameRings=false;for(const auto& f:frameTravel)frameRings=frameRings||fastAbs(f.z1)+fastAbs(f.z2)>still;
+    for(const auto& place:frameKnock)for(const auto& f:place)frameRings=frameRings||fastAbs(f.z1)+fastAbs(f.z2)>still;
+    for(float& x:agraffeLp){if(fastAbsf(x)<still)x=0;frameRings=frameRings||x!=0;sounding=sounding||x!=0;}
     for(auto& sv:shankPool){
       if(!sv.active)continue;
       bool busy=false;for(int c=0;c<contactSpan;++c)if(contacts[c].active&&contacts[c].key==sv.key){busy=true;break;}
       sv.age+=chunk;
-      if(!busy&&std::abs(sv.re1)+std::abs(sv.im1)+std::abs(sv.re2)+std::abs(sv.im2)<still){sv.active=false;continue;}
+      if(!busy&&fastAbs(sv.re1)+fastAbs(sv.im1)+fastAbs(sv.re2)+fastAbs(sv.im2)<still){sv.active=false;continue;}
       sounding=true;
     }
     for(auto& fb:feltPool){
       if(!fb.active)continue;
       bool busy=false;for(int c=0;c<contactSpan;++c)if(contacts[c].active&&contacts[c].key==fb.key){busy=true;break;}
       fb.age+=chunk;
-      const double fSum=std::abs(fb.bpLo.z1)+std::abs(fb.bpLo.z2)+std::abs(fb.bpHi.z1)+std::abs(fb.bpHi.z2);
+      const double fSum=fastAbs(fb.bpLo.z1)+fastAbs(fb.bpLo.z2)+fastAbs(fb.bpHi.z1)+fastAbs(fb.bpHi.z2);
       if(!busy&&fb.env<still&&fSum<still){fb.active=false;continue;}
       sounding=true;
     }
     for(auto& ab:actionPool){
       if(!ab.active)continue;
       ab.age+=chunk;
-      const double aSum=std::abs(ab.thump1)+std::abs(ab.thump2)+std::abs(ab.woodBp.z1)+std::abs(ab.woodBp.z2)
-                       +std::abs(ab.feltBp.z1)+std::abs(ab.feltBp.z2);
+      const double aSum=fastAbs(ab.thump1)+fastAbs(ab.thump2)+fastAbs(ab.woodBp.z1)+fastAbs(ab.woodBp.z2)
+                       +fastAbs(ab.feltBp.z1)+fastAbs(ab.feltBp.z2);
       if(ab.fired&&ab.env<still&&aSum<still){ab.active=false;continue;}
       sounding=true;
     }
@@ -3706,20 +3723,20 @@ struct Piano::Impl {
     if(outMoving){float furthest=0;
       for(int out=0;out<outs;++out){
         for(int part=0;part<2;++part)for(int k=0;k<modes;++k){
-          float& now=outNow[out][part][k];const float step=(outGoal[out][part][k]-now)*slew;now+=step;furthest=std::max(furthest,std::abs(step));}
+          float& now=outNow[out][part][k];const float step=(outGoal[out][part][k]-now)*slew;now+=step;furthest=std::max(furthest,fastAbsf(step));}
         for(int p=ribbed::kTreblePoints;p<points;++p){
-          float& lp=lfPointNow[out][p];const float lStep=(lfPointGoal[out][p]-lp)*slew;lp+=lStep;furthest=std::max(furthest,std::abs(lStep));
+          float& lp=lfPointNow[out][p];const float lStep=(lfPointGoal[out][p]-lp)*slew;lp+=lStep;furthest=std::max(furthest,fastAbsf(lStep));
         }
       }
-      for(int m=0;m<micCount;++m){const float step=(levelGoal[m]-levelNow[m])*slew;levelNow[m]+=step;furthest=std::max(furthest,std::abs(step));}
+      for(int m=0;m<micCount;++m){const float step=(levelGoal[m]-levelNow[m])*slew;levelNow[m]+=step;furthest=std::max(furthest,fastAbsf(step));}
       if(furthest<1e-9f)snapMix();}
-    for(double& x:travel)if(std::abs(x)<still)x=0;
-    for(double& x:crossTravel)if(std::abs(x)<still)x=0;
-    for(double& x:duplexTravel)if(std::abs(x)<still)x=0;
-    if(std::abs(railRe)+std::abs(railIm)<still)railRe=railIm=0;else sounding=true;
-    for(float& x:caseLow){if(std::abs(x)<still)x=0;sounding=sounding||x!=0;}
+    for(double& x:travel)if(fastAbs(x)<still)x=0;
+    for(double& x:crossTravel)if(fastAbs(x)<still)x=0;
+    for(double& x:duplexTravel)if(fastAbs(x)<still)x=0;
+    if(fastAbs(railRe)+fastAbs(railIm)<still)railRe=railIm=0;else sounding=true;
+    for(float& x:caseLow){if(fastAbsf(x)<still)x=0;sounding=sounding||x!=0;}
     for(float& x:casePulse)sounding=sounding||x!=0;
-    for(double& x:bridgeBack)if(std::abs(x)<still)x=0;
+    for(double& x:bridgeBack)if(fastAbs(x)<still)x=0;
     radiation[mainReceiver].flushTiny(modes,still);
     for(int m=0;m<micCount;++m)if(radiation[m].computed[m])radiation[m].flushTiny(modes,still);
     quietChunks=sounding||loud>1e-9f?0:quietChunks+1;loud=0;
@@ -3920,7 +3937,7 @@ struct Piano::Impl {
       for(int s=0;s<frames;++s){
         const float drv=fb.drive[s];fb.drive[s]=0;
         if(drv>0.f)fb.env=std::max(fb.env*fb.envDecay,drv);else fb.env*=fb.envDecay;
-        if(fb.env==0.f&&std::abs(fb.bpLo.z1)+std::abs(fb.bpLo.z2)+std::abs(fb.bpHi.z1)+std::abs(fb.bpHi.z2)==0.)continue;
+        if(fb.env==0.f&&fastAbs(fb.bpLo.z1)+fastAbs(fb.bpLo.z2)+fastAbs(fb.bpHi.z1)+fastAbs(fb.bpHi.z2)==0.)continue;
         fb.rng^=fb.rng<<13;fb.rng^=fb.rng>>17;fb.rng^=fb.rng<<5;
         const double w=(static_cast<double>(fb.rng)*(2./4294967296.)-1.)*fb.env;
         const float y=fb.topShape?static_cast<float>(fb.hiGain*fb.bpLo.run(fb.bpHi.run(w)))
@@ -3945,7 +3962,7 @@ struct Piano::Impl {
         ab.thump2+=ab.thumpPole*(ab.thump1-ab.thump2);
         const float thump=static_cast<float>(ab.thump2);
         float airY=0;
-        if(ab.env>0.f||std::abs(ab.woodBp.z1)+std::abs(ab.woodBp.z2)+std::abs(ab.feltBp.z1)+std::abs(ab.feltBp.z2)>0.){
+        if(ab.env>0.f||fastAbs(ab.woodBp.z1)+fastAbs(ab.woodBp.z2)+fastAbs(ab.feltBp.z1)+fastAbs(ab.feltBp.z2)>0.){
           ab.rng^=ab.rng<<13;ab.rng^=ab.rng>>17;ab.rng^=ab.rng<<5;
           const double w=(static_cast<double>(ab.rng)*(2./4294967296.)-1.)*ab.env;
           airY=ab.airScale*static_cast<float>(ab.woodGain*ab.woodBp.run(w)+ab.feltGain*ab.feltBp.run(w));
@@ -4106,7 +4123,7 @@ struct Piano::Impl {
       for(int q=0;q<points;++q){const Four by=Four::all(low[q]);for(int j=0;j<points/4;++j)sums[j]+=Four::at(cross[q]+4*j)*by;}
       for(int j=0;j<points/4;++j)sums[j].to(moved+4*j);}
       const double more=2*controls.sympathetic-answering;
-      answering=std::abs(more)<1e-4?2*controls.sympathetic:answering+more*answerStep;
+      answering=fastAbs(more)<1e-4?2*controls.sympathetic:answering+more*answerStep;
       const float answers=static_cast<float>(answering);
       float returned[points]{};
       for(int n=0;n<groupCount;++n){const OpenGroup& g=groups[n];
@@ -4567,13 +4584,13 @@ struct Piano::Impl {
           // The direct receiver keeps ringing through disconnection. Its
           // pressure counts toward sleep even while neither cable is read.
           const float directL=static_cast<float>(a),directR=static_cast<float>(b);
-          loud=std::max(loud,std::max(std::abs(directL),std::abs(directR)));
+          loud=std::max(loud,std::max(fastAbsf(directL),fastAbsf(directR)));
           if(mics){const float sign=polarity[m];
             if(mics[2*m])mics[2*m][s]=sign*directL;
             if(mics[2*m+1])mics[2*m+1][s]=sign*directR;}}}
       else if(mics){if(mics[2*m])mics[2*m][s]=0;if(mics[2*m+1])mics[2*m+1][s]=0;}
       if(left){left[s]=static_cast<float>(l);right[s]=static_cast<float>(r);
-        loud=std::max(loud,std::max(std::abs(left[s]),std::abs(right[s])));}
+        loud=std::max(loud,std::max(fastAbsf(left[s]),fastAbsf(right[s])));}
   }
 };
 
@@ -4595,7 +4612,7 @@ float touched(float velocity,float decibels,float dynamics) noexcept {
   return static_cast<float>((velocity+softest)*std::pow(10.,decibels/(20*dynamicsPower(dynamics)))-softest);
 }
 
-Piano::Piano():impl(new Impl){for(float& gain:impl->pull)gain=-1;for(int& in:impl->catchIn)in=-1;prepare(48000);}
+Piano::Piano():impl(new Impl){static_assert(alignof(Impl)<=8,"Piano::Impl must not require >8-byte heap alignment (phdsp64)");for(float& gain:impl->pull)gain=-1;for(int& in:impl->catchIn)in=-1;prepare(48000);}
 Piano::~Piano()=default;
 void Piano::prepare(double sampleRate){
   auto& p=*impl;
