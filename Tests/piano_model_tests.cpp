@@ -919,6 +919,22 @@ int main(){
      const auto c2=measureRelease(36),c5=measureRelease(72);
      std::cout<<"Upright damper release drop: C2 (250ms/final)="<<c2.first<<"/"<<c2.second<<" dB, C5="<<c5.first<<"/"<<c5.second<<" dB\n";
      check(b.take.finite()&&c2.second>10.0&&c5.second>10.0&&c2.first<c5.first,"upright bass damps more gently than treble on release");}
+    // 4. All 5 pianos mute cleanly across A0-C5 on sustained dry release (no hanging horizontal ring).
+    {const Body bodies[]{Body::concertGrand,Body::parlorGrand,Body::babyGrand,Body::upright,Body::studioGrand};
+     const int notes[]{36,48,60,66,72};
+     double minDrop[5]{999,999,999,999,999};
+     for(int bi=0;bi<5;++bi){
+       for(int midi:notes){
+         Controls c=bare();c.body=bodies[bi];c.room=0;c.mechanics=0;
+         b.start(c);piano.holdDamper(keyOf(midi),true);piano.strike(keyOf(midi),.85f);
+         b.run(1.5);piano.holdDamper(keyOf(midi),false);b.run(.6);
+         const double drop=b.take.db(1.30,1.50)-b.take.db(1.80,2.10);
+         minDrop[bi]=std::min(minDrop[bi],drop);
+         check(b.take.finite()&&drop>(midi==36?15.0:22.0),"all 5 pianos mute cleanly across C2-C5 on sustained dry release");
+       }
+     }
+     std::cout<<"All-5-body dry release 300-600 ms min drops (dB): concert="<<minDrop[0]
+              <<" parlor="<<minDrop[1]<<" baby="<<minDrop[2]<<" upright="<<minDrop[3]<<" studio="<<minDrop[4]<<'\n';}
     // Milestone 4 contracts:
     // 1. Keybed/case rim impacts pan naturally across Close L/R from bass (C1) to treble (C7).
     {const auto lrBalance=[&](int key){

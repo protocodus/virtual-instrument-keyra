@@ -2074,10 +2074,11 @@ struct Piano::Impl {
     const KeyData& key=table->keys[index];
     const double f0=key.hertz*tuningRatio(key);
     tune(v,index);
-    const double dampU=clamp(index/static_cast<double>(std::max(1,table->design.undamped)),0.,1.);
-    const double dampT=clamp((dampU-.69)/.08,0.,1.);
+    // Upright felt strips damp heavy wound bass strings' horizontal motion more
+    // gently than plain mid/treble trichords, rising smoothly to full grip by A4.
+    const double acrossU=clamp(index/48.,0.,1.);
     v.acrossDamper=table->design.upright
-      ?static_cast<float>(mix(.028,1.,dampT*dampT*(3-2*dampT)))
+      ?static_cast<float>(mix(.14,1.,acrossU*acrossU))
       :1.f;
     const int count=v.partials;
     // The share of the strings' pull along their length that bends the

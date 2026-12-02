@@ -7016,3 +7016,39 @@ Evaluated nonlinear damper-felt contact in `Source/DSP/PianoModel.cpp`
   - `KeyraDSPCxx17`: 0 warnings; `KeyraLevels --check`: all checks passed;
     CTest (`-L "unit|audio|perf"`): `13/13` passed.
 
+
+## 2026-12-02 — Upright dry-release hanging ring fix (`acrossDamper`) and 5-piano guard
+
+User ear check on `releases-upright` caught a pre-existing loud lingering
+ring on released upright notes. Audited `1.5 s` held and `0.25 s` staccato
+dry releases across all five piano bodies (`C1–E6`):
+
+- **5-piano audit:** All four grands (`Concert`, `Parlor`, `Baby`, `Studio`)
+  dropped `33–52 dB` below the held note within `300–600 ms` across every damped
+  key. Only the upright had the bug (`Source/DSP/PianoModel.cpp`, `0418bbb`),
+  where `v.acrossDamper = mix(.028, 1., ...)` left the horizontal polarization
+  on keys `A0–G4` at `2.8%` damper grip (`C4` dropped only `-0.6 / -1.9 / -4.2 dB`
+  at `0–100 / 100–300 / 300–600 ms` vs `-21.7 / -28.8 / -33.5 dB` in Helsinki
+  `rel60.wav`).
+- **Why `Tools/benchmark_releases.py` missed it:** The scorer optimizes a free
+  per-partial level offset (`render_db + level`), so it only matches tail slope
+  and rewarded the `-4.2 dB` hanging `C4` ring for matching the flat slope of
+  the faint `-77 dB` room/aftersound ghost in the recordings.
+- **Candidates evaluated:**
+  - **B (`1.0f`):** Uniform 100% grip cured the `A0–G4` ring (`-37.5 to -49.0 dB`
+    at `300–600 ms`), but damped heavy wound bass strings (`C1–C2`) ~5x faster
+    than real Helsinki `rel24`/`rel36` (`9.30 / 9.08 dB` on
+    `Tools/benchmark_releases.py`).
+  - **D (`mix(.14, 1., clamp(index/48., 0., 1.)^2)` — shipped):** Smoothly
+    grades horizontal damper grip from `14%` on `A0` (matching real bass
+    settling `rel24: 15.72 -> 7.61 dB`) up to `100%` by `A4`, delivering clean
+    muting across the entire compass (`C1: -21.7 dB`, `C2: -31.2 dB`,
+    `C3: -34.5 dB`, `C4: -33.2 dB`, `F#4: -49.0 dB` at `300–600 ms`;
+    `8.37 / 9.09 dB` overall on `Tools/benchmark_releases.py`, level-offset
+    effect noted above).
+- **Guard & Verification:** Added a permanent all-5-body (`C2..C5`) sustained
+  dry-release drop check to `Tests/piano_model_tests.cpp`; held `C4` (`d = 0`)
+  remains byte-for-byte identical (`cmp -s`), `KeyraDSPCxx17` builds with `0`
+  warnings, and full CTest (`-L "unit|audio|perf"`) passes `13/13`.
+
+
