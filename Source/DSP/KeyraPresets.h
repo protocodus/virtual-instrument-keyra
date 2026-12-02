@@ -10,6 +10,10 @@ inline constexpr std::array<const char*, model::bodyCount> bodyNames {{ "Concert
 // sessions and patches store.
 inline constexpr std::array<model::Body, model::bodyCount> bodyOrder {{ model::Body::concertGrand, model::Body::studioGrand,
     model::Body::parlorGrand, model::Body::babyGrand, model::Body::upright }};
+inline constexpr std::array<const char*, model::temperamentCount> temperamentNames {{
+  "Equal", "Pythagorean", "Just", "Meantone 1/4",
+  "Werckmeister III", "Kirnberger III", "Vallotti", "Kellner (Bach)"
+}};
 // The microphone pairs as the front ends name them, by model::Mic.
 inline constexpr std::array<const char*, model::micCount> micNames {{ "Close", "XY", "Live", "Distant", "Tube" }};
 // The factory bank: the plug-in's programs and the README demos. A preset is

@@ -1033,6 +1033,61 @@ int main(){
      const double recovered=b.take.db(.16,.45);
      std::cout<<"Watchdog recovery C4 level after 1e9 N*s bridge impulse: "<<recovered<<" dB\n";
      check(b.take.finite()&&recovered>-50.0,"engine recovers cleanly after watchdog retirement and plays subsequent notes");}
+    // Step 9b: Historical temperaments (cent table accuracy, A4 anchor, acoustic C4-E4 thirds, Equal parity, live retuning).
+    {using namespace keyra::model;
+     for(int k=0;k<keyCount;++k)
+       check(temperamentCents(Temperament::equal,k)==0.,"Equal temperament has 0 cent offset on every key");
+     for(int t=0;t<temperamentCount;++t)
+       check(temperamentCents(static_cast<Temperament>(t),keyOf(69))==0.,"every temperament keeps A4 anchored at 0 cents");
+     const auto intervalError=[](Temperament t,int midiA,int midiB,double expectedCents){
+       const double et=100.*(midiB-midiA);
+       const double actual=et+temperamentCents(t,keyOf(midiB))-temperamentCents(t,keyOf(midiA));
+       return std::abs(actual-expectedCents);
+     };
+     check(intervalError(Temperament::pythagorean,60,67,1200*std::log2(1.5))<1e-6,"Pythagorean C-G is pure 3:2");
+     check(intervalError(Temperament::pythagorean,60,64,407.8200034615)<1e-6,"Pythagorean C-E is +7.82c");
+     check(intervalError(Temperament::just,60,64,1200*std::log2(1.25))<1e-6,"Just C-E is pure 5:4");
+     check(intervalError(Temperament::just,65,69,1200*std::log2(1.25))<1e-6,"Just F-A is pure 5:4");
+     check(intervalError(Temperament::just,67,71,1200*std::log2(1.25))<1e-6,"Just G-B is pure 5:4");
+     check(intervalError(Temperament::just,60,67,1200*std::log2(1.5))<1e-6,"Just C-G is pure 3:2");
+     check(intervalError(Temperament::meantone,60,64,1200*std::log2(1.25))<1e-6,"Meantone C-E is pure 5:4");
+     check(intervalError(Temperament::meantone,62,66,1200*std::log2(1.25))<1e-6,"Meantone D-F# is pure 5:4");
+     check(intervalError(Temperament::meantone,60,67,700-3.421571533791274)<1e-6,"Meantone C-G is 1/4 syntonic comma narrow");
+     check(intervalError(Temperament::werckmeister3,60,64,400-9.7750043269)<1e-6,"Werckmeister III C-E matches -5*P");
+     check(intervalError(Temperament::werckmeister3,56,60,400+7.8200034615)<1e-6,"Werckmeister III Ab-C matches +4*P");
+     check(intervalError(Temperament::kirnberger3,60,64,1200*std::log2(1.25))<1e-6,"Kirnberger III C-E is pure 5:4");
+     check(intervalError(Temperament::vallotti,60,64,400-7.8200034615)<1e-6,"Vallotti C-E matches -4*P");
+     check(intervalError(Temperament::kellner,60,64,400-10.9480048462)<1e-6,"Kellner C-E matches -5.6*P");
+     const auto measureNote=[&](Temperament t,int midi,double etHz){
+       Controls c=bare();c.stretch=0;c.detune=0;c.room=0;c.temperament=t;
+       b.start(c);piano.holdDamper(keyOf(midi),true);piano.strike(keyOf(midi),.6f);b.run(1.1);
+       return b.take.pitch(etHz,.1,1.0,60.);
+     };
+     for(Temperament t:{Temperament::equal,Temperament::just,Temperament::meantone,Temperament::werckmeister3}){
+       const double a4=measureNote(t,69,440.);
+       check(b.take.finite()&&std::abs(a4-440.)<0.6,"A4 stays at 440 Hz in every temperament");
+     }
+     const double c4Eq=measureNote(Temperament::equal,60,261.6255653),e4Eq=measureNote(Temperament::equal,64,329.6275569);
+     const double eqThirdCents=1200*std::log2(e4Eq/c4Eq);
+     const double c4Mt=measureNote(Temperament::meantone,60,261.6255653),e4Mt=measureNote(Temperament::meantone,64,329.6275569);
+     const double mtThirdCents=1200*std::log2(e4Mt/c4Mt);
+     const double c4Just=measureNote(Temperament::just,60,261.6255653),e4Just=measureNote(Temperament::just,64,329.6275569);
+     const double justThirdCents=1200*std::log2(e4Just/c4Just);
+     std::cout<<"Measured C4-E4 major third: Equal="<<eqThirdCents<<"c, Meantone="<<mtThirdCents<<"c, Just="<<justThirdCents<<"c\n";
+     check(std::abs(eqThirdCents-400.)<2.0,"Equal C4-E4 measures ~400 cents");
+     check(std::abs(mtThirdCents-386.3137)<2.0,"Meantone C4-E4 measures pure 5:4 (~386.3 cents)");
+     check(std::abs(justThirdCents-386.3137)<2.0,"Just C4-E4 measures pure 5:4 (~386.3 cents)");
+     Controls defC=bare(),eqC=bare();eqC.temperament=Temperament::equal;
+     b.start(defC);piano.holdDamper(keyOf(60),true);piano.strike(keyOf(60),.7f);b.run(.3);
+     const auto refTake=b.take;
+     b.start(eqC);piano.holdDamper(keyOf(60),true);piano.strike(keyOf(60),.7f);b.run(.3);
+     check(b.take.left==refTake.left&&b.take.right==refTake.right,"Temperament::equal is bit-exact with default Controls");
+     Controls liveC=bare();liveC.stretch=0;liveC.detune=0;liveC.room=0;liveC.temperament=Temperament::equal;
+     b.start(liveC);piano.holdDamper(keyOf(64),true);piano.strike(keyOf(64),.6f);b.run(.3);
+     liveC.temperament=Temperament::meantone;piano.setControls(liveC);b.run(1.1);
+     const double liveE4=b.take.pitch(329.6275569,.4,1.35,60.);
+     check(b.take.finite()&&std::abs(1200*std::log2(liveE4/329.6275569)-(-3.4215715338))<3.0,
+           "live temperament switch retunes sounding voice smoothly and remains finite");}
   }
   std::cout<<"piano_model_failures="<<failures<<'\n';
   return failures?1:0;

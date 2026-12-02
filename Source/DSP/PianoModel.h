@@ -14,6 +14,19 @@ constexpr int keyCount=88;   // A0 (key 0) to C8 (key 87)
 // and case of its size. A new piano goes last: sessions keep the number.
 enum class Body {concertGrand,parlorGrand,babyGrand,upright,studioGrand};
 constexpr int bodyCount=5;
+// Historical keyboard temperaments, anchored at A = 0 cents so A4 stays at
+// Controls::tuning. New temperaments go last: sessions and patches store the index.
+enum class Temperament {
+  equal,
+  pythagorean,
+  just,
+  meantone,
+  werckmeister3,
+  kirnberger3,
+  vallotti,
+  kellner
+};
+constexpr int temperamentCount=8;
 // The microphone pairs, each mixed at its own level:
 // close    a spaced pair inside, over the hammers (behind an upright's board)
 // xy       a coincident cardioid pair at the open lid, a metre off
@@ -61,6 +74,7 @@ struct Controls {
   bool roomHeard=true;
   // A4 in Hz.
   float tuning=440;
+  Temperament temperament=Temperament::equal;
   // A practice felt between hammers and strings, 0 off to 1 down.
   float felt=0;
   // Felt laid on every string, held or not: 0 off, 1 as a damper rests.
@@ -75,6 +89,10 @@ double scaleTrimDb(int key) noexcept;
 // How much longer the room's paths and decay time are at this Room than at
 // 0.5: 0.364 at 0, 2.75 at 1 (PianoModel.cpp, roomScaleSpan).
 double roomScale(float room) noexcept;
+
+// Pitch offset in cents from equal temperament for `key` (0 = A0..87 = C8),
+// anchored at A = 0 cents.
+double temperamentCents(Temperament temperament,int key) noexcept;
 
 // The velocity whose blow is `decibels` harder than `velocity`'s at these
 // Dynamics: a player's uneven touch is so many dB of hammer speed.

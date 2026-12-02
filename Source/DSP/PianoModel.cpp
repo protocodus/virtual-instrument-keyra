@@ -1867,11 +1867,12 @@ struct Piano::Impl {
   // A bend or a sample rate that would put a key's first partial past what
   // the rate can carry holds it there: a string turning more than half a
   // circle a step has no stable contact with its hammer.
-  double tuningRatio(const KeyData& key,double bend) const noexcept {
-    const double ratio=controls.tuning/440.*std::pow(2.,(controls.stretch*key.stretchCents/1200.)+bend/12.)/std::sqrt(1+key.inharmonicity);
+  double tuningRatio(const KeyData& key,int index,double bend) const noexcept {
+    const double cents=controls.stretch*key.stretchCents+temperamentCents(controls.temperament,index);
+    const double ratio=controls.tuning/440.*std::pow(2.,cents/1200.+bend/12.)/std::sqrt(1+key.inharmonicity);
     return std::min(ratio,.45*sampleRate/(key.hertz*key.ratio[0]));
   }
-  double tuningRatio(const KeyData& key) const noexcept {return tuningRatio(key,bend);}
+  double tuningRatio(const KeyData& key,int index) const noexcept {return tuningRatio(key,index,bend);}
   // How far a unison's strings stand apart, in cents for one deviation: at
   // Detune 1, 6 cents up to B3, narrowing to half that from C5 up. A tuner
   // sets a unison by its beats, which the same cents make faster up the
@@ -2021,7 +2022,7 @@ struct Piano::Impl {
     // mode of the board lies near (each step turns a partial by its angle
     // and by the unison's coupling, renderChunk). A tuner tunes what sounds:
     // the key's first partial is set where it is heard.
-    const double ideal=key.hertz*tuningRatio(key);
+    const double ideal=key.hertz*tuningRatio(key,index);
     const double f0=ideal/(1-key.strings*key.couplingIm[0]/(2*pi*ideal*key.ratio[0]));
     int count=key.partials;
     while(count>1&&f0*key.ratio[count-1]>.45*sampleRate)--count;
@@ -2091,7 +2092,7 @@ struct Piano::Impl {
   // controls stand.
   void build(Voice& v,int index) noexcept {
     const KeyData& key=table->keys[index];
-    const double f0=key.hertz*tuningRatio(key);
+    const double f0=key.hertz*tuningRatio(key,index);
     tune(v,index);
     // Upright felt strips damp heavy wound bass strings' horizontal motion more
     // gently than plain mid/treble trichords, rising smoothly to full grip by A4.
@@ -2195,7 +2196,7 @@ struct Piano::Impl {
   }
   void setDrive(Voice& v,int index,float soft) noexcept {
     const KeyData& key=table->keys[index];
-    const double f0=key.hertz*tuningRatio(key);
+    const double f0=key.hertz*tuningRatio(key,index);
     // Every string's stretch pulls the bridge along it, each as the square
     // of its share (longScale).
     double squared=0,first=0;
@@ -3203,7 +3204,7 @@ struct Piano::Impl {
     if(bankGroupCount>0)syncBankStateToFlat();
     for(int i=0;i<keyCount;++i){const KeyData& key=table->keys[i];
       voices[i].strikeDesignReady=false;
-      const double f0=key.hertz*tuningRatio(key);
+      const double f0=key.hertz*tuningRatio(key,i);
       bankApplied[i]=-1;
       if(pitchOnly){
         for(int slot=0;slot<bankSlots;++slot){const int at=i*bankSlots+slot;
@@ -3223,7 +3224,7 @@ struct Piano::Impl {
       }
       // What a string is, it is unbent: a bend moves its pitch alone, so
       // that it comes back from one as it was.
-      const double still=key.hertz*tuningRatio(key,0),bent=f0/still;
+      const double still=key.hertz*tuningRatio(key,i,0),bent=f0/still;
       bridgeSegment(key,bankPoint[i],bankMix[i]);
       bankCross[i]=crossGive(bankPoint[i],bankMix[i]);
       // Keys without duplex scales use slots 10-11 as speaking partials 11-12;
@@ -4753,6 +4754,31 @@ struct Piano::Impl {
 // in the strings or the board (README, Known gaps).
 double scaleTrimDb(int key) noexcept {return 3.5*clamp((12-key)/6.,0,1)-2*clamp((key-75)/3.,0,1);}
 double roomScale(float room) noexcept {return std::pow(roomScaleSpan,2.*clampf(room,0,1)-1);}
+double temperamentCents(Temperament temperament,int key) noexcept {
+  if(temperament==Temperament::equal||key<0||key>=keyCount)return 0.;
+  const int idx=static_cast<int>(temperament);
+  if(idx<0||idx>=temperamentCount)return 0.;
+  // Pitch class relative to C (0=C..9=A..11=B); Keyra key 0 is A0.
+  const int pc=(key+9)%12;
+  // Pythagorean fifth deviation from 12-TET: 1200*log2(3/2) - 700,
+  // syntonic comma: 1200*log2(81/80), quarter-comma meantone fifth: P - SC/4.
+  constexpr double P=1.955000865387433;
+  constexpr double SC=21.506289596714828;
+  constexpr double M=P-0.25*SC;
+  static constexpr double table[temperamentCount][12]{
+    {0.,0.,0.,0.,0.,0.,0.,0.,0.,0.,0.,0.},
+    {-3*P,4*P,-P,-6*P,P,-4*P,3*P,-2*P,5*P,0.,-5*P,2*P},
+    {15.641287000552548,27.37257227033032,19.551288731327414,31.282574001105096,
+     1.955000865387388,13.686286135165115,5.865002596162254,17.59628786593998,
+     29.327573135717708,0.,33.23757486649253,3.910001730774778},
+    {-3*M,4*M,-M,-6*M,M,-4*M,3*M,-2*M,5*M,0.,-5*M,2*M},
+    {6*P,P,2*P,3*P,P,5*P,0.,4*P,2*P,0.,4*P,2*P},
+    {-3*M,-3*M-5*P,-M,-3*M-3*P,M,-3*M-P,M+2*P,-2*M,-3*M-4*P,0.,-3*M-2*P,M+P},
+    {3*P,0.,P,2*P,-P,4*P,-P,2*P,P,0.,3*P,-2*P},
+    {4.2*P,-0.8*P,1.4*P,1.2*P,-1.4*P,3.2*P,-1.8*P,2.8*P,0.2*P,0.,2.2*P,-0.4*P}
+  };
+  return table[idx][pc];
+}
 float touched(float velocity,float decibels,float dynamics) noexcept {
   return static_cast<float>((velocity+softest)*std::pow(10.,decibels/(20*dynamicsPower(dynamics)))-softest);
 }
@@ -4807,6 +4833,7 @@ void Piano::reset() noexcept {
 void Piano::setControls(const Controls& input) noexcept {
   auto& p=*impl;const Controls old=p.controls;Controls c=input;
   if(static_cast<int>(c.body)<0||static_cast<int>(c.body)>=bodyCount)c.body=Body::concertGrand;
+  if(static_cast<int>(c.temperament)<0||static_cast<int>(c.temperament)>=temperamentCount)c.temperament=Temperament::equal;
   c.hammer=clampf(c.hammer,-1,1);c.age=clampf(c.age,0,1);c.detune=clampf(c.detune,0,1);c.stretch=clampf(c.stretch,0,2);
   c.dynamics=clampf(c.dynamics,0,1);c.lid=clampf(c.lid,0,1);c.soundboard=clampf(c.soundboard,0,1);
   c.sympathetic=clampf(c.sympathetic,0,1);c.duplex=clampf(c.duplex,0,1);c.room=clampf(c.room,0,1);
@@ -4816,9 +4843,9 @@ void Piano::setControls(const Controls& input) noexcept {
   p.controls=c;
   if(c.body!=old.body){p.select();p.silence();return;}
   if(c.soundboard!=old.soundboard)p.tuneBoard();
-  if(c.tuning!=old.tuning||c.stretch!=old.stretch||c.age!=old.age||c.detune!=old.detune||c.sympathetic!=old.sympathetic||c.duplex!=old.duplex)p.tuneBank();
+  if(c.tuning!=old.tuning||c.temperament!=old.temperament||c.stretch!=old.stretch||c.age!=old.age||c.detune!=old.detune||c.sympathetic!=old.sympathetic||c.duplex!=old.duplex)p.tuneBank();
   // What sounds follows the tuner at the next boundary.
-  if(c.tuning!=old.tuning||c.stretch!=old.stretch||c.detune!=old.detune)p.retune=!p.quiet;
+  if(c.tuning!=old.tuning||c.temperament!=old.temperament||c.stretch!=old.stretch||c.detune!=old.detune)p.retune=!p.quiet;
   if(c.room!=old.room)p.sizeRoom(!p.quiet);
   bool mics=c.lid!=old.lid||c.roomHeard!=old.roomHeard;
   for(int m=0;m<micCount;++m)mics=mics||c.mic[m]!=old.mic[m]||c.invert[m]!=old.invert[m];

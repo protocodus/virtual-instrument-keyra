@@ -34,6 +34,7 @@ struct Parameters {
   // The stereo image: .75 as the pairs hear it, 0 mono.
   float width=.75f;
   float tuning=440.f;
+  model::Temperament temperament=model::Temperament::equal;
   // A practice felt between hammers and strings, from the next strike; felt
   // on the sounding strings themselves, at once (the mod wheel's).
   float felt=0.f, mute=0.f;

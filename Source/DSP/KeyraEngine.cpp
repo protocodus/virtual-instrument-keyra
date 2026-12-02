@@ -124,7 +124,8 @@ struct Engine::Impl {
     c.body=set.body;c.hammer=set.hammer;c.age=set.age;c.detune=set.detune;c.stretch=set.stretch;c.dynamics=set.dynamics;
     c.lid=set.lid;c.soundboard=set.soundboard;c.sympathetic=set.sympathetic;c.duplex=set.duplex;
     for(int m=0;m<model::micCount;++m){c.mic[m]=set.mic[m];c.invert[m]=set.invert[m];}
-    c.room=set.room;c.roomHeard=set.roomHeard;c.tuning=set.tuning;c.felt=set.felt;c.mute=std::max(set.mute,wheelMute);
+    c.room=set.room;c.roomHeard=set.roomHeard;c.tuning=set.tuning;c.temperament=set.temperament;
+    c.felt=set.felt;c.mute=std::max(set.mute,wheelMute);
     c.mechanics=set.mechanics;
     piano.setControls(c);
   }
@@ -209,6 +210,7 @@ void Engine::setParameters(const Parameters& input) noexcept {
   set.sustain=bounded(input.sustain);set.sostenuto=bounded(input.sostenuto);set.soft=bounded(input.soft);
   set.mechanics=bounded(input.mechanics,0,maximumMechanicsGain);
   if(static_cast<int>(set.body)<0||static_cast<int>(set.body)>=model::bodyCount)set.body=model::Body::concertGrand;
+  if(static_cast<int>(set.temperament)<0||static_cast<int>(set.temperament)>=model::temperamentCount)set.temperament=model::Temperament::equal;
   for(int ch=0;ch<16;++ch)p.capture(ch);
   p.applyControls();
   p.pedalEdge();
