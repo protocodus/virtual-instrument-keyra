@@ -1571,8 +1571,12 @@ struct Piano::Impl {
   // A chunk's open strings, four keys abreast: a lane for each key, a row for
   // each mode, so that a key's pulls add up without crossing lanes.
   struct OpenRow {Four re,im,turnRe,turnIm,lagRe,lagIm,in,end,out,back;};
-  static constexpr int openGroups=(keyCount+3)/4,openRowsMost=openGroups*(bankSlots+bankUpperSlots);
-  OpenRow openRows[openRowsMost];
+  struct BankGroup {int laneKey[4]{-1,-1,-1,-1};int lanes=0,rows=0,row=0;bool upper=false;};
+  static constexpr int openGroups=(keyCount+3)/4+1,openRowsMost=openGroups*(bankSlots+bankUpperSlots);
+  OpenRow openRows[openRowsMost]{};
+  BankGroup bankGroups[openGroups]{};
+  int bankGroupCount=0,bankRowCount=0;
+  int keyBankGroup[keyCount]{},keyBankLane[keyCount]{};
   // Separate a sounding key's own excitation from the total. Its voice
   // already takes its own bridge loading; its speaking bank takes only the
   // other sources. Its duplex takes the whole bridge, including this key.
@@ -2204,10 +2208,7 @@ struct Piano::Impl {
     c.giveLo=c.giveHi=0;c.late=late;c.strength=strength;
     c.lastAccel=0;
     const auto bankOf=[&](int k,float& bre,float& bim){
-      bre=bim=0;
-      if(k<bankSpeaking[index]){bre=bankRe[index*bankSlots+k];bim=bankIm[index*bankSlots+k];}
-      else if(bankUpperActive[index]&&k>=bankSlots&&k<bankSlots+bankUpperSlots){
-        const int u=index*bankUpperSlots+(k-bankSlots);bre=bankUpRe[u];bim=bankUpIm[u];}
+      bankComplexAt(index,k,bre,bim);
     };
     const auto bridgeTurn=[&](int k,double together,float cosSub,float sinSub,float& outRe,float& outIm){
       const double gSamp=v.open[k]+(v.damped[k]-v.open[k])*v.damper;
@@ -3036,18 +3037,103 @@ struct Piano::Impl {
   // concert grand's whisper 44, 42 and 47. Under 150 Hz the takes ring 25
   // to 35 dB more than that, on the strings from D2 to F2, which this does
   // not give.
+  void syncBankStateToFlat() noexcept {
+    for(int gIdx=0;gIdx<bankGroupCount;++gIdx){
+      const BankGroup& g=bankGroups[gIdx];
+      for(int lane=0;lane<g.lanes;++lane){
+        const int i=g.laneKey[lane];
+        for(int r=0;r<bankSlots;++r){const int at=i*bankSlots+r;
+          bankRe[at]=openRows[g.row+r].re[lane];
+          bankIm[at]=openRows[g.row+r].im[lane];}
+        if(g.upper){
+          for(int r=0;r<bankUpperSlots;++r){const int at=i*bankUpperSlots+r;
+            bankUpRe[at]=openRows[g.row+bankSlots+r].re[lane];
+            bankUpIm[at]=openRows[g.row+bankSlots+r].im[lane];}
+        }
+      }
+    }
+  }
+  void rebuildBankGroups() noexcept {
+    bankGroupCount=0;bankRowCount=0;
+    int i=0;
+    while(i<keyCount){
+      const bool up=bankUpperActive[i];
+      BankGroup& g=bankGroups[bankGroupCount];
+      g=BankGroup{};g.upper=up;g.rows=bankSlots+(up?bankUpperSlots:0);g.row=bankRowCount;
+      while(i<keyCount&&g.lanes<4&&bankUpperActive[i]==up){
+        keyBankGroup[i]=bankGroupCount;keyBankLane[i]=g.lanes;
+        g.laneKey[g.lanes++]=i++;
+      }
+      std::memset(static_cast<void*>(openRows+g.row),0,g.rows*sizeof(OpenRow));
+      for(int lane=0;lane<g.lanes;++lane){
+        const int k=g.laneKey[lane];
+        for(int r=0;r<bankSlots;++r){const int at=k*bankSlots+r;OpenRow& row=openRows[g.row+r];
+          row.re.set(lane,bankRe[at]);row.im.set(lane,bankIm[at]);
+          row.turnRe.set(lane,bankTurnRe[at]);row.turnIm.set(lane,bankTurnIm[at]);
+          row.lagRe.set(lane,bankLagRe[at]);row.lagIm.set(lane,bankLagIm[at]);
+          row.in.set(lane,bankIn[at]);row.end.set(lane,bankEnd[at]);
+          row.out.set(lane,bankOut[at]);row.back.set(lane,bankBack[at]);}
+        if(up){
+          for(int r=0;r<bankUpperSlots;++r){const int at=k*bankUpperSlots+r;OpenRow& row=openRows[g.row+bankSlots+r];
+            row.re.set(lane,bankUpRe[at]);row.im.set(lane,bankUpIm[at]);
+            row.turnRe.set(lane,bankUpTurnRe[at]);row.turnIm.set(lane,bankUpTurnIm[at]);
+            row.lagRe.set(lane,bankUpLagRe[at]);row.lagIm.set(lane,bankUpLagIm[at]);
+            row.in.set(lane,bankUpIn[at]);row.end.set(lane,bankUpEnd[at]);
+            row.out.set(lane,bankUpOut[at]);row.back.set(lane,bankUpBack[at]);}
+        }
+      }
+      bankRowCount+=g.rows;++bankGroupCount;
+    }
+  }
+  void syncBankKeyCoeffs(int i) noexcept {
+    const BankGroup& g=bankGroups[keyBankGroup[i]];
+    const int lane=keyBankLane[i];
+    for(int r=0;r<bankSlots;++r){const int at=i*bankSlots+r;OpenRow& row=openRows[g.row+r];
+      row.turnRe.set(lane,bankTurnRe[at]);row.turnIm.set(lane,bankTurnIm[at]);
+      row.lagRe.set(lane,bankLagRe[at]);row.lagIm.set(lane,bankLagIm[at]);}
+    if(g.upper){
+      for(int r=0;r<bankUpperSlots;++r){const int at=i*bankUpperSlots+r;OpenRow& row=openRows[g.row+bankSlots+r];
+        row.turnRe.set(lane,bankUpTurnRe[at]);row.turnIm.set(lane,bankUpTurnIm[at]);
+        row.lagRe.set(lane,bankUpLagRe[at]);row.lagIm.set(lane,bankUpLagIm[at]);}
+    }
+  }
+  void zeroBankKeyState(int i,int speakEnd,bool clearUpper) noexcept {
+    const BankGroup& g=bankGroups[keyBankGroup[i]];
+    const int lane=keyBankLane[i];
+    for(int r=0;r<speakEnd;++r){openRows[g.row+r].re.set(lane,0.f);openRows[g.row+r].im.set(lane,0.f);}
+    if(clearUpper){
+      for(int r=0;r<bankUpperSlots;++r){openRows[g.row+bankSlots+r].re.set(lane,0.f);openRows[g.row+bankSlots+r].im.set(lane,0.f);}
+    }
+  }
+  void zeroAllBankState() noexcept {
+    std::memset(bankRe,0,sizeof(bankRe));std::memset(bankIm,0,sizeof(bankIm));
+    std::memset(bankUpRe,0,sizeof(bankUpRe));std::memset(bankUpIm,0,sizeof(bankUpIm));
+    for(int r=0;r<bankRowCount;++r){openRows[r].re=Four::all(0);openRows[r].im=Four::all(0);}
+  }
+  void bankComplexAt(int i,int k,float& bre,float& bim) const noexcept {
+    bre=bim=0;
+    const BankGroup& g=bankGroups[keyBankGroup[i]];
+    const int lane=keyBankLane[i];
+    if(k<bankSpeaking[i]){const OpenRow& row=openRows[g.row+k];bre=row.re[lane];bim=row.im[lane];}
+    else if(bankUpperActive[i]&&k>=bankSlots&&k<bankSlots+bankUpperSlots){
+      const OpenRow& row=openRows[g.row+bankSlots+(k-bankSlots)];bre=row.re[lane];bim=row.im[lane];}
+  }
   void whisper(int i,float speed) noexcept {
     const float size=static_cast<float>(whisperTravel*controls.sympathetic*2*speed);
     if(size==0)return;
     Rng r=seeded(i,static_cast<int>(lifts++),91);
     const float pluck=size*static_cast<float>(r.normal());
+    const BankGroup& g=bankGroups[keyBankGroup[i]];
+    const int lane=keyBankLane[i];
     for(int k=0;k<bankSpeaking[i];++k){const int at=i*bankSlots+k;
       if(bankOut[at]==0)continue;
-      bankIm[at]+=pluck*static_cast<float>(std::sin((k+1)*pi*.115)/((k+1)*(k+1)));}
+      OpenRow& row=openRows[g.row+k];
+      row.im.set(lane,row.im[lane]+pluck*static_cast<float>(std::sin((k+1)*pi*.115)/((k+1)*(k+1))));}
     if(bankUpperActive[i]){
       for(int u=0;u<bankUpperSlots;++u){const int at=i*bankUpperSlots+u,n=bankSlots+u+1;
         if(bankUpOut[at]==0)continue;
-        bankUpIm[at]+=pluck*static_cast<float>(std::sin(n*pi*.115)/(n*n));}
+        OpenRow& row=openRows[g.row+bankSlots+u];
+        row.im.set(lane,row.im[lane]+pluck*static_cast<float>(std::sin(n*pi*.115)/(n*n)));}
     }
   }
   // How far the bridge gives under a key's strings for what they pull there.
@@ -3076,6 +3162,7 @@ struct Piano::Impl {
   // The open strings' and duplex scales' modes for the controls as they are;
   // under a bend (`pitchOnly`) their frequencies alone.
   void tuneBank(bool pitchOnly=false) noexcept {
+    if(bankGroupCount>0)syncBankStateToFlat();
     for(int i=0;i<keyCount;++i){const KeyData& key=table->keys[i];
       voices[i].strikeDesignReady=false;
       const double f0=key.hertz*tuningRatio(key);
@@ -3187,6 +3274,7 @@ struct Piano::Impl {
         fillSpeaking(bankSlots+u,bankUpRe[at],bankUpIm[at],bankUpIn[at],bankUpOut[at],bankUpCos[at],bankUpSin[at],bankUpOpen[at],bankUpDamped[at],bankUpEnd[at],bankUpBack[at],bankUpHeld[at]);
       }
     }
+    rebuildBankGroups();
   }
   void tuneBoard() noexcept {
     const Tables& t=*table;modes=t.modes;
@@ -3555,8 +3643,7 @@ struct Piano::Impl {
     for(auto& v:voices){v.active=false;v.forcing=false;v.twoPole=false;v.sounding=0;v.damper=0;v.appliedDamper=-1;v.bloomLp=v.bloomBandLp=v.bloomHpState=0;for(int m=0;m<maxLong;++m)v.longY1[m]=v.longY2[m]=0;
       std::memset(v.re,0,sizeof(v.re));std::memset(v.im,0,sizeof(v.im));std::memset(v.force,0,sizeof(v.force));}
     contactSpan=0;
-    std::memset(bankRe,0,sizeof(bankRe));std::memset(bankIm,0,sizeof(bankIm));
-    std::memset(bankUpRe,0,sizeof(bankUpRe));std::memset(bankUpIm,0,sizeof(bankUpIm));
+    zeroAllBankState();
     clearRadiation();
     for(double& x:travel)x=0;
     for(double& x:crossTravel)x=0;
@@ -3684,11 +3771,7 @@ struct Piano::Impl {
         // The speaking damper can settle only its own modes. A quiet
         // duplex still driven by the bridge keeps its phase through a beat.
         const int end=bankHasDuplex[i]&&(bankIn[o+bankPartials]!=0||bankIn[o+bankSlots-1]!=0)?bankPartials:bankSlots;
-        for(int k=0;k<end;++k)bankRe[o+k]=bankIm[o+k]=0;
-        if(bankUpperActive[i]){
-          const int uo=i*bankUpperSlots;
-          for(int u=0;u<bankUpperSlots;++u)bankUpRe[uo+u]=bankUpIm[uo+u]=0;
-        }
+        zeroBankKeyState(i,end,bankUpperActive[i]);
       }
     }
     for(int j=0;j<contactSpan;++j){
@@ -3753,8 +3836,7 @@ struct Piano::Impl {
     // Two seconds of nothing: everything left is put to rest.
     if(quietChunks*chunk>2*sampleRate){
       clearRadiation();
-      std::memset(bankRe,0,sizeof(bankRe));std::memset(bankIm,0,sizeof(bankIm));
-      std::memset(bankUpRe,0,sizeof(bankUpRe));std::memset(bankUpIm,0,sizeof(bankUpIm));
+      zeroAllBankState();
       for(double& x:travel)x=0;
       for(double& x:crossTravel)x=0;
       for(double& x:duplexTravel)x=0;
@@ -4046,63 +4128,40 @@ struct Piano::Impl {
       int key,point,framePlace;bool open,duplex;const OwnMotion* own;
       float a,b,aHf,bHf,frameMix,frameOwn;
     } openKeys[keyCount];
-    struct OpenGroup {int first,rows,row;} groups[openGroups];
-    int openCount=0;
-    for(int i=0;i<keyCount;++i){
-      const int o=i*bankSlots,uo=i*bankUpperSlots;
-      const bool open=bankDamper[i]<1,keyHasDuplex=bankHasDuplex[i],keyHasUpper=bankUpperActive[i];
-      const bool hasDuplex=keyHasDuplex&&(bankIn[o+bankPartials]!=0||bankIn[o+bankPartials+1]!=0);
-      if(!open&&!hasDuplex&&!bankAwake[i])continue;
-      if(bankDamper[i]!=bankApplied[i]){const float d=bankDamper[i];
-        for(int k=0;k<bankSlots;++k){const float g=k<bankSpeaking[i]?bankOpen[o+k]+(bankDamped[o+k]-bankOpen[o+k])*d:bankOpen[o+k];
-          bankTurnRe[o+k]=bankCos[o+k]*g;bankTurnIm[o+k]=bankSin[o+k]*g;}
-        // A string's modes are counted from where they would stand with its
-        // ends held as they are, z - in x/(1-t), so that only a step of an
-        // end moves them: each z[n] = t z[n-1] - t/(1-t) in (x[n]-x[n-1]).
-        // Where they stand is no string's pull. A string whose end travels x
-        // pulls back -T k cot(kL) x: -T/L, and over its modes
-        // c w^2/(wn^2-w^2), c = 2T/L. Driven by the travel itself each mode
-        // would add c more, a spring that pushes the bridge the way it went:
-        // fed back it grows on a real pole, and heard it is as large as the
-        // modes are many. (The -T/L is left out with it.) Against the
-        // bridge's speed what is left is the impedance c s/(s^2+wn^2), which
-        // is positive real. As stepped here the pull is nothing at z = 1 and
-        // opposes the travel at every real z > 1, so no real pole can grow,
-        // whatever the delay around the loop. Taken off the pull instead, the
-        // standing part would jump with every control that moves it.
-        const auto lag=[](float re,float im,float& lagRe,float& lagIm){
-          const double off=1-static_cast<double>(re),y=im,size=std::max(1e-30,off*off+y*y);
-          lagRe=static_cast<float>((re*off-y*y)/size);lagIm=static_cast<float>(y/size);};
-        const int lagSlots=keyHasDuplex?bankPartials:bankSlots;
-        for(int k=0;k<lagSlots;++k)lag(bankTurnRe[o+k],bankTurnIm[o+k],bankLagRe[o+k],bankLagIm[o+k]);
-        if(keyHasUpper)for(int u=0;u<bankUpperSlots;++u){const float g=bankUpOpen[uo+u]+(bankUpDamped[uo+u]-bankUpOpen[uo+u])*d;
-          bankUpTurnRe[uo+u]=bankUpCos[uo+u]*g;bankUpTurnIm[uo+u]=bankUpSin[uo+u]*g;
-          lag(bankUpTurnRe[uo+u],bankUpTurnIm[uo+u],bankUpLagRe[uo+u],bankUpLagIm[uo+u]);}
-        bankApplied[i]=d;}
-      const float b=bankMix[i],bHf=i>=60?(b<.5f?0.f:1.f):b;
-      openKeys[openCount++]={i,bankPoint[i],table->bankFramePlace[i],open,keyHasDuplex,voices[i].active?&ownMotion[i]:nullptr,
-        1-b,b,1-bHf,bHf,table->bankFrameMix[i],table->frameSelf[i]};
-    }
-    int groupCount=0,rowCount=0;
-    const auto eachRow=[&](const OpenGroup& g,auto&& use){
-      for(int lane=0;lane<4&&g.first+lane<openCount;++lane){
-        const int i=openKeys[g.first+lane].key;
-        for(int r=0;r<bankSlots;++r)use(openRows[g.row+r],lane,i*bankSlots+r,false);
-        if(bankUpperActive[i])for(int r=0;r<bankUpperSlots;++r)use(openRows[g.row+bankSlots+r],lane,i*bankUpperSlots+r,true);}};
-    for(int first=0;first<openCount;first+=4){
-      bool upper=false;
-      for(int n=first;n<std::min(openCount,first+4);++n)upper=upper||bankUpperActive[openKeys[n].key];
-      OpenGroup& g=groups[groupCount++];
-      g={first,bankSlots+(upper?bankUpperSlots:0),rowCount};
-      std::memset(static_cast<void*>(openRows+rowCount),0,g.rows*sizeof(OpenRow));
-      rowCount+=g.rows;
-      eachRow(g,[&](OpenRow& row,int lane,int at,bool up){
-        const auto put=[lane](Four& to,float x){std::memcpy(reinterpret_cast<char*>(&to)+lane*sizeof(float),&x,sizeof(float));};
-        put(row.re,(up?bankUpRe:bankRe)[at]);put(row.im,(up?bankUpIm:bankIm)[at]);
-        put(row.turnRe,(up?bankUpTurnRe:bankTurnRe)[at]);put(row.turnIm,(up?bankUpTurnIm:bankTurnIm)[at]);
-        put(row.lagRe,(up?bankUpLagRe:bankLagRe)[at]);put(row.lagIm,(up?bankUpLagIm:bankLagIm)[at]);
-        put(row.in,(up?bankUpIn:bankIn)[at]);put(row.end,(up?bankUpEnd:bankEnd)[at]);
-        put(row.out,(up?bankUpOut:bankOut)[at]);put(row.back,(up?bankUpBack:bankBack)[at]);});
+    struct ActiveGroup {
+      int row,rows,lanes,activeMask;
+      int keyPos[4]{};
+    } activeGroups[openGroups];
+    int openCount=0,activeGroupCount=0;
+    for(int gIdx=0;gIdx<bankGroupCount;++gIdx){
+      const BankGroup& g=bankGroups[gIdx];
+      ActiveGroup ag{g.row,g.rows,g.lanes,0,{}};
+      for(int lane=0;lane<g.lanes;++lane){
+        const int i=g.laneKey[lane];
+        const int o=i*bankSlots,uo=i*bankUpperSlots;
+        const bool open=bankDamper[i]<1,keyHasDuplex=bankHasDuplex[i],keyHasUpper=bankUpperActive[i];
+        const bool hasDuplex=keyHasDuplex&&(bankIn[o+bankPartials]!=0||bankIn[o+bankPartials+1]!=0);
+        if(!open&&!hasDuplex&&!bankAwake[i])continue;
+        if(bankDamper[i]!=bankApplied[i]){const float d=bankDamper[i];
+          for(int k=0;k<bankSlots;++k){const float gp=k<bankSpeaking[i]?bankOpen[o+k]+(bankDamped[o+k]-bankOpen[o+k])*d:bankOpen[o+k];
+            bankTurnRe[o+k]=bankCos[o+k]*gp;bankTurnIm[o+k]=bankSin[o+k]*gp;}
+          const auto lag=[](float re,float im,float& lagRe,float& lagIm){
+            const double off=1-static_cast<double>(re),y=im,size=std::max(1e-30,off*off+y*y);
+            lagRe=static_cast<float>((re*off-y*y)/size);lagIm=static_cast<float>(y/size);};
+          const int lagSlots=keyHasDuplex?bankPartials:bankSlots;
+          for(int k=0;k<lagSlots;++k)lag(bankTurnRe[o+k],bankTurnIm[o+k],bankLagRe[o+k],bankLagIm[o+k]);
+          if(keyHasUpper)for(int u=0;u<bankUpperSlots;++u){const float gp=bankUpOpen[uo+u]+(bankUpDamped[uo+u]-bankUpOpen[uo+u])*d;
+            bankUpTurnRe[uo+u]=bankUpCos[uo+u]*gp;bankUpTurnIm[uo+u]=bankUpSin[uo+u]*gp;
+            lag(bankUpTurnRe[uo+u],bankUpTurnIm[uo+u],bankUpLagRe[uo+u],bankUpLagIm[uo+u]);}
+          bankApplied[i]=d;
+          syncBankKeyCoeffs(i);}
+        const float b=bankMix[i],bHf=i>=60?(b<.5f?0.f:1.f):b;
+        ag.activeMask|=(1<<lane);
+        ag.keyPos[lane]=openCount;
+        openKeys[openCount++]={i,bankPoint[i],table->bankFramePlace[i],open,keyHasDuplex,voices[i].active?&ownMotion[i]:nullptr,
+          1-b,b,1-bHf,bHf,table->bankFrameMix[i],table->frameSelf[i]};
+      }
+      if(ag.activeMask)activeGroups[activeGroupCount++]=ag;
     }
     // Only a blow's push on the frame reaches a string's near end.
     const bool ends=frameRings||ended;
@@ -4115,7 +4174,7 @@ struct Piano::Impl {
         bridged[12][s]+=push;bridged[13][s]+=push;
       }
     }
-    alignas(32) float heard[openGroups*4][chunk];
+    alignas(32) float heard[keyCount][chunk];
     for(int s=0;s<frames;++s){
       alignas(16) float moved[points],duplexMoved[points];
       Four sums[points/4];
@@ -4136,14 +4195,14 @@ struct Piano::Impl {
       answering=fastAbs(more)<1e-4?2*controls.sympathetic:answering+more*answerStep;
       const float answers=static_cast<float>(answering);
       float returned[points]{};
-      for(int n=0;n<groupCount;++n){const OpenGroup& g=groups[n];
-        const OpenKey* keys=openKeys+g.first;
-        const int lanes=std::min(4,openCount-g.first);
+      for(int n=0;n<activeGroupCount;++n){const ActiveGroup& ag=activeGroups[n];
         // A key's drive, and for its last two modes the bridge's whole
         // travel when they are its duplex, beyond both the hammer and the
         // damper.
         float xs[4]{},lasts[4]{},ys[4]{};
-        for(int lane=0;lane<lanes;++lane){const OpenKey& k=keys[lane];
+        for(int lane=0;lane<ag.lanes;++lane){
+          if(!(ag.activeMask&(1<<lane)))continue;
+          const OpenKey& k=openKeys[ag.keyPos[lane]];
           const float bridge=k.a*moved[k.point]+k.b*moved[k.point+1];
           xs[lane]=k.open?answers*(bridge-(k.own?k.own->bridge[s]:0.f)):0.f;
           lasts[lane]=k.duplex?(k.a*duplexMoved[k.point]+k.b*duplexMoved[k.point+1]):xs[lane];
@@ -4151,7 +4210,7 @@ struct Piano::Impl {
             const float pushed=pushedAt[k.framePlace][s]+k.frameMix*(pushedAt[k.framePlace+1][s]-pushedAt[k.framePlace][s]);
             ys[lane]=answers*(pushed-(k.own?k.own->nearEnd[s]*k.frameOwn:0.f));}
         }
-        OpenRow* row=openRows+g.row;
+        OpenRow* row=openRows+ag.row;
         const Four moving=Four::at(xs),last=Four::at(lasts),pushing=Four::at(ys);
         Four sum[2]{Four::all(0),Four::all(0)},gives[2]{Four::all(0),Four::all(0)};
         const auto step=[&](OpenRow& m,Four drive,int strand){
@@ -4163,18 +4222,19 @@ struct Piano::Impl {
           sum[strand]+=m.out*im;gives[strand]+=m.back*im;};
         for(int r=0;r<bankPartials;r+=2){step(row[r],moving,0);step(row[r+1],moving,1);}
         step(row[bankPartials],last,0);step(row[bankPartials+1],last,1);
-        for(int r=bankSlots;r<g.rows;r+=2){step(row[r],moving,0);step(row[r+1],moving,1);}
+        for(int r=bankSlots;r<ag.rows;r+=2){step(row[r],moving,0);step(row[r+1],moving,1);}
         float pulls[4],givens[4];
         (sum[0]+sum[1]).to(pulls);(gives[0]+gives[1]).to(givens);
-        for(int lane=0;lane<lanes;++lane){const OpenKey& k=keys[lane];
-          heard[g.first+lane][s]=pulls[lane];
+        for(int lane=0;lane<ag.lanes;++lane){
+          if(!(ag.activeMask&(1<<lane)))continue;
+          const int pos=ag.keyPos[lane];
+          const OpenKey& k=openKeys[pos];
+          heard[pos][s]=pulls[lane];
           const float given=givens[lane];
           returned[k.point]+=k.a*given;returned[k.point+1]+=k.b*given;}
       }
       for(int p=0;p<points;++p)bridgeBack[p]=returned[p];
     }
-    for(int n=0;n<groupCount;++n)eachRow(groups[n],[&](const OpenRow& row,int lane,int at,bool up){
-      (up?bankUpRe:bankRe)[at]=row.re[lane];(up?bankUpIm:bankIm)[at]=row.im[lane];});
     for(int n=0;n<openCount;++n){const OpenKey& k=openKeys[n];
       const float* from=heard[n];const int p=k.point;
       float energy=0;
