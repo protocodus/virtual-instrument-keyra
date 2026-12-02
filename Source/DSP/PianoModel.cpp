@@ -1371,6 +1371,9 @@ struct Voice : StringMotion {
   float floor2=0;            // the squared bridge force under which a partial is let go
   float a1[planeFloats]{},a2[planeFloats]{}; // real 2-pole coefficients for uncoupled free decay
   float bloomLp=0,bloomBandLp=0,bloomHpState=0;
+  float subCosHi[maxK]{},subSinHi[maxK]{};
+  double subDriveBase[maxK]{};
+  float subCosS[3][maxKv]{},subSinS[3][maxKv]{};
 };
 // A hammer against its string, from contact until it has left.
 struct Contact {
@@ -2003,6 +2006,7 @@ struct Piano::Impl {
     const double spread=unisonSpread(key),split=1e-4*(1+7*controls.age);
     // A plain string's own stray goes with Detune (KeyData::stray).
     const double strays=key.wound?1:std::min(2.,controls.detune/.3);
+    const double rate=sampleRate*substeps;
     for(int plane=0;plane<6;++plane){
       const int string=plane%3;const bool isAcross=plane>=3;
       const int n=plane==0?count:isAcross?(string<v.strings?v.across:0):(string<v.strings?v.apart:0);
@@ -2014,6 +2018,12 @@ struct Piano::Impl {
         // The partials the strings play together sit at the unison's pitch.
         const double tuned=plane==0&&k>=v.apart&&v.strings>1?1:apart*(k<maxKv?1+strays*(key.stray[string][k]-1):1)*(isAcross?key.polar[string][k]:1);
         turnOf(2*pi*f0*key.ratio[k]*tuned/sampleRate,v.cosine[o+k],v.sine[o+k]);
+        if(!isAcross&&k<v.apart){
+          const double wSub=2*pi*ideal*key.ratio[k]*tuned;
+          const double lossSub=std::exp(-stringLoss(key,wSub)/rate);
+          v.subCosS[string][k]=static_cast<float>(std::cos(wSub/rate)*lossSub);
+          v.subSinS[string][k]=static_cast<float>(std::sin(wSub/rate)*lossSub);
+        }
       }
     }
     for(int k=0;k<count;++k){
@@ -2030,6 +2040,11 @@ struct Piano::Impl {
       // More tension raises a partial by the share of its frequency the
       // tension gives, the rest being the string's stiffness.
       v.lift[k]=static_cast<float>(2*pi*f0*key.ratio[k]/sampleRate/(1+key.inharmonicity*(k+1)*(k+1)));
+      const double wSub=2*pi*ideal*key.ratio[k];
+      const double lossSub=std::exp(-stringLoss(key,wSub)/rate);
+      v.subCosHi[k]=static_cast<float>(std::cos(wSub/rate)*lossSub);
+      v.subSinHi[k]=static_cast<float>(std::sin(wSub/rate)*lossSub);
+      v.subDriveBase[k]=2./(key.density*key.length*wSub)/rate;
     }
   }
   // A voice's losses, coupling and pull on the bridge from its key as the
@@ -2180,7 +2195,7 @@ struct Piano::Impl {
     const KeyData& key=table->keys[index];
     Contact& c=claimContact(index);
     const Voice& v=voices[index];
-    const double f0=key.hertz*tuningRatio(key),rate=sampleRate*substeps;
+    const double rate=sampleRate*substeps;
     const bool shapeStrike=pull[index]<0?hasAttack[index]:pullAttackChange[index]!=0;
     c.attackLeft=shapeStrike?attackFrames:0;
     if(c.attackLeft)c.attack={};
@@ -2188,7 +2203,6 @@ struct Piano::Impl {
     c.apart=v.strings>1?std::min(v.partials,v.apart):0;
     c.giveLo=c.giveHi=0;c.late=late;c.strength=strength;
     c.lastAccel=0;
-    const double invSub=1./substeps;
     const auto bankOf=[&](int k,float& bre,float& bim){
       bre=bim=0;
       if(k<bankSpeaking[index]){bre=bankRe[index*bankSlots+k];bim=bankIm[index*bankSlots+k];}
@@ -2197,17 +2211,18 @@ struct Piano::Impl {
     };
     const auto bridgeTurn=[&](int k,double together,float cosSub,float sinSub,float& outRe,float& outIm){
       const double gSamp=v.open[k]+(v.damped[k]-v.open[k])*v.damper;
-      const double gSub=gSamp>0?std::pow(gSamp,invSub):0.;
+      const double gSub=gSamp>0
+        ?(substeps==4?fastSqrt(fastSqrt(gSamp)):substeps==2?fastSqrt(gSamp):substeps==1?gSamp:std::pow(gSamp,1./substeps))
+        :0.;
       const double reC=key.couplingRe[k]*together/rate,imC=key.couplingIm[k]*together/rate;
       const double cr=reC*cosSub-imC*sinSub,ci=reC*sinSub+imC*cosSub;
       outRe=static_cast<float>(cosSub*gSub-cr);
       outIm=static_cast<float>(sinSub*gSub-ci);
     };
     for(int k=0;k<c.partials;++k){
-      const double w=2*pi*f0*key.ratio[k],loss=std::exp(-stringLoss(key,w)/rate);
-      const float cSub=static_cast<float>(std::cos(w/rate)*loss),sSub=static_cast<float>(std::sin(w/rate)*loss);
+      const float cSub=v.subCosHi[k],sSub=v.subSinHi[k];
       c.shape[k]=strikeShape[k];
-      c.drive[k]=static_cast<float>(2*strikeShape[k]/(key.density*key.length*w)/rate);
+      c.drive[k]=static_cast<float>(strikeShape[k]*v.subDriveBase[k]);
       const double term=static_cast<double>(c.shape[k])*sSub*c.drive[k];
       if(k<c.apart)c.giveLo+=term;
       else{
@@ -2218,17 +2233,12 @@ struct Piano::Impl {
         c.giveHi+=term;
       }
     }
-    const double spread=unisonSpread(key),strays=key.wound?1:std::min(2.,controls.detune/.3);
     double met[3]{};
     for(int j=0;j<c.strings;++j){
-      const double apart=std::pow(2.,spread*key.detune[j]/1200.);
       const int o=planeStart[j];
       double m=0;
       for(int k=0;k<c.apart;++k){
-        const double tuned=apart*(1+strays*(key.stray[j][k]-1));
-        const double w=2*pi*f0*key.ratio[k]*tuned,loss=std::exp(-stringLoss(key,w)/rate);
-        const float cSub=static_cast<float>(std::cos(w/rate)*loss),sSub=static_cast<float>(std::sin(w/rate)*loss);
-        bridgeTurn(k,1.,cSub,sSub,c.turnReS[j][k],c.turnImS[j][k]);
+        bridgeTurn(k,1.,v.subCosS[j][k],v.subSinS[j][k],c.turnReS[j][k],c.turnImS[j][k]);
         float bre,bim;bankOf(k,bre,bim);
         c.reS[j][k]=v.re[o+k]+bre;c.imS[j][k]=v.im[o+k]+bim;
         m+=static_cast<double>(c.shape[k])*c.imS[j][k];
@@ -4711,10 +4721,22 @@ void Piano::strike(int key,float velocity,float soft,std::uint32_t chance) noexc
     late=std::exp(catchSpreadTime*draw());strength=std::pow(10.,catchSpreadDb*draw()/20);
     p.strikeTilt=strikeTiltSpread*draw();shift=strikeShiftSpread*draw();p.strikeFelt=strikeFeltSpread*draw();}
   const KeyData& made=p.table->keys[key];
-  for(int n=1;n<=maxK;++n){
-    if(shift==0||made.shape[n-1]==0){p.strikeShape[n-1]=made.shape[n-1];continue;}
-    const double felt=n*pi*feltWidth(key)/(2*made.length); // as the key's own shape is made
-    p.strikeShape[n-1]=static_cast<float>(std::sin(n*pi*(made.strike+shift/made.length))*std::sin(felt)/felt);}
+  if(shift==0){
+    std::copy(made.shape,made.shape+maxK,p.strikeShape);
+  }else{
+    const double dA=pi*(made.strike+shift/made.length);
+    const double dB=pi*feltWidth(key)/(2*made.length); // as the key's own shape is made
+    const double ca=std::cos(dA),sa=std::sin(dA);
+    const double cb=std::cos(dB),sb=std::sin(dB);
+    double sinA=0.,cosA=1.,sinB=0.,cosB=1.;
+    for(int n=1;n<=maxK;++n){
+      const double nSinA=sinA*ca+cosA*sa,nCosA=cosA*ca-sinA*sa;
+      const double nSinB=sinB*cb+cosB*sb,nCosB=cosB*cb-sinB*sb;
+      sinA=nSinA;cosA=nCosA;sinB=nSinB;cosB=nCosB;
+      if(made.shape[n-1]==0.f){p.strikeShape[n-1]=0.f;continue;}
+      p.strikeShape[n-1]=static_cast<float>(sinA*sinB/(n*dB));
+    }
+  }
   p.setDrive(v,key,clampf(soft,0,1));
   p.startContact(key,clampf(velocity,0,1),clampf(soft,0,1),late,strength,chance);
 }
