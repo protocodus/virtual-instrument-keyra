@@ -7052,3 +7052,32 @@ dry releases across all five piano bodies (`C1–E6`):
   warnings, and full CTest (`-L "unit|audio|perf"`) passes `13/13`.
 
 
+## 2026-12-02 — Damper-node metallic whistle fix (`damperFelt`)
+
+User ear check caught a metallic `1378 / 1778 Hz` ring at `0:07–0:08` of
+`releases-upright` (`G3` released under half-pedal `0.58`); analysis showed the
+same displacement-node comb null on Concert Grand (`1180 Hz`, `C3` 9th partial):
+
+- **Cause:** `damperFelt()` (`Source/DSP/PianoModel.cpp`) evaluated only
+  transverse displacement `0.5 * (1 - cos(2*n*pi*0.115) * sinc(a))` at fixed
+  damper centre `0.115 L`. Near `n = 7–9`, where a displacement node sits under
+  the felt, `damperFelt` collapsed from `0.97` (`n = 4`) back down to `0.31`,
+  letting the `7th–9th` partials ring out `+15 to +21 dB` above neighbouring
+  partials.
+- **Fix:** Added `(u^4 / (1 + u^4)) * 0.5 * (1 + c)` (`u = 1.7 * a`) flexural
+  slope damping across the felt footprint, keeping `n = 1` anchored
+  (`0.301 -> 0.302–0.307`) for the 7–12 s full-pedal chord decay (`-35.38 dB`
+  @ 7 s, `-61.35 dB` @ 12 s) while filling the `n = 7–9` comb null to `0.90–0.99`.
+- **Verification:**
+  - `7.8–8.3 s` half-pedal release peaks: Upright `1378 Hz` `-65.3 -> -73.8 dB`
+    (`-8.5 dB`), `1778 Hz` `-65.4 -> -82.0 dB` (`-16.6 dB`), `1316 Hz`
+    `-75.9 -> -83.2 dB` (`-7.3 dB`); Concert Grand `1180 Hz` `-71.8 -> -81.8 dB`
+    (`-10.0 dB`), `1376 Hz` `-77.3 -> -86.9 dB` (`-9.6 dB`), `1780 Hz`
+    `-87.9 -> -107.5 dB` (`-19.6 dB`).
+  - `Tools/benchmark_pedal.py` (Salamander `pedalD1 / pedalD2` ring error):
+    `11.83 / 7.83 -> 11.04 / 7.06 dB`; `Tools/benchmark_releases.py`
+    (Helsinki): `8.63 / 9.16 dB`.
+  - Held `C4` (`d = 0`): byte-for-byte identical (`cmp -s`); `KeyraDSPCxx17`:
+    `0` warnings; full CTest (`-L "unit|audio|perf"`): `13/13` passed.
+
+

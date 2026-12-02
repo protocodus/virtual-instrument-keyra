@@ -254,14 +254,19 @@ double damperWidth(const Design& d,int key) noexcept {
   const double t=clamp(key/static_cast<double>(std::max(1,d.undamped)),0,1);
   return d.upright?mix(.040,.018,t):mix(.055,.022,t);
 }
-// Spatial average of sin^2(n pi x / L) over a damper of width damperWidth
-// centred at 0.115 L, mapped onto the existing [0.2, 1.0] floor so the
-// fundamentals and the full pedal's 7-12 s decay hold; upper partials under
-// the grazing felt damp faster.
+// Spatial average of transverse displacement sin^2(n pi x / L) plus flexural
+// slope damping cos^2(n pi x / L) across a felt damper of width damperWidth
+// centred at 0.115 L, mapped onto [0.2, 1.0]. The k^4 flexural term keeps
+// n = 1 anchored for the 7-12 s full-pedal decay while filling the n = 7-9
+// displacement-node comb null that otherwise lets upper partials whistle.
 double damperFelt(const Design& d,int key,double length,int partialNumber) noexcept {
   const double a=partialNumber*pi*damperWidth(d,key)/length;
   const double sinc=std::abs(a)<1e-6?1-a*a/6:std::sin(a)/a;
-  return .2+.8*.5*(1-std::cos(2*partialNumber*pi*.115)*sinc);
+  const double c=std::cos(2*partialNumber*pi*.115)*sinc;
+  const double disp=.5*(1-c);
+  const double u2=(1.7*a)*(1.7*a),u4=u2*u2;
+  const double bend=(u4/(1+u4))*.5*(1+c);
+  return .2+.8*std::min(1.,disp+bend);
 }
 // Nonlinear two-regime wool-nap / dense-core damper engagement:
 // outer wool nap grazes upper partials earlier (high nap -> concave curve),
