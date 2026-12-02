@@ -120,6 +120,6 @@ matched both partition schedules and were finite. The two-worker batch took
 realtime benchmark or Reason host qualification.
 
 Source retains the repository's existing ownership terms; this archive adds no
-license grant. Reference measurements use Alexander Holm's Salamander Grand
-Piano V3 under [CC BY 3.0](../../../References/GrandFullRange/upstream/LICENSE-CC-BY-3.0.txt),
+license grant. Reference measurements use Alexander Holm's Salamander Grand Piano V3
+under [CC BY 3.0](../../../References/GrandFullRange/upstream/LICENSE-CC-BY-3.0.txt),
 with [attribution and acquisition limits](../../../References/GrandFullRange/README.md).

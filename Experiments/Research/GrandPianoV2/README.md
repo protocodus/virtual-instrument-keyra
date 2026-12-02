@@ -115,6 +115,6 @@ The imported JSON evidence retains historical file hashes and machine paths as p
 
 ## Limits
 
-There is no blind listening panel or claim of Pianoteq parity. Training spans one instrument, one microphone arrangement and five anchor pitches. Geometry, hammer felt, bridge mobility, dampers and room response still contain authored approximations. Missing mechanisms include longitudinal/phantom partials, geometric string nonlinearity, hereditary felt memory, duplex strings, action noise and detailed lid/rim radiation. Sustain and sympathetic transfer work numerically, but their strength is not calibrated against pedal-controlled recordings.
+There is no blind listening panel or claim of commercial parity. Training spans one instrument, one microphone arrangement and five anchor pitches. Geometry, hammer felt, bridge mobility, dampers and room response still contain authored approximations. Missing mechanisms include longitudinal/phantom partials, geometric string nonlinearity, hereditary felt memory, duplex strings, action noise and detailed lid/rim radiation. Sustain and sympathetic transfer work numerically, but their strength is not calibrated against pedal-controlled recordings.
 
 The POC source and original musical performances were created locally for this task. The reference recordings retain Alexander Holm's CC BY attribution. Research papers linked from [MODEL.md](MODEL.md) remain under their respective licenses; their source code and neural weights are not bundled.

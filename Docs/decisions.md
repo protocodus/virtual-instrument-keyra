@@ -38,7 +38,7 @@ release/pedal and their coupled behavior before materials, presets or UI.
 
 ## 2026-10-26 — spend CPU on audible completeness
 
-The user cites Arturia Piano V3 and Pianoteq as evidence that realtime physical
+The user cites commercial physical-modeling pianos as evidence that realtime physical
 pianos are practical, and explicitly accepts reduced precision or quality when
 the difference is hardly audible. Their priority is broad, integrated behavior:
 an approximate key press/release sound can contribute more realism than a more
@@ -4062,10 +4062,10 @@ A C4 at velocity 110 after one at 50 stood 2.1 dB (grand) and 2.8 dB
 (upright) under the same strike alone in A, and 0.3 and 1.0 dB under in B.
 What is left in B is the two waves' phases at a strike interval that is a
 whole number of periods apart each time, which A has as well. The same
-phrases through Arturia's Piano V3, the owner's renders of three of its
+phrases through a commercial physical-modeling reference, the owner's renders of three of its
 pianos, stand −1.9 to +2.0 dB at C4, +0.8 to +5.6 dB at C2 and +1.1 to
 +8.2 dB at C6 against their first strike, never turned down as A's are.
-Piano V3 is itself a model, so it is a second opinion on the direction and
+That reference is itself a model, so it is a second opinion on the direction and
 not a measurement of a piano; no audio of it is kept here.
 
 What it licenses. Removing numbers nothing measured, not a new law: the
@@ -4152,7 +4152,7 @@ tier's demos and the `perf` tier pass, and `KeyraDSPCxx17` builds. The takes'
 energies in `Tools/corpus/yamaha-c3-pedal-wash.json` were measured on the
 owner's copy of the library by the tool's own procedure.
 
-The owner's renders of Arturia's Piano V3 prompted the measurement: its
+The owner's renders of a commercial physical-modeling reference prompted the measurement: its
 pedalled notes build a wash Keyra's did not. It is a model and no audio of
 it is kept here; the level comes from the Yamaha C3's takes alone.
 
@@ -6360,12 +6360,12 @@ samples 0.10 dB louder.
 
 ## 2026-11-16 — 2.24.0: the keyboard's two ends, chosen by ear against the recording
 
-The owner bounced Arturia's Piano V3 (American, German and Japanese grands,
+The owner bounced a commercial physical-modeling reference (American, German and Japanese grands,
 Classical and Jazz uprights) through a fortissimo score written for it (30
 keys every minor third at velocity 127, repeated strikes, chords) and asked:
-"can you calibrate keyra using the piano v3? it is a model, but it is an
+"can you calibrate keyra using the physical-modeling reference? it is a model, but it is an
 industry standard, and it is probably well calibrated. we do not have to do
-1:1 similarity, but getting closer might be good". Piano V3 is a model, its
+1:1 similarity, but getting closer might be good". The reference is a model, its
 presets and microphones unknown, so it was not fitted to. The Salamander's
 sixteenth layer holds the same 30 keys, and the two references were set
 beside Keyra 2.23.0:
@@ -6374,15 +6374,15 @@ beside Keyra 2.23.0:
   velocity. Against the recording's curve of level (each key's first second,
   both channels, about the median key) Keyra's A0 to F#1 stood 3.5 to 4.4 dB
   low at the eighth layer and 1.1 to 3.1 at the sixteenth, its D#7 to C8 up
-  to 3.1 dB high at the eighth and 4.6 to 8.4 at the sixteenth; Piano V3's
+  to 3.1 dB high at the eighth and 4.6 to 8.4 at the sixteenth; the physical-modeling reference's
   grands stand 3 to 4 dB over Keyra in the lowest octave and 5 to 12 dB under
   it at C8.
 - Both have more from 2 to 4 kHz and more strike noise from A2 to middle C at
   fortissimo. 2.21.0, with the whole rise, is short by the same, so it is the
   hammers' fit. Not taken up here; a Known gap.
-- They disagree on the bass's brightness (Piano V3 10 to 14 dB over Keyra at
+- They disagree on the bass's brightness (commercial model 10 to 14 dB over Keyra at
   4 and 8 kHz, the recording within 1.5 dB of Keyra) and on the treble's ring
-  (Piano V3 21 to 26 dB/s, Keyra 13 to 15, the recording 9). Left alone.
+  (commercial model 21 to 26 dB/s, Keyra 13 to 15, the recording 9). Left alone.
 
 Listening set 8 (not committed): A0, C1, D#1, F#1, A1, C2, then C4, D#4, F#4,
 then A6, C7, D#7, F#7, A7, C8, each held 1 s, at velocity 60 and then 127,
@@ -6399,9 +6399,9 @@ A's level on the three middle notes (−3.71 dB).
 
 The owner chose **D** ("d is good"). That licensed 2.24.0: `scaleTrimDb` and
 the rise's fade in the top. It is a choice by ear against the recording, with
-Piano V3 as a second witness, not a fit; the trim is a voicing of levels and
+the physical-modeling reference as a second witness, not a fit; the trim is a voicing of levels and
 its cause in the model is not found (README, Known gaps). Every piano takes
-it, on the Salamander's and Piano V3's grands and Piano V3's uprights, which
+it, on the Salamander's and the reference's grands and uprights, which
 stand the same way against the Upright (its lowest octave 3.3 dB lower, its C8
 13 dB higher). `pascalScale` was pinned again, 0.34 to 1.17 dB down.
 

@@ -153,8 +153,8 @@ last channel holding the physical key.
 
 ### 2.24.0 — 2026-11-16 — the keyboard's two ends against the recording (the owner's choice)
 
-The owner asked for Keyra to be set closer to Arturia's Piano V3 and gave
-bounces of its three grands and two uprights. What Piano V3 and the recorded
+The owner asked for Keyra to be set closer to a commercial physical-modeling reference and gave
+bounces of its three grands and two uprights. What that physical-modeling reference and the recorded
 Salamander grand both say was put to the owner as a listening set with the
 recording as reference; the owner chose by ear
 ([decisions](Docs/decisions.md)).
@@ -168,7 +168,7 @@ recording as reference; the owner chose by ear
   recording's curve at medium velocity and 4.6 to 8.4 dB over it at full,
   and now 0.2 to 1.7 dB.
 - Over the 30 keys the curve's error goes from 2.26 to 1.63 dB at medium
-  velocity and 3.31 to 2.37 dB at full. Piano V3's grands stand as the
+  velocity and 3.31 to 2.37 dB at full. The physical-modeling reference's grands stand as the
   recording does on both points at full velocity, and its uprights against
   the Upright; every piano takes the same trim.
 - **Each piano's level is pinned again**, 0.34 to 1.17 dB down, as typical
@@ -183,7 +183,7 @@ recording as reference; the owner chose by ear
   is the concert grand's re-pin, 0.75 dB down, read at the earlier gain
   ([report](Docs/validation/grand-keyboard-levels-benchmark-2026-11-16.md)).
   The Upright's Helsinki benchmark is run with the build.
-- Left alone: Piano V3's bass is 10 to 14 dB brighter than Keyra's at
+- Left alone: the physical-modeling reference's bass is 10 to 14 dB brighter than Keyra's at
   fortissimo and its treble dies twice as fast, but the recording stands
   with Keyra on the first and rings longer than Keyra on the second. From
   A2 to middle C both references have more bite at fortissimo than Keyra
@@ -1946,7 +1946,7 @@ is written independently of it.
 - **The tenor lacks bite at fortissimo.** From A2 to middle C the hardest
   blows hold 6 to 12 dB less from 2 to 4 kHz in their first half second than
   the Salamander's sixteenth layer, and 3 to 12 dB less strike noise;
-  Arturia's Piano V3 is brighter still. It is so with and without the
+  the commercial physical-modeling reference is brighter still. It is so with and without the
   fortissimo's rise, so it is the hammers' fit, which is not done again.
 - **How unlike two strikes are is chosen by ear.** A strike's level spreads
   2.2 dB, twice what the upright library's twelve genuine second strikes

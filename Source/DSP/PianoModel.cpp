@@ -4526,7 +4526,7 @@ struct Piano::Impl {
 // first second, both channels, about the median key) the model's lowest
 // octave stood 3.5 to 4.4 dB low at the eighth layer and 1.1 to 3.1 at the
 // sixteenth, and its keys from D#7 up to 3.1 dB high at the eighth; three
-// grands of another maker's model (Arturia Piano V3) stand the same way at
+// grands of a commercial physical-modeling reference stand the same way at
 // full velocity. With these the curve's error over the 30 keys goes from
 // 2.26 to 1.63 dB at the eighth layer and 3.31 to 2.37 at the sixteenth. A
 // trim of the keys' levels, as a technician's voicing is, not a cause found

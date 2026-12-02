@@ -45,8 +45,8 @@ reset/partition continuity. Synthesis emits baseline/candidate/stem WAVs, the
 virtual driver, diagnostic traces and physical-state/force checkpoint proofs.
 Only observation changes; the original mechanics run once per case.
 
-The recorded TRAIN comparison additionally needs the authenticated Salamander
-Grand Piano V3 reference files and the frozen metric workflow described in the
+The recorded TRAIN comparison additionally needs the authenticated
+Salamander Grand Piano V3 reference files and the frozen metric workflow described in the
 [parent review documentation](../README.md). Do not treat regenerated model audio
 alone as new reference validation. No new fit, parameter search or acquisition
 is performed by this producer.

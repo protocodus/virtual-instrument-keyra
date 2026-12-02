@@ -7,9 +7,9 @@ with the accepted Belmont C voicing and Mechanics at UI 0.4 / raw 0.175.
 
 ## What the comparison supports
 
-Piano V3 remains the stronger provisional production-readiness benchmark because
+The commercial physical-modeling reference remains the stronger provisional production-readiness benchmark because
 Keyra has demonstrated keyboard/velocity consistency defects. This is not a
-blind listening ranking, nor a claim that Piano V3 passed the same exhaustive
+blind listening ranking, nor a claim that the reference passed the same exhaustive
 keyboard audit. The common Bugatti Step performance and whole-performance level
 matching isolate many performance differences, but factory voicing, dynamics and
 microphone choices still differ. Do not turn a spectral statistic into a claim

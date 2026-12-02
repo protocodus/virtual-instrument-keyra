@@ -112,7 +112,7 @@ The reference recordings are **Salamander Grand Piano V3 by Alexander Holm**, an
 | Partial decay rate | 3.88 dB/s | 2.83 dB/s |
 | Attack rise time | 8.29 ms | 19.17 ms |
 
-Attack timing regressed. All four held-out-pitch envelope errors and several upper-register/edge cases also regressed. The [complete benchmark](Research/GrandPianoV2/BENCHMARK.md) includes every case and limitation; error reductions are not percentages of perceptual realism or a claim of Pianoteq parity.
+Attack timing regressed. All four held-out-pitch envelope errors and several upper-register/edge cases also regressed. The [complete benchmark](Research/GrandPianoV2/BENCHMARK.md) includes every case and limitation; error reductions are not percentages of perceptual realism or a claim of commercial parity.
 
 ## Build the preserved reference
 
