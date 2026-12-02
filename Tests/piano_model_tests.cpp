@@ -977,6 +977,20 @@ int main(){
      const double babyDrop=c2Drop(Body::babyGrand),concertDrop=c2Drop(Body::concertGrand);
      std::cout<<"C2 decay drop (0.1..0.4 vs 1.2..2.0 s): Baby="<<babyDrop<<" dB, Concert="<<concertDrop<<" dB\n";
      check(b.take.finite()&&babyDrop>concertDrop+1.5,"Baby Grand C2 decays faster than Concert Grand C2");}
+    // The board's lowest mode has no neighbour to share a string's partial
+    // with, so the string must lose what that mode takes. The Parlor's A1
+    // (55.0 Hz) sits on its first mode (55.8 Hz); B1 does not. From 0.15-0.55 s
+    // to 0.55-0.95 s A1's fundamental fell 6.0 dB while the string's loss was
+    // held to what several modes would share out, and falls 16.2 with the
+    // mode's own; the limit stands midway. B1's falls 1.8 either way.
+    {const auto falls=[&](int midi,double hertz){
+       Controls c=bare();c.body=Body::parlorGrand;c.sympathetic=c.duplex=0;
+       b.start(c);piano.holdDamper(keyOf(midi),true);piano.strike(keyOf(midi),80/127.f);b.run(1.6);
+       const double at=b.take.pitch(hertz,.1,1.4);
+       return b.take.tone(at,.05,.45)-b.take.tone(at,.45,.85);};
+     const double on=falls(33,55.0),beside=falls(35,61.7);
+     std::cout<<"Parlor fundamental's first fall: A1 "<<on<<" dB, B1 "<<beside<<" dB\n";
+     check(b.take.finite()&&on>11.1&&beside<4,"a string on the board's lone lowest mode loses what that mode takes");}
     // 2. Baby Grand musical 6:3 bass tuning keeps A0 stretch within [-24, -10] cents.
     {const double babyStretch=piano.report(Body::babyGrand,0).stretchCents;
      std::cout<<"Baby Grand A0 stretch: "<<babyStretch<<" cents\n";
