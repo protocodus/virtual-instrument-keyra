@@ -263,6 +263,20 @@ double damperFelt(const Design& d,int key,double length,int partialNumber) noexc
   const double sinc=std::abs(a)<1e-6?1-a*a/6:std::sin(a)/a;
   return .2+.8*.5*(1-std::cos(2*partialNumber*pi*.115)*sinc);
 }
+// Nonlinear two-regime wool-nap / dense-core damper engagement:
+// outer wool nap grazes upper partials earlier (high nap -> concave curve),
+// while the denser core engages smoothly on low partials (low nap).
+// Exact 0 at d=0 (open string) and exact 1 at d=1 (fully seated damper).
+constexpr double damperNapCornerHz=900.;
+constexpr float damperCoreCurve=2.0f,damperNapBoost=.15f;
+KEYRA_FORCE_INLINE float damperEngage(float d,float nap) noexcept {
+  if(d<=0.f)return 0.f;
+  if(d>=1.f)return 1.f;
+  const float u=1.f-d;
+  const float core=d-damperCoreCurve*d*d*u;
+  const float graze=d+damperNapBoost*d*u;
+  return core+(graze-core)*nap;
+}
 // The bridge's bending waves are bridgeWave / sqrt(f) m long (maple 33 mm
 // high).
 constexpr double bridgeWave=16.3;
@@ -1355,6 +1369,7 @@ struct Voice : StringMotion {
   float couplingRe[maxK]{},couplingIm[maxK]{}; // per sample
   float bridge[maxK]{};         // newtons on the bridge per metre
   float open[maxK]{},damped[maxK]{}; // the loss per sample, damper off and on
+  float napWeight[maxK]{};
   float acrossDamper=1;         // grazing damper share on across-the-bridge planes
   float tension[maxK]{};        // the longitudinal force's share
   float lift[maxK]{};           // radians a sample a partial gains per unit of glide
@@ -1528,6 +1543,7 @@ struct Piano::Impl {
   float bankCos[keyCount*bankSlots]{},bankSin[keyCount*bankSlots]{};
   float bankIn[keyCount*bankSlots]{},bankOut[keyCount*bankSlots]{};
   float bankOpen[keyCount*bankSlots]{},bankDamped[keyCount*bankSlots]{};
+  float bankNap[keyCount*bankSlots]{};
   float bankEnd[keyCount*bankSlots]{}; // a mode's drive from its string's near end
   // What each mode's pull gives back to the bridge.
   float bankBack[keyCount*bankSlots]{},bankUpBack[keyCount*bankUpperSlots]{};
@@ -1547,6 +1563,7 @@ struct Piano::Impl {
   float bankUpCos[keyCount*bankUpperSlots]{},bankUpSin[keyCount*bankUpperSlots]{};
   float bankUpIn[keyCount*bankUpperSlots]{},bankUpOut[keyCount*bankUpperSlots]{};
   float bankUpOpen[keyCount*bankUpperSlots]{},bankUpDamped[keyCount*bankUpperSlots]{};
+  float bankUpNap[keyCount*bankUpperSlots]{};
   float bankUpEnd[keyCount*bankUpperSlots]{};
   bool bankUpperActive[keyCount]{};
   float damperOn[keyCount]{};   // each damper's own weight on its strings, 0 off to 1
@@ -1942,7 +1959,7 @@ struct Piano::Impl {
       // share there, since 2.14.0 carried them to 64 across.
       const float alone=plane>=3&&v.strings>1?1.f/v.strings:1.f;
       const float dampStep=d*(plane>=3?acrossDamper:1.f);
-      for(int k=0;k<n;++k){const float g=v.open[k]+(v.damped[k]-v.open[k])*dampStep;
+      for(int k=0;k<n;++k){const float g=v.open[k]+(v.damped[k]-v.open[k])*damperEngage(dampStep,v.napWeight[k]);
         const float lift=v.glide*v.lift[k];const float self=own*(k>=v.apart?alone:1.f);
         const float tr=(v.cosine[o+k]-lift*v.sine[o+k])*g-self*v.couplingRe[k];
         const float ti=(v.sine[o+k]+lift*v.cosine[o+k])*g-self*v.couplingIm[k];
@@ -2073,13 +2090,14 @@ struct Piano::Impl {
     // grand's, so the upright is held to the recorded grand's.
     const double along=table->design.upright?.1:.2;
     for(int k=0;k<count;++k){
-      const double w=2*pi*f0*key.ratio[k];
+      const double hertz=f0*key.ratio[k],w=2*pi*hertz;
       const double loss=stringLoss(key,w);
       // Dampers hold a partial the less the nearer one of its nodes lies to
       // the felt, averaged across the damper's physical width along the string.
       const double felt=damperFelt(table->design,index,key.length,k+1);
       v.open[k]=static_cast<float>(std::exp(-loss/sampleRate));
       v.damped[k]=static_cast<float>(std::exp(-(loss+key.damper*felt)/sampleRate));
+      v.napWeight[k]=static_cast<float>(1.-std::exp(-hertz/damperNapCornerHz));
       // The string's pull on the bridge is its tension times its slope
       // there, T k pi / L per metre of mode k, alternating, and a hinged
       // stiff string's bending adds E I (k pi / L)^3: 1 + B k^2 times the
@@ -2211,7 +2229,7 @@ struct Piano::Impl {
       bankComplexAt(index,k,bre,bim);
     };
     const auto bridgeTurn=[&](int k,double together,float cosSub,float sinSub,float& outRe,float& outIm){
-      const double gSamp=v.open[k]+(v.damped[k]-v.open[k])*v.damper;
+      const double gSamp=v.open[k]+(v.damped[k]-v.open[k])*damperEngage(v.damper,v.napWeight[k]);
       const double gSub=gSamp>0
         ?(substeps==4?fastSqrt(fastSqrt(gSamp)):substeps==2?fastSqrt(gSamp):substeps==1?gSamp:std::pow(gSamp,1./substeps))
         :0.;
@@ -3195,12 +3213,12 @@ struct Piano::Impl {
       bankHasDuplex[i]=hasDuplex;bankSpeaking[i]=hasDuplex?bankPartials:bankSlots;
       const bool hasUpper=!hasDuplex&&key.partials>bankSlots&&key.hertz*key.ratio[bankSlots-1]<table->crossover;
       bankUpperActive[i]=hasUpper;
-      const auto clearSlot=[](float& re,float& im,float& in,float& out,float& cs,float& sn,float& op,float& dp){
-        re=im=in=out=0;cs=1;sn=0;op=dp=0;
+      const auto clearSlot=[](float& re,float& im,float& in,float& out,float& cs,float& sn,float& op,float& dp,float& nap){
+        re=im=in=out=0;cs=1;sn=0;op=dp=nap=0;
       };
-      const auto fillSpeaking=[&](int slot,float& re,float& im,float& in,float& out,float& cs,float& sn,float& op,float& dp,float& end,float& back,double& held){
+      const auto fillSpeaking=[&](int slot,float& re,float& im,float& in,float& out,float& cs,float& sn,float& op,float& dp,float& nap,float& end,float& back,double& held){
         if(slot>=key.partials||still*key.ratio[slot]>.45*sampleRate){
-          clearSlot(re,im,in,out,cs,sn,op,dp);return;
+          clearSlot(re,im,in,out,cs,sn,op,dp,nap);return;
         }
         const double hertz=still*key.ratio[slot],w=2*pi*hertz;
         // Sympathetic strings ring on as Weinreich horizontal/anti-symmetric
@@ -3233,6 +3251,7 @@ struct Piano::Impl {
         }else back=static_cast<float>(held/answer);
         op=static_cast<float>(std::exp(-loss/sampleRate));
         dp=static_cast<float>(std::exp(-(loss+damper)/sampleRate));
+        nap=static_cast<float>(1.-std::exp(-hertz/damperNapCornerHz));
         in=static_cast<float>(driven);
         out=static_cast<float>(pull);
         end=static_cast<float>(std::abs(driven)); // the frame's drive is not the bridge's
@@ -3241,19 +3260,20 @@ struct Piano::Impl {
         bankEnd[at]=bankBack[at]=0;bankHeld[at]=0;
         const bool isDuplex=hasDuplex&&slot>=bankPartials;
         if(!isDuplex){
-          fillSpeaking(slot,bankRe[at],bankIm[at],bankIn[at],bankOut[at],bankCos[at],bankSin[at],bankOpen[at],bankDamped[at],bankEnd[at],bankBack[at],bankHeld[at]);
+          fillSpeaking(slot,bankRe[at],bankIm[at],bankIn[at],bankOut[at],bankCos[at],bankSin[at],bankOpen[at],bankDamped[at],bankNap[at],bankEnd[at],bankBack[at],bankHeld[at]);
           continue;
         }
         // The length behind the bridge as a short string of its own.
         const double ratio=key.duplexRatio[slot-bankPartials],hertz=still*ratio;
         if(hertz>.45*sampleRate){
-          clearSlot(bankRe[at],bankIm[at],bankIn[at],bankOut[at],bankCos[at],bankSin[at],bankOpen[at],bankDamped[at]);continue;
+          clearSlot(bankRe[at],bankIm[at],bankIn[at],bankOut[at],bankCos[at],bankSin[at],bankOpen[at],bankDamped[at],bankNap[at]);continue;
         }
         const double w=2*pi*hertz,length=key.length/ratio;
         const double loss=5+stringLoss(key,w),pull=key.tension*pi/length*key.strings,drive=2/(key.density*length*w)*(key.tension*pi/length);
         turnOf(2*pi*std::min(hertz*bent,.45*sampleRate)/sampleRate,bankCos[at],bankSin[at]);
         bankOpen[at]=static_cast<float>(std::exp(-loss/sampleRate));
         bankDamped[at]=bankOpen[at];
+        bankNap[at]=0.f;
         const double amount=2*controls.duplex;
         if(amount==0&&bankIn[at]!=0&&(bankRe[at]!=0||bankIm[at]!=0)){
           // A kick first changes velocity. Stopping its drive before the
@@ -3269,9 +3289,9 @@ struct Piano::Impl {
       for(int u=0;u<bankUpperSlots;++u){const int at=i*bankUpperSlots+u;
         bankUpEnd[at]=bankUpBack[at]=0;bankUpHeld[at]=0;
         if(!hasUpper){
-          clearSlot(bankUpRe[at],bankUpIm[at],bankUpIn[at],bankUpOut[at],bankUpCos[at],bankUpSin[at],bankUpOpen[at],bankUpDamped[at]);continue;
+          clearSlot(bankUpRe[at],bankUpIm[at],bankUpIn[at],bankUpOut[at],bankUpCos[at],bankUpSin[at],bankUpOpen[at],bankUpDamped[at],bankUpNap[at]);continue;
         }
-        fillSpeaking(bankSlots+u,bankUpRe[at],bankUpIm[at],bankUpIn[at],bankUpOut[at],bankUpCos[at],bankUpSin[at],bankUpOpen[at],bankUpDamped[at],bankUpEnd[at],bankUpBack[at],bankUpHeld[at]);
+        fillSpeaking(bankSlots+u,bankUpRe[at],bankUpIm[at],bankUpIn[at],bankUpOut[at],bankUpCos[at],bankUpSin[at],bankUpOpen[at],bankUpDamped[at],bankUpNap[at],bankUpEnd[at],bankUpBack[at],bankUpHeld[at]);
       }
     }
     rebuildBankGroups();
@@ -4143,14 +4163,14 @@ struct Piano::Impl {
         const bool hasDuplex=keyHasDuplex&&(bankIn[o+bankPartials]!=0||bankIn[o+bankPartials+1]!=0);
         if(!open&&!hasDuplex&&!bankAwake[i])continue;
         if(bankDamper[i]!=bankApplied[i]){const float d=bankDamper[i];
-          for(int k=0;k<bankSlots;++k){const float gp=k<bankSpeaking[i]?bankOpen[o+k]+(bankDamped[o+k]-bankOpen[o+k])*d:bankOpen[o+k];
+          for(int k=0;k<bankSlots;++k){const float gp=k<bankSpeaking[i]?bankOpen[o+k]+(bankDamped[o+k]-bankOpen[o+k])*damperEngage(d,bankNap[o+k]):bankOpen[o+k];
             bankTurnRe[o+k]=bankCos[o+k]*gp;bankTurnIm[o+k]=bankSin[o+k]*gp;}
           const auto lag=[](float re,float im,float& lagRe,float& lagIm){
             const double off=1-static_cast<double>(re),y=im,size=std::max(1e-30,off*off+y*y);
             lagRe=static_cast<float>((re*off-y*y)/size);lagIm=static_cast<float>(y/size);};
           const int lagSlots=keyHasDuplex?bankPartials:bankSlots;
           for(int k=0;k<lagSlots;++k)lag(bankTurnRe[o+k],bankTurnIm[o+k],bankLagRe[o+k],bankLagIm[o+k]);
-          if(keyHasUpper)for(int u=0;u<bankUpperSlots;++u){const float gp=bankUpOpen[uo+u]+(bankUpDamped[uo+u]-bankUpOpen[uo+u])*d;
+          if(keyHasUpper)for(int u=0;u<bankUpperSlots;++u){const float gp=bankUpOpen[uo+u]+(bankUpDamped[uo+u]-bankUpOpen[uo+u])*damperEngage(d,bankUpNap[uo+u]);
             bankUpTurnRe[uo+u]=bankUpCos[uo+u]*gp;bankUpTurnIm[uo+u]=bankUpSin[uo+u]*gp;
             lag(bankUpTurnRe[uo+u],bankUpTurnIm[uo+u],bankUpLagRe[uo+u],bankUpLagIm[uo+u]);}
           bankApplied[i]=d;

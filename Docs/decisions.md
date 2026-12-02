@@ -6983,3 +6983,36 @@ Verified and executed on `main` (`0d8a83c`); final reports are in
   - Pedal wash: Parlor `-0.9 / -1.5 dB` (`train/dev`), Concert `-0.8 / -3.4 dB`.
   - Refreshed 6 Chopin demos (`out/chopin-demos-229/01..06*.wav`) and RMS-matched
     `2.24.0 vs current` A/B pairs in `out/chopin-demos-229/ab-2240-vs-current/`.
+
+
+## 2026-12-02 — Nonlinear convex-core and wool-nap damper felt engagement (Step 8)
+
+Evaluated nonlinear damper-felt contact in `Source/DSP/PianoModel.cpp`
+(`damperEngage(d, nap)`) against the shipping linear travel curve (`A`):
+
+- **Candidates tested (RMS-matched 24-bit 48 kHz A/B/C listening set):**
+  - **A (baseline `3888bc3`):** Linear damper interpolation (`d`).
+  - **B (`damperNapCornerHz = 900 Hz`, `damperCoreCurve = 2.0f`,
+    `damperNapBoost = 0.15f`):** Division-free two-regime law combining a convex
+    core compression curve (`core = d - 2.0 * d^2 * (1 - d)`) with subtle
+    frequency-dependent outer wool-nap grazing (`graze = d + 0.15 * d * (1 - d)`),
+    interpolated by precomputed `nap = 1 - exp(-hertz / 900)` with exact
+    endpoints `0` at `d = 0` and `1` at `d = 1`.
+  - **C (`750 Hz`, `2.2f`, `0.65f`):** More aggressive wool-nap high-partial
+    grazing.
+- **Choice:** Owner delegated selection to the recommended candidate **B**,
+  which deepens half-pedal warmth and fundamental bloom (`CC 45` / `64` C4
+  pedal travel `-79.8 / -57.2 -> -71.0 / -53.7 dB`, repedalled C3
+  `-43.4 -> -40.9 dB`) without accelerating upper-partial release damping
+  or hurting dry key releases.
+- **Verification:**
+  - Held-note `C4` (`d = 0`): byte-for-byte identical (`cmp -s` clean, zero
+    `KeyVoicing.h` or `pascalScale` drift).
+  - `Tools/benchmark_releases.py` (Helsinki 1967, `22 train / 4 dev`):
+    `5.31 / 5.30 dB -> 5.28 / 5.29 dB`.
+  - `Tools/benchmark_pedal.py` (Salamander `pedalD1 / pedalD2` ring error):
+    `12.05 / 8.11 dB -> 11.83 / 7.83 dB`.
+  - Full-pedal chord (`KeyraEngineTests`): `-35.17 dB` @ 7 s, `-60.83 dB` @ 12 s.
+  - `KeyraDSPCxx17`: 0 warnings; `KeyraLevels --check`: all checks passed;
+    CTest (`-L "unit|audio|perf"`): `13/13` passed.
+
