@@ -117,6 +117,20 @@ inline double fastAbs(double x) noexcept {return std::abs(x);}
 inline float fastAbsf(float x) noexcept {return std::abs(x);}
 inline double fastSqrt(double x) noexcept {return std::sqrt(x);}
 #endif
+// Bitwise IEEE-754 magnitude check: catches NaN, +/-Inf, and |x| > limit in one
+// integer compare (works even under -ffast-math / -fno-builtin).
+KEYRA_FORCE_INLINE std::uint32_t floatMagBits(float x) noexcept {
+  std::uint32_t bits=0;
+  std::memcpy(&bits,&x,sizeof(bits));
+  return bits&0x7fffffffu;
+}
+KEYRA_FORCE_INLINE std::uint32_t maxChunkMagBits(const float* data,int count) noexcept {
+  std::uint32_t peak=0;
+  for(int s=0;s<count;++s){const std::uint32_t m=floatMagBits(data[s]);if(m>peak)peak=m;}
+  return peak;
+}
+constexpr std::uint32_t maxVoiceForceBits=0x49742400u;  // 1.0e6f N (>50x fff peak)
+constexpr std::uint32_t maxBusPressureBits=0x47c35000u; // 1.0e5f Pa (~194 dB SPL)
 // The width of felt on the string, metres (the keys' shape, below).
 double feltWidth(int key) noexcept {return mix(.008,.003,key/87.);}
 // The sum of a[k] b[k] in eight strands: summed in order, every add waits for
@@ -3665,6 +3679,17 @@ struct Piano::Impl {
     }
     settleRoom();std::memset(spreadLine,0,sizeof(spreadLine));
   }
+  void retireVoice(int i) noexcept {
+    Voice& v=voices[i];
+    v.active=false;v.forcing=false;v.twoPole=false;v.sounding=0;v.bloomLp=v.bloomBandLp=v.bloomHpState=0;
+    for(int m=0;m<maxLong;++m)v.longY1[m]=v.longY2[m]=0;
+    std::memset(v.re,0,sizeof(v.re));std::memset(v.im,0,sizeof(v.im));std::memset(v.force,0,sizeof(v.force));
+    OwnMotion& own=ownMotion[i];
+    own.travel=own.crossTravel=own.near=0;
+    own.frame.z1=own.frame.z2=0;
+    std::memset(own.bridge,0,sizeof(own.bridge));std::memset(own.nearEnd,0,sizeof(own.nearEnd));
+    for(int j=0;j<contactSpan;++j)if(contacts[j].key==i){contacts[j].active=false;contacts[j].attackLeft=0;}
+  }
   void silence() noexcept {
     for(auto& v:voices){v.active=false;v.forcing=false;v.twoPole=false;v.sounding=0;v.damper=0;v.appliedDamper=-1;v.bloomLp=v.bloomBandLp=v.bloomHpState=0;for(int m=0;m<maxLong;++m)v.longY1[m]=v.longY2[m]=0;
       std::memset(v.re,0,sizeof(v.re));std::memset(v.im,0,sizeof(v.im));std::memset(v.force,0,sizeof(v.force));}
@@ -3956,6 +3981,11 @@ struct Piano::Impl {
           each[s]=x+hp;
         }
         v.bloomLp=lpS;v.bloomBandLp=xbS;v.bloomHpState=hpS;
+      }
+      if(maxChunkMagBits(each,frames)>maxVoiceForceBits){
+        std::fill_n(each,frames,0.f);
+        retireVoice(i);
+        continue;
       }
       const float hfMix=i>=60?(v.pointMix<.5f?0.f:1.f):v.pointMix;
       const float pulled=pull[i]<0?voicing[i]:pull[i],b=v.pointMix*pulled,a=pulled-b;
@@ -4259,10 +4289,19 @@ struct Piano::Impl {
           const float given=givens[lane];
           returned[k.point]+=k.a*given;returned[k.point+1]+=k.b*given;}
       }
-      for(int p=0;p<points;++p)bridgeBack[p]=returned[p];
+      for(int p=0;p<points;++p){
+        if(floatMagBits(static_cast<float>(returned[p]))>maxVoiceForceBits){
+          bridgeBack[p]=0;travel[p]=crossTravel[p]=duplexTravel[p]=0;
+        }else bridgeBack[p]=returned[p];
+      }
     }
     for(int n=0;n<openCount;++n){const OpenKey& k=openKeys[n];
       const float* from=heard[n];const int p=k.point;
+      if(maxChunkMagBits(from,frames)>maxVoiceForceBits){
+        zeroBankKeyState(k.key,bankSlots,bankUpperActive[k.key]);
+        bankAwake[k.key]=false;bankEnergy[k.key]=0;
+        continue;
+      }
       float energy=0;
       for(int s=0;s<frames;++s){
         answered[p][s]+=k.a*from[s];answered[p+1][s]+=k.b*from[s];
@@ -4317,6 +4356,16 @@ struct Piano::Impl {
       }
       roomAt=(roomAt+1)&(roomRingLongest-1);earlyAt=(earlyAt+1)&(earlySize-1);
       if(gliding&&--roomGliding==0)settleRoom();
+    }
+    bool busExceeded=maxChunkMagBits(left,frames)>maxBusPressureBits||maxChunkMagBits(right,frames)>maxBusPressureBits;
+    if(!busExceeded&&mics){
+      for(int c=0;c<2*micCount;++c)if(mics[c]&&maxChunkMagBits(mics[c],frames)>maxBusPressureBits){busExceeded=true;break;}
+    }
+    if(busExceeded){
+      std::fill_n(left,frames,0.f);std::fill_n(right,frames,0.f);
+      if(mics)for(int c=0;c<2*micCount;++c)if(mics[c])std::fill_n(mics[c],frames,0.f);
+      silence();
+      return;
     }
     lineAt+=frames;
     if(lineAt>=lineSpan)lineAt-=lineSpan;

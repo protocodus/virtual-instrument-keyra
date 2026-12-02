@@ -1020,6 +1020,19 @@ int main(){
      std::cout<<"A0 B: Concert="<<bConc<<" Studio="<<bStud<<" Parlor="<<bParl<<" Baby="<<bBaby<<" Upright="<<bUpri<<'\n';
      check(bStud>=1.65e-4&&bStud<=2.3e-4&&bUpri>3.4e-4&&bConc<bStud&&bStud<bParl&&bParl<bBaby,
            "A0 wound inharmonicity matches physical scale targets and orders smoothly across grands");}
+    // Step 9a: Per-chunk stability watchdog retires pathological bridge impulses and recovers cleanly.
+    {Controls c=bare();c.body=Body::concertGrand;c.room=0;
+     b.start(c);
+     piano.knockBridge(keyOf(60),1e9f);
+     b.run(.15);
+     double peak=0;
+     for(float s:b.take.left)peak=std::max(peak,std::abs(static_cast<double>(s)));
+     for(float s:b.take.right)peak=std::max(peak,std::abs(static_cast<double>(s)));
+     check(b.take.finite()&&peak<=1e5,"watchdog bounds pathological bridge impulse without NaN/Inf");
+     piano.holdDamper(keyOf(60),true);piano.strike(keyOf(60),.7f);b.run(.35);
+     const double recovered=b.take.db(.16,.45);
+     std::cout<<"Watchdog recovery C4 level after 1e9 N*s bridge impulse: "<<recovered<<" dB\n";
+     check(b.take.finite()&&recovered>-50.0,"engine recovers cleanly after watchdog retirement and plays subsequent notes");}
   }
   std::cout<<"piano_model_failures="<<failures<<'\n';
   return failures?1:0;
