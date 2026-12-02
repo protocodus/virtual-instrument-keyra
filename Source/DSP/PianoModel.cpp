@@ -223,7 +223,7 @@ constexpr Design designs[bodyCount]{
   // 2.74 m concert grand (deep, singing, wide dynamic bloom)
   {false,2.01,8,20,20,1.45,1.55,{.86,.10},{.22,.80},69,true,1.,1.,50,.014,.011,.25,19.5,6500,3800,.64,.47,.120,8, 1.00, 0.00,1.00,0.96,1.04},
   // 1.86 m parlor grand (warm, woody, intimate singing)
-  {false,1.40,8,26,26,1.42,1.12,{.86,.11},{.20,.82},69,true,.98,.72,65,.014,.011,.25,19.5,6500,3800,.60,.52,.125,8, 1.18,-0.08,1.01,0.98,1.08},
+  {false,1.40,8,26,26,1.42,1.12,{.86,.11},{.20,.82},69,true,.98,.72,65,.014,.011,.25,19.5,6500,3800,.60,.52,.121,8, 1.18,-0.08,1.01,0.98,1.08},
   // 1.50 m baby grand (crisp, percussive, quicker sustain, musical 6:3 bass tuning)
   {false,1.14,10,28,28,1.40,.86,{.86,.13},{.18,.84},68,true,.90,1.28,80,.014,.011,.25,19.5,6500,3800,.56,.42,.114,6, 0.85, 0.06,1.01,1.12,0.88},
   // 1.25 m upright (warm soft felt, thicker less-tapered bridge, realistic wound bass B)
@@ -666,11 +666,14 @@ void designStrings(Tables& t,int body) noexcept {
     // more between its partials than the recordings hold.
     constexpr double eps=.44,steeper=1.0,kept=1e-3;
     const double fromMiddle=i-39;
-    k.hammerExponent=throughThree(i,2.3,2.5,3.0)+.047-.0033*std::max(0.,-fromMiddle)+steeper+d.hammerExpDelta;
+    const double trebleExpDelta=d.upright?0.:-.11*clamp((i-48.)/24.,0.,1.)*clamp((87.-i)/10.,0.,1.);
+    k.hammerExponent=throughThree(i,2.3,2.5,3.0)+.047-.0033*std::max(0.,-fromMiddle)+steeper+d.hammerExpDelta+trebleExpDelta;
     k.hammerMass=d.hammerMass*1e-3*throughThree(i,4.9,2.97,2.2);
-    k.hammerStiffness=d.hammerStiffness*.084*std::exp(throughThree(i,std::log(4.0e8),std::log(4.5e9),std::log(1.0e12))
+    const double xMatch=mix(1.0e-3,8.2e-4,clamp((i-48.)/39.,0.,1.));
+    const double uprightBass=d.upright?clamp((12-i)/12.,0.,1.):0.;
+    k.hammerStiffness=d.hammerStiffness*(1.+.22*uprightBass)*.084*std::exp(throughThree(i,std::log(4.0e8),std::log(4.5e9),std::log(1.0e12))
       +2.302585*(fromMiddle>0?-.0075:.0065)*fromMiddle)*std::pow(kept,-(steeper+d.hammerExpDelta))
-      *std::pow(10.,.78*clamp((i-51)/36.,0,1));
+      *std::pow(10.,.78*clamp((i-51)/36.,0,1))*std::pow(xMatch,-trebleExpDelta);
     // The grand's felt remembers its compression for 90 microseconds at
     // middle C, less up the scale and never under 25, and from C2 down what
     // 2.28.0 gave it (0.42 ms at C2, 0.57 ms at A0). 2.28.0's 260
@@ -694,8 +697,10 @@ void designStrings(Tables& t,int body) noexcept {
     // which its soft blows need. Set against those recordings.
     const double belowMiddle=std::max(fromMiddle,-24.);
     // Smooth upper-mid relaxation easing around C#5 softens 2-8 kHz attack glare while preserving C3-B3 partials.
-    const double midWarm=1.+.28*std::exp(-.5*std::pow((i-52.)/9.,2.));
-    k.hammerTau=d.hammerTauScale*(d.upright?2.6e-4*std::exp((fromMiddle>0?-.045:-.020)*fromMiddle)
+    const double midWarm=1.+(d.upright?.28*std::exp(-.5*std::pow((i-52.)/9.,2.))
+                                    :.30*std::exp(-.5*std::pow((i-50.)/10.,2.)));
+    const double uprightBassTau=d.upright?1.-.03*clamp((12-i)/12.,0.,1.):1.;
+    k.hammerTau=d.hammerTauScale*uprightBassTau*(d.upright?2.6e-4*std::exp((fromMiddle>0?-.045:-.020)*fromMiddle)
       :fromMiddle>0?std::max(26e-6,.90e-4*midWarm*std::exp(-.043*fromMiddle))
       :.90e-4*midWarm*std::exp(-.064*belowMiddle-.020*(fromMiddle-belowMiddle)));
     k.hammerEps=eps;
@@ -729,8 +734,11 @@ void designStrings(Tables& t,int body) noexcept {
     // fall in their first second and a half. Neither is fitted again to the
     // bridge and board below.
     const double trebleCurve=clamp((i-64)/23.,0,1);
-    k.loss1=d.stringLossScale*(.12*std::exp(.013*i)+1.55*std::pow(trebleCurve,1.35));
-    k.loss2=d.stringLossScale*.72*(.08+.42*clamp((i-12)/40.,0,1));
+    const double acrossWeight=d.upright?0.:clamp((d.acrossScale-.88)/.20,0.,1.);
+    const double altoTrebleLoss=d.upright?0.:(.06*acrossWeight*std::exp(-.5*std::pow((i-53.)/6.0,2.))+.035*std::exp(-.5*std::pow((i-67.)/4.5,2.)));
+    const double uprightMid=d.upright?clamp((i-26)/10.,0.,1.)*clamp((62-i)/10.,0.,1.):0.;
+    k.loss1=d.stringLossScale*(1.+.06*uprightMid)*(.12*std::exp(.013*i)+1.55*std::pow(trebleCurve,1.35)+altoTrebleLoss);
+    k.loss2=d.stringLossScale*.72*(1.+.06*uprightMid)*(.08+.42*clamp((i-12)/40.,0,1));
     k.loss3=1.2e-9;
     // The top keys have no dampers: theirs is what Mute's felt takes.
     k.damper=mix(22,150,std::min(1.,i/static_cast<double>(d.undamped)));
@@ -765,7 +773,8 @@ void designStrings(Tables& t,int body) noexcept {
       // more than theirs.
       const double topEnd=clamp((i-51)/36.,0,1);
       k.across[j]=static_cast<float>(mix(.30,.48,topEnd)+.14*r.uniform());
-      const double acrossDrive=d.acrossScale*mix(.46,.16,topEnd)*(.75+.25*r.uniform());
+      const double altoShare=1.-acrossWeight*.16*std::exp(-.5*std::pow((i-52.)/7.0,2.));
+      const double acrossDrive=d.acrossScale*altoShare*mix(.46,.16,topEnd)*(.75+.25*r.uniform());
       k.acrossDrive[j]=static_cast<float>(acrossDrive*(r.uniform()<.5?-1:1));
     }
     // A unison's strings sit about its pitch.
@@ -2215,7 +2224,15 @@ struct Piano::Impl {
     // An upright's soft pedal halves hammer run; a grand shifts onto ungrooved
     // side felt with slightly more lateral compliance (shank flex). Practice
     // felt adds inelastic impact absorption before the string.
-    c.velocity=hammerSpeed(velocity,controls.dynamics,key.topRise)*(upright?std::sqrt(1-.5*soft):(1-.18*soft))*(1-.05*controls.felt);
+    double strikeSpeed=hammerSpeed(velocity,controls.dynamics,key.topRise);
+    if(upright){
+      const double regW=clamp((index-14.)/12.,0.,1.)*clamp((64-index)/11.,0.,1.);
+      const double uExp=.069+(1.-.069)*std::expm1(1.18*velocity)/std::expm1(1.18);
+      const double u2=uExp*uExp,u4=u2*u2;
+      const double upSpeed=5.*1.25*std::pow(uExp,dynamicsPower(controls.dynamics))*(1.+.22*key.topRise*u4*u4);
+      strikeSpeed=mix(strikeSpeed,upSpeed,regW);
+    }
+    c.velocity=strikeSpeed*(upright?std::sqrt(1-.5*soft):(1-.18*soft))*(1-.05*controls.felt);
     // Start just touching the closest string of the unison so no string begins embedded.
     c.position=c.start=minMet;c.deepest=0;
     c.mass=key.hammerMass*c.strings;
