@@ -3342,13 +3342,16 @@ struct Piano::Impl {
     for(int k=0;k<modes;++k){const double hertz=t.modeHertz[k],w=2*pi*hertz/sampleRate;
       const double gOrig=std::exp(-pi*hertz*t.modeLoss[k]*lossScale/sampleRate);
       // Parseval-compensated modal overlap refinement on horizontal grand boards:
-      // accelerate 60-135 Hz LF onset build-up and gently smooth sparse 100-210 Hz
-      // low-modal valleys while conserving per-mode band energy.
+      // accelerate 60-135 Hz LF onset build-up, smooth sparse 100-210 Hz valleys,
+      // and gently broaden the 420-1050 Hz transition band while tapering above
+      // 1.05 kHz, conserving per-mode impulse energy.
       const double f2=hertz*hertz,f4=f2*f2,bodyScale=t.design.upright?0.:1.;
       const double lfBoost=bodyScale*.23*(f4/(f4+60.*60.*60.*60.))/(1.+f4/(135.*135.*135.*135.));
       const double sparseFill=bodyScale*.06*(f4/(f4+100.*100.*100.*100.))/(1.+f4/(210.*210.*210.*210.));
-      const double g=std::exp(-pi*hertz*t.modeLoss[k]*lossScale*(1.+lfBoost+sparseFill)/sampleRate);
-      const double energyNorm=std::sqrt((1.-g*g)/std::max(1.-gOrig*gOrig,1e-12));
+      const double midSmooth=bodyScale*.14*(f4/(f4+420.*420.*420.*420.))/(1.+f4/(1050.*1050.*1050.*1050.));
+      const double g=std::exp(-pi*hertz*t.modeLoss[k]*lossScale*(1.+lfBoost+sparseFill+midSmooth)/sampleRate);
+      const double denom=1.-gOrig*gOrig;
+      const double energyNorm=denom>1e-12?std::sqrt((1.-g*g)/denom):1.;
       boardTurnRe[k]=static_cast<float>(std::cos(w)*g);boardTurnIm[k]=static_cast<float>(std::sin(w)*g);
       for(int p=0;p<points;++p){boardIn[p][k]=static_cast<float>(energyNorm*t.modeIn[p][k]/sampleRate);
         boardRim[p][k]=static_cast<float>(energyNorm*t.modeEdge[p][k]/sampleRate);}
