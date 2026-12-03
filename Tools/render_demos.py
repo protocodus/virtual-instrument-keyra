@@ -36,7 +36,7 @@ def main():
         'engine': 'Current reduced modal engine; not the preserved nonlinear solver',
         'renderer_sha256': digest(renderer),
         'source_sha256': digest(ROOT/'Source/DSP/KeyraEngine.cpp'),
-        'calibration_sha256': digest(ROOT/'Source/DSP/MeasuredModalData.h'),
+        'calibration_sha256': digest(ROOT/'Source/DSP/RibbedBoardData.h'),
         'settings': '48 kHz, all product defaults, no post-render normalization or effects',
         'composition_provenance': 'Original authored scores and controller study; no external MIDI',
         'cases': [],

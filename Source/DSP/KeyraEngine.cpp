@@ -51,7 +51,7 @@ struct Engine::Impl {
   model::Piano piano;
   // Pascals at the microphones to the output's units, for each piano: what
   // puts its typical playing at -9 VU on Reason's meter (Tools/KeyraLevels.cpp).
-  static constexpr double pascalScale[model::bodyCount]{.196439,.241483,.203057,.258375,.241044};
+  static constexpr double pascalScale[model::bodyCount]{.196439,.241483,.205858,.254939,.236886};
   std::array<float,chunk> pianoLeft{},pianoRight{};
   // Each microphone's own output through a chunk, held back by the output
   // stage's look-ahead (ForteOutput::maxDelay < 2048) to meet the mix.
@@ -157,9 +157,16 @@ struct Engine::Impl {
     piano.process(pianoLeft.data(),pianoRight.data(),mics?own:nullptr,frames);
     const double scale=pascalScale[static_cast<int>(set.body)];
     if(mics){const int late=output.DelaySamples();
-      for(int i=0;i<frames;++i){const int at=(micAt+i)&2047,from=(micAt+i-late)&2047;
-        for(int c=0;c<2*model::micCount;++c)if(mics[c]){auto& line=micDelay[c];
-          line[at]=static_cast<float>(scale*micChunk[c][i]);mics[c][i]=line[from];}}}
+      const int writeAt=micAt&2047,firstW=std::min(frames,2048-writeAt);
+      const int readAt=(micAt-late)&2047,firstR=std::min(frames,2048-readAt);
+      for(int c=0;c<2*model::micCount;++c)if(mics[c]){
+        auto& line=micDelay[c];const float* src=micChunk[c].data();float* dst=mics[c];
+        for(int i=0;i<firstW;++i)line[writeAt+i]=static_cast<float>(scale*src[i]);
+        for(int i=firstW;i<frames;++i)line[i-firstW]=static_cast<float>(scale*src[i]);
+        std::copy_n(line.data()+readAt,firstR,dst);
+        if(firstR<frames)std::copy_n(line.data(),frames-firstR,dst+firstR);
+      }
+    }
     micAt=(micAt+frames)&2047;
     for(int i=0;i<frames;++i){
       width+=smooth*(set.width-width);

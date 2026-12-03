@@ -412,10 +412,6 @@ constexpr int roomRingOf(int line,double sampleRate){
   return size;
 }
 constexpr int roomRingLongest=roomRingOf(roomLines-1,192000);
-// The Room KeyVoicing.h measures the microphones at: the default, which
-// KeyraLevels --write-keys plays.
-constexpr float voicedRoom=.6f;
-static_assert(Controls{}.room==voicedRoom,"KeyVoicing.h measures the microphones at the default Room");
 // Each microphone hears the room's lines under its own row of signs, a Walsh
 // row over each side's sixteen lines (left the even lines, right the odd):
 // the rows multiply to zero, so no two microphones' rooms correlate, as
@@ -2299,7 +2295,7 @@ struct Piano::Impl {
       const double upSpeed=5.*1.25*std::pow(uExp,dynamicsPower(controls.dynamics))*(1.+.22*key.topRise*u4*u4);
       strikeSpeed=mix(strikeSpeed,upSpeed,regW);
     }
-    c.velocity=strikeSpeed*(upright?std::sqrt(1-.5*soft):(1-.18*soft))*(1-.05*controls.felt);
+    c.velocity=strikeSpeed*(upright?std::sqrt(1-.5*soft):(1-.18*soft))*(1-.08*controls.felt);
     // Start just touching the closest string of the unison so no string begins embedded.
     c.position=c.start=minMet;c.deepest=0;
     c.mass=key.hammerMass*c.strings;
@@ -3508,8 +3504,8 @@ struct Piano::Impl {
     // alone do not.
     const int body=static_cast<int>(controls.body);
     // A key's pull for pairs at `level`, each signed as it is wired, so only
-    // Invert signs it (KeyVoicing.h measures them so, each with its own room
-    // at the default Room).
+    // Invert signs it (KeyVoicing.h measures the microphones dry without the
+    // room so voicing stays consistent across all Room sizes).
     double level[micCount];
     for(int a=0;a<micCount;++a)level[a]=levelGoal[a]*t.mic[a].side;
     for(int i=0;i<keyCount;++i){
@@ -3535,11 +3531,11 @@ struct Piano::Impl {
         attackPowerChange+=contribution*attack.change;
         for(int b=a;b<micCount;++b)got+=(a==b?1:2)*level[a]*level[b]**heard++;
       }
-      // Keep the established 15 dB guard against cancellation between
-      // faders. A measured solo pickup has no such cancellation: the
-      // upright Tube at C7 legitimately needs 16.6 dB. Let the individual
-      // powers justify that range without amplifying a near-null blend.
-      constexpr double limitPower=5.6*5.6;
+      // Guard against deep phase cancellation between faders (up to 20 dB,
+      // covering genuine dry multi-mic cancellations like Studio Grand MIDI 94).
+      // A measured solo pickup has no such cancellation: the individual powers
+      // justify its range without amplifying an extreme near-null blend.
+      constexpr double limitPower=10.*10.;
       const double low=std::min(even/limitPower,individualPower);
       const double high=std::max(even*limitPower,individualPower);
       voicing[i]=even>0?static_cast<float>(std::sqrt(even/clamp(got,low,high)))*trim:trim;
@@ -3628,13 +3624,14 @@ struct Piano::Impl {
        lowSide=std::min(lowSide,dot(at,across)-1.5);highSide=std::max(highSide,dot(at,across)+1.5);ceiling=std::max(ceiling,dot(at,up)+1.5);}
      const Plane walls[earlyWalls]{{{-along.x,-along.y,-along.z},behind},{along,beyond},
                                    {{-across.x,-across.y,-across.z},-lowSide},{across,highSide},{up,ceiling}};
+     constexpr double earlySpecular=.25,earlyWallCap=.15;
      for(int m=0;m<micCount;++m){const MicSpec& spec=table->mic[m];
        for(int ch=0;ch<2;++ch){const Vec at=spec.position[ch],aim=spec.axis[ch];
          const auto pattern=[&](Vec from){return 1-spec.cardioid+spec.cardioid*.5*(1+dot(unit(from-at),aim));};
          const double direct=norm(board-at),facing=std::max(.05,pattern(board));
          for(int w=0;w<earlyWalls;++w){const Vec image=mirror(board,walls[w]);const double path=norm(image-at);
            early[2*m+ch][w]=static_cast<float>(std::min(earlySize-3.,(path-direct)/343*sampleRate));
-           gain[2*m+ch][w]=static_cast<float>(wallReflection*direct/path*pattern(image)/facing);}}
+           gain[2*m+ch][w]=static_cast<float>(std::min(earlyWallCap,earlySpecular*wallReflection*direct/path*pattern(image)/facing));}}
        // A pair's two sides in a diffuse field.
        const double apart=norm(spec.position[1]-spec.position[0]);
        roomOwn[m]=1;roomCross[m]=0;roomBond[m]=0;
@@ -4246,7 +4243,9 @@ struct Piano::Impl {
         low[p]=static_cast<float>(crossIn*(crossTravel[p]-lowBefore)-crossOut*step);
       }
       for(int j=0;j<points/4;++j)sums[j]=Four::at(moved+4*j);
-      for(int q=0;q<points;++q){const Four by=Four::all(low[q]);for(int j=0;j<points/4;++j)sums[j]+=Four::at(cross[q]+4*j)*by;}
+      for(int q=0;q<points;++q){const Four by=Four::all(low[q]);
+        #pragma unroll
+        for(int j=0;j<points/4;++j)sums[j]+=Four::at(cross[q]+4*j)*by;}
       for(int j=0;j<points/4;++j)sums[j].to(moved+4*j);}
       const double more=2*controls.sympathetic-answering;
       answering=fastAbs(more)<1e-4?2*controls.sympathetic:answering+more*answerStep;
@@ -4486,8 +4485,10 @@ struct Piano::Impl {
         for(int j=0;j<pushCount;++j){
           const float* at=pushing[j]+k;
           const Four force=Four::all(pushes[j]);
+          #pragma unroll
           for(int v=0;v<4;++v)in[v]+=Four::at(at+4*v)*force;
         }
+        #pragma unroll
         for(int v=0;v<4;++v)advanceBoard(k+4*v,in[v]);
       }
       for(;k+4<=modes;k+=4){
@@ -4509,6 +4510,7 @@ struct Piano::Impl {
         for(;k+8<=modes;k+=8){
           const Four re0=Four::at(path.boardRe+k),im0=Four::at(path.boardIm+k);
           const Four re1=Four::at(path.boardRe+k+4),im1=Four::at(path.boardIm+k+4);
+          #pragma unroll
           for(int ch=0;ch<2;++ch){
             const auto& weights=outNow[out+ch];
             low[2*ch]+=Four::at(weights[0]+k)*re0;high[2*ch]+=Four::at(weights[0]+k+4)*re1;
@@ -4535,8 +4537,10 @@ struct Piano::Impl {
       {
         const auto addHf=[&](int out){
           float total=0;
+          #pragma unroll
           for(int z=0;z<hfZones;++z){
             float zSum=0;const int o=z*hfLinesPerZone;
+            #pragma unroll
             for(int k=0;k<hfLinesPerZone;++k)zSum+=hfSigns[out][o+k]*hfBack[o+k];
             total+=hfFdnGain[out][z]*zSum;
           }
@@ -4588,22 +4592,17 @@ struct Piano::Impl {
       if(read<0)read+=lineSpan;
       const float* line=path.line[tap.point];
       const float* struckLine=path.lineStruck[tap.point];
-      const float lg=tap.gain*lfPt[tap.point];
+      const float g=tap.gain,lg=g*lfPt[tap.point];
       const int first=std::min(frames,lineSpan-read);
       const auto accumulate=[&](int off,int srcOff,int size){
         for(int s=0;s<size;++s){
-          const float g=tap.gain;
-          if constexpr(roomPickup){
-            const float arrival=g*line[srcOff+s];
-            pressure[off+s]+=arrival;
-          }else{
-            pressure[off+s]+=g*line[srcOff+s];
-          }
-          if(lg!=0.f)lfBuf[off+s]+=lg*struckLine[srcOff+s];
+          if constexpr(roomPickup){const float arrival=g*line[srcOff+s];pressure[off+s]+=arrival;}
+          else pressure[off+s]+=g*line[srcOff+s];
         }
+        if(lg!=0.f)for(int s=0;s<size;++s)lfBuf[off+s]+=lg*struckLine[srcOff+s];
       };
       accumulate(0,read,first);
-      accumulate(first,0,frames-first);
+      if(first<frames)accumulate(first,0,frames-first);
     }
     const int besideCount=tapBesideCount[out];
     const Tap* beside=tapsBeside[out];
@@ -4658,21 +4657,30 @@ struct Piano::Impl {
     for(int m=firstMic;m<endMic;++m)if(heard[m]&&roomShare[m]!=0){
       for(int c=0;c<2;++c){
         float* sum=path.roomPressure[2*m+c];std::fill_n(sum,frames,0.f);
-        for(int k=c;k<roomLines;k+=2)
-          for(int s=0;s<frames;++s)sum[s]+=roomSigns.of[m][k]*back[k][s];
+        for(int k=c;k<roomLines;k+=2){
+          const float sign=roomSigns.of[m][k];const float* bk=back[k];
+          for(int s=0;s<frames;++s)sum[s]+=sign*bk[s];
+        }
       }
     }
     // The Hadamard butterflies stay in stage order, across adjacent frames.
     for(int span=1;span<roomLines;span*=2)for(int i=0;i<roomLines;i+=2*span)
-      for(int k=i;k<i+span;++k)for(int s=0;s<frames;++s){
-        const float a=back[k][s],b=back[k+span][s];
-        back[k][s]=a+b;back[k+span][s]=a-b;
+      for(int k=i;k<i+span;++k){
+        float* bk=back[k];float* bs=back[k+span];int s=0;
+        for(;s+4<=frames;s+=4){const Four a=Four::at(bk+s),b=Four::at(bs+s);(a+b).to(bk+s);(a-b).to(bs+s);}
+        for(;s<frames;++s){const float a=bk[s],b=bs[s];bk[s]=a+b;bs[s]=a-b;}
       }
     for(int k=0;k<roomLines;++k){
       float* ring=path.roomRing.get()+roomStart[k];const int mask=roomMask[k];
       const float* feed=path.pressure[roomOut+((k^(k>>3))&1)];
-      for(int s=0;s<frames;++s)
-        ring[(roomAt+s)&mask]=roomMix*back[k][s]+feed[s]*((k&2)?-roomFeed:roomFeed)+spreadKnock[s]*(((k^(k>>1))&2)?-roomFeed:roomFeed);
+      const float kf=(k&2)?-roomFeed:roomFeed,sf=((k^(k>>1))&2)?-roomFeed:roomFeed;
+      const float* bk=back[k];
+      const int writeAt=roomAt&mask,first=std::min(frames,mask+1-writeAt);
+      const auto writeSlice=[&](int dstOff,int srcOff,int count){
+        for(int s=0;s<count;++s){const int i=srcOff+s;ring[dstOff+s]=roomMix*bk[i]+feed[i]*kf+spreadKnock[i]*sf;}
+      };
+      writeSlice(writeAt,0,first);
+      if(first<frames)writeSlice(0,first,frames-first);
     }
   }
   void radiate(Radiation& path,EarlyHistory& earlyHistory,int firstMic,int endMic,const bool (&heard)[micCount],

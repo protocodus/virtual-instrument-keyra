@@ -316,15 +316,14 @@ Voicing voice(int body){
     std::vector<float> strings[pairs];
     const auto strike=[&](int pair,bool withoutRoom){
       FirstArrival& arrival=first[pair][key];
-      auto sound=keySound(piano,body,keyMixes[pair],key,1,withoutRoom,withoutRoom?nullptr:&arrival.strings);
-      const auto knock=keySound(piano,body,keyMixes[pair],key,0,withoutRoom,withoutRoom?nullptr:&arrival.knock);
-      if(!withoutRoom)for(std::size_t i=0;i<arrival.strings.size();++i)arrival.strings[i]-=arrival.knock[i];
+      auto sound=keySound(piano,body,keyMixes[pair],key,1,withoutRoom,&arrival.strings);
+      const auto knock=keySound(piano,body,keyMixes[pair],key,0,withoutRoom,&arrival.knock);
+      for(std::size_t i=0;i<arrival.strings.size();++i)arrival.strings[i]-=arrival.knock[i];
       for(std::size_t i=0;i<knock.size();++i)sound[i]-=knock[i];
       return sound;};
     for(int pair=0;pair<pairs;++pair){
-      strings[pair]=strike(pair,false);
-      const auto alone=strike(pair,true);
-      dry[static_cast<std::size_t>(pair)][static_cast<std::size_t>(key)]=decibels(meanProduct(alone,alone));
+      strings[pair]=strike(pair,true);
+      dry[static_cast<std::size_t>(pair)][static_cast<std::size_t>(key)]=decibels(meanProduct(strings[pair],strings[pair]));
     }
     std::size_t at=0;
     for(int a=0;a<pairs;++a)for(int b=a;b<pairs;++b)voicing.heard[static_cast<std::size_t>(key)][at++]=meanProduct(strings[a],strings[b]);
@@ -340,9 +339,10 @@ Voicing voice(int body){
   // level on average: voiced onto it, a key gives the pair what the scale
   // says, of which the share without the room is what the key gave it dry.
   // The room comes on top, as the pair sends to it.
+  constexpr std::size_t balanceFirst=15,balanceLast=64;
   double offset[pairs]{};
-  for(std::size_t pair=0;pair<pairs;++pair)for(std::size_t key=0;key<keys;++key)
-    offset[pair]+=(even[pair][key]+dry[pair][key]-level[pair][key]-even[0][key]-dry[0][key]+level[0][key])/keys;
+  for(std::size_t pair=0;pair<pairs;++pair)for(std::size_t key=balanceFirst;key<balanceLast;++key)
+    offset[pair]+=(even[pair][key]+dry[pair][key]-level[pair][key]-even[0][key]-dry[0][key]+level[0][key])/(balanceLast-balanceFirst);
   for(std::size_t key=0;key<keys;++key){
     const double close=std::pow(10.,even[0][key]/10);
     for(double& product:voicing.heard[key])product/=close;
@@ -374,13 +374,13 @@ Voicing voice(int body){
     const double close=std::pow(10.,even[0][key]/10);
     for(int pair=0;pair<pairs;++pair){
       auto& full=strings[pair];
-      full=keySound(piano,body,keyMixes[pair],key,1);
-      const auto knock=keySound(piano,body,keyMixes[pair],key,0);
+      full=keySound(piano,body,keyMixes[pair],key,1,true);
+      const auto knock=keySound(piano,body,keyMixes[pair],key,0,true);
       for(std::size_t i=0;i<full.size();++i)full[i]-=knock[i];
       double& ratio=voicing.attackRatio[pair][key];
       if(ratio<1){
         voicing.unshapedPower[pair][key]=meanProduct(full,full)/close;
-        auto settled=keySound(piano,body,keyMixes[pair],key,1,false,nullptr,0);
+        auto settled=keySound(piano,body,keyMixes[pair],key,1,true,nullptr,0);
         matchHeldEnergy(full,knock,settled,ratio);
       }
     }
@@ -450,7 +450,7 @@ std::vector<Evenness> voicedScales(int jobs){
     keyra::model::Piano piano;piano.prepare(rate);
     KeyLevels level{};
     for(int key=0;key<keys;++key){
-      const auto sound=keySound(piano,body,keyMixes[mix],key,-1);
+      const auto sound=keySound(piano,body,keyMixes[mix],key,-1,true);
       level[static_cast<std::size_t>(key)]=decibels(meanProduct(sound,sound));
     }
     all[task]=evenness(level);
