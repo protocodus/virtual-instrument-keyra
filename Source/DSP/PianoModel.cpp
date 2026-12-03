@@ -3522,12 +3522,13 @@ struct Piano::Impl {
           clearSlot(bankRe[at],bankIm[at],bankIn[at],bankOut[at],bankCos[at],bankSin[at],bankOpen[at],bankDamped[at],bankNap[at]);continue;
         }
         const double w=2*pi*hertz,length=key.length/ratio;
-        const double loss=5+stringLoss(key,w),pull=key.tension*pi/length*key.strings,drive=2/(key.density*length*w)*(key.tension*pi/length);
+        const bool isCimbalom=controls.body==Body::cimbalom;
+        const double loss=(isCimbalom?8.:5.)+stringLoss(key,w),pull=key.tension*pi/length*key.strings,drive=2/(key.density*length*w)*(key.tension*pi/length);
         turnOf(2*pi*std::min(hertz*bent,.45*sampleRate)/sampleRate,bankCos[at],bankSin[at]);
         bankOpen[at]=static_cast<float>(std::exp(-loss/sampleRate));
         bankDamped[at]=bankOpen[at];
         bankNap[at]=0.f;
-        const double amount=4.5*controls.duplex;
+        const double amount=(isCimbalom?.90:4.5)*controls.duplex;
         if(amount==0&&bankIn[at]!=0&&(bankRe[at]!=0||bankIm[at]!=0)){
           // A kick first changes velocity. Stopping its drive before the
           // next boundary must let it coast even if it has yet to pull on
@@ -3741,8 +3742,9 @@ struct Piano::Impl {
     // scale is set at the close pair's level
     // without the room, which also keeps the balance above where the modes
     // alone do not.
+    static_assert(std::size(keyHeard)==bodyCount,"KeyVoicing.h must cover all bodies");
+    static_assert(std::size(keyEven)==bodyCount,"KeyVoicing.h keyEven must cover all bodies");
     const int body=static_cast<int>(controls.body);
-    const bool hasVoicing=body<static_cast<int>(std::size(keyHeard));
     // A key's pull for pairs at `level`, each signed as it is wired, so only
     // Invert signs it (KeyVoicing.h measures the microphones dry without the
     // room so voicing stays consistent across all Room sizes).
@@ -3750,11 +3752,6 @@ struct Piano::Impl {
     for(int a=0;a<micCount;++a)level[a]=levelGoal[a]*t.mic[a].side;
     for(int i=0;i<keyCount;++i){
       const float trim=static_cast<float>(std::pow(10.,scaleTrimDb(i)/20));
-      if(!hasVoicing){
-        for(int a=0;a<micCount;++a)stemVoicing[a][i]=trim;
-        standardVoicing[i]=1.f;
-        voicing[i]=trim;mixAttackChange[i]=0.f;continue;
-      }
       const float* heard=keyHeard[body][i];
       double got=0,even=0,individualPower=0,attackPowerChange=0,unshapedPower=0;
       for(int a=0;a<micCount;++a){

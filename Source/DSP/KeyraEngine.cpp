@@ -52,7 +52,7 @@ struct Engine::Impl {
   model::Piano piano;
   // Pascals at the microphones to the output's units, for each piano: what
   // puts its typical playing at -9 VU on Reason's meter (Tools/KeyraLevels.cpp).
-  static constexpr double pascalScale[]{.196439,.241483,.205858,.254939,.236886,.240000};
+  static constexpr double pascalScale[]{.210315,.225246,.219344,.229236,.229270,.324192};
   static_assert(std::size(pascalScale)==model::bodyCount,"pascalScale must have one entry per Body");
   std::array<float,chunk> pianoLeft{},pianoRight{};
   // Each microphone's own output through a chunk, held back by the output

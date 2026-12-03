@@ -70,7 +70,7 @@ inline constexpr std::array<Preset, 18> factoryPresets {{
     { "Cimbalom", model::Body::cimbalom, .35f, 0.f, .42f, 1.f, .6f, 1.f, .6f, .75f, .75f, { .85f, .45f, .25f, 0.f }, .45f, .75f, 0.f },
     { "Tack Piano", model::Body::upright, .25f, .35f, .5f, 1.f, .5f, 1.f, .5f, .4f, 0.f, { .95f, .35f, 0.f, 0.f }, .25f, .7f, 0.f, model::Preparation::tack, .75f, .30f },
     { "Prepared Bolt", model::Body::concertGrand, 0.f, .1f, .3f, 1.f, .55f, 1.f, .65f, .7f, .5f, { .8f, .4f, .3f, 0.f }, .5f, .8f, 0.f, model::Preparation::bolt, .65f, .27f },
-    { "Harmonic Wedge", model::Body::parlorGrand, 0.f, .1f, .2f, 1.f, .5f, 1.f, .6f, .6f, .5f, { .85f, .35f, .25f, 0.f }, .4f, .75f, 0.f, model::Preparation::wedge, .70f, .50f },
+    { "Harmonic Wedge", model::Body::parlorGrand, 0.f, .1f, .2f, 1.f, .5f, 1.f, .6f, .6f, .5f, { 1.0f, .80f, .60f, .35f, .35f }, .4f, .75f, 0.f, model::Preparation::wedge, .70f, .50f },
     { "Plucked Grand", model::Body::concertGrand, .2f, 0.f, .25f, 1.f, .6f, 1.f, .6f, .75f, .6f, { .9f, .4f, .25f, 0.f }, .5f, .75f, 0.f, model::Preparation::plucked, .75f, .14f }
 }};
 

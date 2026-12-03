@@ -139,20 +139,19 @@ int main(){
     }
   }
   {
-    // Select the deepest upright single-tube entry with a settled pickup-null
-    // attack-pull correction in keyAttackPullRatios (B1's 4-line HF board FDN
-    // removes the old static hfDiffuse comb null on C7 key 75, leaving F6 key
-    // 68 as the active upright tube outlier). Compare its first arrival and held
-    // note with the full steady pull.
+    // Select the deepest single-tube entry with a settled pickup-null attack-pull
+    // correction in keyAttackPullRatios across bodies (after the ribbed board &
+    // HF upgrades removed the upright tube outlier, this selects Concert Grand
+    // A4 key 69, ratio ~0.356). Compare its first arrival and held note with the
+    // full steady pull.
     using namespace keyra::model;
-    Controls c;c.body=Body::upright;c.mic[micClose]=0;c.mic[micTube]=1;
-    c.sympathetic=c.duplex=0;
-    constexpr int body=static_cast<int>(Body::upright);
-    int key=-1;double bestRatio=1;
+    int body=-1,key=-1;double bestRatio=1;
     for(const auto& entry:keyAttackPullRatios)
-      if(entry.body==body&&entry.mic==micTube&&entry.ratio<bestRatio){key=entry.key;bestRatio=entry.ratio;}
-    check(key>=0,"the upright tube has a settled pickup-null correction");
+      if(entry.mic==micTube&&entry.ratio<bestRatio){body=entry.body;key=entry.key;bestRatio=entry.ratio;}
+    check(key>=0,"a tube mic entry has a settled pickup-null correction");
     if(key>=0){
+      Controls c;c.body=static_cast<Body>(body);c.mic[micClose]=0;c.mic[micTube]=1;
+      c.sympathetic=c.duplex=0;
       const auto& products=keyHeard[body][key];
       const double tubePower=products[sizeof(products)/sizeof(products[0])-1];
       const auto play=[&](float pull,bool restrike=false){
