@@ -619,7 +619,7 @@ int main(){
     const Take plain=answering(48,false,0),open=answering(48,false,1),high=answering(84,true,0),sheen=answering(84,true,1);
     std::cout<<"turned up at 0.5 s: the open strings "<<apart(plain,open)<<" dB of C3, the duplex scales "<<apart(high,sheen)<<" dB of C6\n";
     check(apart(plain,open)>-21,"Sympathetic reaches a sounding note");
-    check(apart(high,sheen)>-34,"Duplex reaches a sounding note");
+    check(apart(high,sheen)>-27&&apart(high,sheen)<-15,"Duplex reaches a sounding note with bounded shimmer");
     // Room turned while a chord rings glides there without a click: the
     // high band (a second difference) in the 3 ms after the move stays under
     // its peak in the half second of playing before. 2.18.0 set each wall's
@@ -1090,6 +1090,49 @@ int main(){
      const double liveE4=b.take.pitch(329.6275569,.4,1.35,60.);
      check(b.take.finite()&&std::abs(1200*std::log2(liveE4/329.6275569)-(-3.4215715338))<3.0,
            "live temperament switch retunes sounding voice smoothly and remains finite");}
+  }
+  {
+    // Commit 6: continuous velocity-tracked DamperWooshSynth (mechanics>0 && sympathetic>0,
+    // smoothed over ~20 ms, deadband <=0.06 / >=0.66, slow sweep < fast sweep).
+    const auto sweep=[&](float mech,float symp,int steps,double stepSec,float from=.10f,float to=.65f){
+      Controls c=bare();c.mechanics=mech;c.sympathetic=symp;
+      b.start(c);piano.setPedal(from);b.run(.05);
+      for(int step=1;step<=steps;++step){piano.setPedal(from+(to-from)*step/steps);b.run(stepSec);}
+      b.run(.05);return b.take;
+    };
+    const auto peakOf=[](const Take& t){
+      double pk=0;
+      for(std::size_t i=0;i<t.left.size();++i)pk=std::max({pk,std::abs(double(t.left[i])),std::abs(double(t.right[i]))});
+      return pk;
+    };
+    const Take fast=sweep(.5f,.5f,4,.02),noMech=sweep(0.f,.5f,4,.02);
+    const Take rel=sweep(.5f,.5f,4,.02,.65f,.10f),relNoMech=sweep(0.f,.5f,4,.02,.65f,.10f);
+    const Take slow=sweep(.5f,.5f,40,.02),slowNoMech=sweep(0.f,.5f,40,.02);
+    const Take noSymp=sweep(.5f,0.f,4,.02),lowDead=sweep(.5f,.5f,4,.02,0.f,.05f),highDead=sweep(.5f,.5f,4,.02,.70f,1.f);
+    Take isoFast=fast,isoRel=rel,isoSlow=slow;
+    for(std::size_t i=0;i<isoFast.left.size();++i){isoFast.left[i]-=noMech.left[i];isoFast.right[i]-=noMech.right[i];}
+    for(std::size_t i=0;i<isoRel.left.size();++i){isoRel.left[i]-=relNoMech.left[i];isoRel.right[i]-=relNoMech.right[i];}
+    for(std::size_t i=0;i<isoSlow.left.size();++i){isoSlow.left[i]-=slowNoMech.left[i];isoSlow.right[i]-=slowNoMech.right[i];}
+    const double fastDb=isoFast.db(.05,.18),relDb=isoRel.db(.05,.18),slowDb=isoSlow.db(.05,.85);
+    std::cout<<"Pedal sweep woosh: fast="<<fastDb<<" dB, rel="<<relDb<<" dB, slow="<<slowDb<<" dB, lowDead="<<peakOf(lowDead)<<", highDead="<<peakOf(highDead)<<", noSymp="<<peakOf(noSymp)<<"\n";
+    check(fast.finite()&&fastDb>-86&&relDb>-86,"fast continuous pedal press & release sweeps produce audible damper woosh");
+    check(slowDb<fastDb-6.,"slower continuous pedal sweep produces quieter damper woosh than fast sweep");
+    check(peakOf(lowDead)==0.&&peakOf(highDead)==0.&&peakOf(noSymp)==0.,"damper woosh stays silent <=0.06, >=0.66, or when sympathetic=0");
+    // Ensure a non-waking pedal drop while asleep does not leave stale pedalSmooth to burst on a note wake.
+    const auto dormantNote=[&](float sleepAt,float moveTo){
+      Controls cm=bare();cm.mechanics=0.f;cm.sympathetic=.5f;
+      b.start(cm);piano.setPedal(sleepAt);
+      for(int k=0;k<60&&!piano.silent();++k)b.run(.5);
+      piano.setPedal(moveTo); // <= sleepAt -> stays asleep while p.pedal updates
+      cm.mechanics=.5f;piano.setControls(cm);
+      b.take={};piano.strike(keyOf(60),.5f);b.run(.15);
+      return b.take;
+    };
+    const Take dormMoved=dormantNote(.60f,.10f),dormRef=dormantNote(.10f,.10f);
+    double dormDiff=0;
+    for(std::size_t i=0;i<dormMoved.left.size();++i)
+      dormDiff=std::max(dormDiff,std::max(std::abs(double(dormMoved.left[i]-dormRef.left[i])),std::abs(double(dormMoved.right[i]-dormRef.right[i]))));
+    check(dormMoved.finite()&&dormDiff<1e-6,"non-waking dormant pedal move while asleep leaves no phantom woosh on wake");
   }
   std::cout<<"piano_model_failures="<<failures<<'\n';
   return failures?1:0;

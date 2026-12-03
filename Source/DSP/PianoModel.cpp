@@ -1604,8 +1604,19 @@ struct Piano::Impl {
   double frameAt[points]{};  // where the string ends' travel on the frame stood
   // Sympathetic, eased to over 5 ms: twice the control.
   double answering=1,answerStep=1;
-  double railRe=0,railIm=0,railTurnRe=1,railTurnIm=0; // pedal-down damper-rail thump on bass bridge
+  double railRe=0,railIm=0,railTurnRe=1,railTurnIm=0; // pedal-down damper-rail thump on treble/bass bridge junction (points 11..14)
   double bridgeBack[points]{}; // the open strings' force on the bridge, one sample old
+  // Sympathetic halo tilt + 2-stage micro-allpass (on `answered` before `boardPressure`).
+  static constexpr int sympApStages=2,sympApSize=1024,sympApMask=sympApSize-1;
+  static constexpr double sympApSeconds[sympApStages]{.0023,.0041};
+  static constexpr float sympApCoeff=.40f;
+  float sympTiltG=0,sympTiltState[points]{};
+  float sympApBuf[points][sympApStages][sympApSize]{};
+  int sympApAt=0,sympApDelay[points][sympApStages]{},sympHaloTail=0,sympHaloMaxTail=0;
+  // Continuous velocity-tracked damper-felt lift/drop noise synthesizer.
+  float pedalSmooth=0,pedalSmoothAlpha=0,wooshEnv=0,wooshTarget=0,wooshAttack=0,wooshRelease=0,wooshGain=0;
+  Biquad wooshLo,wooshHi;
+  std::uint32_t wooshRng=0x243f6a88u;
   // A chunk's open strings, four keys abreast: a lane for each key, a row for
   // each mode, so that a key's pulls add up without crossing lanes.
   struct OpenRow {Four re,im,turnRe,turnIm,lagRe,lagIm,in,end,out,back;};
@@ -3314,7 +3325,7 @@ struct Piano::Impl {
         bankOpen[at]=static_cast<float>(std::exp(-loss/sampleRate));
         bankDamped[at]=bankOpen[at];
         bankNap[at]=0.f;
-        const double amount=2*controls.duplex;
+        const double amount=4.5*controls.duplex;
         if(amount==0&&bankIn[at]!=0&&(bankRe[at]!=0||bankIm[at]!=0)){
           // A kick first changes velocity. Stopping its drive before the
           // next boundary must let it coast even if it has yet to pull on
@@ -3725,6 +3736,12 @@ struct Piano::Impl {
     for(double& x:duplexTravel)x=0;
     railRe=railIm=0;
     for(double& x:bridgeBack)x=0;
+    std::memset(sympTiltState,0,sizeof(sympTiltState));
+    std::memset(sympApBuf,0,sizeof(sympApBuf));
+    sympApAt=0;sympHaloTail=0;
+    pedalSmooth=pedal;wooshEnv=wooshTarget=0;
+    wooshLo.z1=wooshLo.z2=0;wooshHi.z1=wooshHi.z2=0;
+    wooshRng=0x243f6a88u;
     for(float& x:knocks)x=0;
     for(float& x:casePulse)x=0;
     for(float& x:caseLow)x=0;
@@ -3783,6 +3800,7 @@ struct Piano::Impl {
     quietChunks=0;
     if(!quiet)return;
     quiet=false;answering=2*controls.sympathetic;
+    pedalSmooth=pedal;
     for(int i=0;i<keyCount;++i){bankDamper[i]=bankDamperGoal(i);damperOn[i]=damperGoal(i,false);bankApplied[i]=-1;}
   }
   // Every `chunk` samples, the same samples however the host cuts its blocks:
@@ -3912,6 +3930,22 @@ struct Piano::Impl {
     for(float& x:caseLow){if(fastAbsf(x)<still)x=0;sounding=sounding||x!=0;}
     for(float& x:casePulse)sounding=sounding||x!=0;
     for(double& x:bridgeBack)if(fastAbs(x)<still)x=0;
+    for(float& x:sympTiltState)if(fastAbsf(x)<still)x=0;
+    sounding=sounding||sympHaloTail>0;
+    {
+      // Smooth step-wise MIDI pedal changes over ~20 ms before differentiating so continuous
+      // brush amplitude scales with true physical pedal speed and stays block-size invariant.
+      const float nextSmooth=pedalSmooth+pedalSmoothAlpha*(pedal-pedalSmooth);
+      const float pVel=(nextSmooth-pedalSmooth)*static_cast<float>(sampleRate/chunk);
+      pedalSmooth=nextSmooth;
+      if(fastAbsf(pedal-pedalSmooth)<1e-5f)pedalSmooth=pedal;
+      const bool wooshActive=pedalSmooth>.06f&&pedalSmooth<.66f&&controls.mechanics>0.f&&controls.sympathetic>0.f;
+      wooshTarget=wooshActive&&fastAbsf(pVel)>.25f?std::min(1.f,fastAbsf(pVel)/6.f)*controls.mechanics:0.f;
+      if(fastAbsf(wooshEnv)<still)wooshEnv=0.f;
+      if(fastAbs(wooshLo.z1)<still)wooshLo.z1=0.;if(fastAbs(wooshLo.z2)<still)wooshLo.z2=0.;
+      if(fastAbs(wooshHi.z1)<still)wooshHi.z1=0.;if(fastAbs(wooshHi.z2)<still)wooshHi.z2=0.;
+      sounding=sounding||wooshEnv>0.f||wooshTarget>0.f||fastAbsf(pedal-pedalSmooth)>1e-5f;
+    }
     radiation[mainReceiver].flushTiny(modes,still);
     for(int m=0;m<micCount;++m)if(radiation[m].computed[m])radiation[m].flushTiny(modes,still);
     if(++bankFlushPhase>=5){
@@ -4176,6 +4210,19 @@ struct Piano::Impl {
         }
       }
     }
+    if(wooshEnv>0.f||wooshTarget>0.f||fastAbs(wooshLo.z1)+fastAbs(wooshLo.z2)+fastAbs(wooshHi.z1)+fastAbs(wooshHi.z2)>0.){
+      for(int s=0;s<frames;++s){
+        wooshEnv+=(wooshTarget>wooshEnv?wooshAttack:wooshRelease)*(wooshTarget-wooshEnv);
+        wooshRng^=wooshRng<<13;wooshRng^=wooshRng>>17;wooshRng^=wooshRng<<5;
+        const double n=(static_cast<double>(wooshRng)*(2./4294967296.)-1.)*wooshEnv;
+        const float y=wooshGain*static_cast<float>(.75*wooshLo.run(n)+.45*wooshHi.run(n));
+        if(y!=0.f){
+          const float spread=.1f*y;
+          for(int p=2;p<=11;++p)airEmit[p][s]+=spread;
+          hasAirEmit=true;
+        }
+      }
+    }
     // Action keybed, damper return, and sustain-pedal case/lyre impulses.
     {
       bool hasCase=false;
@@ -4274,7 +4321,7 @@ struct Piano::Impl {
         const double nextIm=railTurnIm*railRe+railTurnRe*railIm;
         railRe=nextRe;railIm=nextIm;
         const float push=static_cast<float>(nextIm);
-        bridged[12][s]+=push;bridged[13][s]+=push;
+        bridged[11][s]+=.55f*push;bridged[12][s]+=push;bridged[13][s]+=push;bridged[14][s]+=.45f*push;
       }
     }
     alignas(32) float heard[keyCount][chunk];
@@ -4344,6 +4391,7 @@ struct Piano::Impl {
         }else bridgeBack[p]=returned[p];
       }
     }
+    bool hasAnswered=false;
     for(int n=0;n<openCount;++n){const OpenKey& k=openKeys[n];
       const float* from=heard[n];const int p=k.point;
       if(maxChunkMagBits(from,frames)>maxVoiceForceBits){
@@ -4356,7 +4404,36 @@ struct Piano::Impl {
         answered[p][s]+=k.a*from[s];answered[p+1][s]+=k.b*from[s];
         answeredHf[p][s]+=k.aHf*from[s];answeredHf[p+1][s]+=k.bHf*from[s];
         energy+=from[s]*from[s];}
+      if(energy>0.f)hasAnswered=true;
       bankEnergy[k.key]+=energy;
+    }
+    if(hasAnswered)sympHaloTail=sympHaloMaxTail;
+    if(sympHaloTail>0){
+      for(int p=0;p<points;++p){
+        float lp=sympTiltState[p];
+        float* ans=answered[p];float* ansHf=answeredHf[p];
+        for(int s=0;s<frames;++s){
+          lp+=sympTiltG*(ans[s]-lp);
+          float x=.841f*ans[s]+.309f*lp;
+          const int idx=(sympApAt+s)&sympApMask;
+          for(int st=0;st<sympApStages;++st){
+            float* buf=sympApBuf[p][st];
+            const float d=buf[(idx-sympApDelay[p][st])&sympApMask];
+            const float w=x+sympApCoeff*d;
+            buf[idx]=fastAbsf(w)<1e-18f?0.f:w;
+            x=d-sympApCoeff*w;
+          }
+          ans[s]=x;
+          ansHf[s]*=.841f;
+        }
+        sympTiltState[p]=lp;
+      }
+      sympApAt=(sympApAt+frames)&sympApMask;
+      sympHaloTail=std::max(0,sympHaloTail-frames);
+      if(sympHaloTail==0){
+        std::memset(sympTiltState,0,sizeof(sympTiltState));
+        std::memset(sympApBuf,0,sizeof(sympApBuf));
+      }
     }
     // Zero the whole ring, not just the delay line's length: its last
     // chunk's samples would otherwise wait there and sound when it wakes.
@@ -4876,6 +4953,22 @@ void Piano::prepare(double sampleRate){
     f.b0=f.b2=(1+c)/2/a0;f.b1=-(1+c)/a0;f.a1=-2*c/a0;f.a2=(1-alpha)/a0;}
   {const Biquad lp=cookbook(1,std::min(3500.,.42*p.sampleRate),.70710678,0.,p.sampleRate);
     for(auto& f:p.capoLp)f.setCoeffs(lp);}
+  p.sympTiltG=static_cast<float>(1.-std::exp(-2*pi*450./p.sampleRate));
+  p.sympHaloMaxTail=static_cast<int>(std::lround(.030*p.sampleRate));
+  for(int pt=0;pt<points;++pt){
+    const double scale=.90+.20*pt/(points-1.);
+    for(int st=0;st<Impl::sympApStages;++st){
+      const int len=std::max(3,std::min(Impl::sympApSize-5,static_cast<int>(Impl::sympApSeconds[st]*scale*p.sampleRate)|1));
+      int prime=len;while(!isPrime(prime)&&prime<Impl::sympApSize-5)prime+=2;
+      p.sympApDelay[pt][st]=prime;
+    }
+  }
+  p.pedalSmoothAlpha=static_cast<float>(1.-std::exp(-chunk/(.020*p.sampleRate)));
+  p.wooshLo=bandpassBiquad(360.,1.1,p.sampleRate);
+  p.wooshHi=bandpassBiquad(2200.,1.5,p.sampleRate);
+  p.wooshAttack=static_cast<float>(1.-std::exp(-1./(.012*p.sampleRate)));
+  p.wooshRelease=static_cast<float>(1.-std::exp(-1./(.055*p.sampleRate)));
+  p.wooshGain=static_cast<float>(.036*std::sqrt(p.sampleRate/48000.));
   p.prepareRoom();
   p.select();
   reset();
@@ -4888,7 +4981,7 @@ void Piano::reset() noexcept {
   // Returning the wheel to centre while playing schedules the bank's retune
   // at the next chunk boundary. Silence clears that pending work.
   const bool retuneBank=p.bend!=0||p.retune;
-  p.pedal=0;p.pedalKnown=false;for(bool& h:p.held)h=false;p.silence();
+  p.pedal=0;p.pedalSmooth=0;p.pedalKnown=false;for(bool& h:p.held)h=false;p.silence();
   if(retuneBank){p.bend=0;p.tuneBank(true);}
 }
 void Piano::setControls(const Controls& input) noexcept {
@@ -4972,7 +5065,9 @@ void Piano::setPedal(float travel) noexcept {
   auto& p=*impl;travel=clampf(travel,0,1);
   // A pedal going down wakes a silent piano: its strings whisper.
   // The first travel after reset() is where the pedal stands, not a press.
-  if(p.quiet&&p.pedalKnown&&travel>p.pedal&&p.controls.sympathetic>0)p.wake();
+  if(!p.pedalKnown)p.pedalSmooth=travel;
+  const bool wooshWake=p.controls.mechanics>0.f&&travel!=p.pedal&&std::max(travel,p.pedal)>.06f&&std::min(travel,p.pedal)<.66f;
+  if(p.quiet&&p.pedalKnown&&p.controls.sympathetic>0&&(travel>p.pedal||wooshWake))p.wake();
   p.pedal=travel;p.pedalKnown=true;
 }
 namespace {
@@ -5026,7 +5121,7 @@ void Piano::triggerPedal(bool down,std::uint32_t chance) noexcept {
   const double airAmp=m*bodyScale*(down?.0045:.0035);
   const std::uint32_t seed=chance^(down?0x517cc1b7u:0x85ebca6bu);
   p.spawnAction(down?4:6,.35f,.85f,0,rimImp,down?120.:150.,down?260.:480.,1.4,1.0,down?1150.:2100.,1.1,.85,airAmp,down?.012:.008,seed);
-  if(down&&p.controls.sympathetic>0.f)p.railIm+=m*bodyScale*5.0;
+  if(down&&p.controls.sympathetic>0.f)p.railIm+=m*bodyScale*7.0;
 }
 void Piano::setBend(float semitones) noexcept {
   auto& p=*impl;const float bend=clampf(semitones,-48,48);
