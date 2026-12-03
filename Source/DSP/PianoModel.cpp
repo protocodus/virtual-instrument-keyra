@@ -407,7 +407,7 @@ constexpr int roomLineLength(int line,double samplesPerSecond){
 }
 constexpr int roomRingOf(int line,double sampleRate){
   int size=1;
-  const int need=roomLineLength(line,roomScaleSpan*sampleRate)+4;
+  const int need=roomLineLength(line,roomScaleSpan*sampleRate)+static_cast<int>(.0001*sampleRate)+4;
   while(size<need)size<<=1;
   return size;
 }
@@ -1730,6 +1730,29 @@ struct Piano::Impl {
   // pole over its room, and their states.
   float roomOwn[micCount]{},roomCross[micCount]{},roomBond[micCount]{},roomTop[micCount]{};
   float roomB0[roomLines]{},roomB1[roomLines]{},roomA1=0;
+  float roomLoB0[roomLines]{},roomLoB1[roomLines]{},roomLoA1=0;
+  static constexpr int roomDiffStages=4,roomDiffSize=4096;
+  static constexpr float roomDiffCoeff[roomDiffStages]{.50f,.50f,-.50f,-.50f};
+  int roomDiffDelay[2][roomDiffStages]{},roomDiffAt=0;
+  static constexpr int roomModLines=8,roomModStart=roomLines-roomModLines;
+  float roomLfoRe[roomModLines]{},roomLfoIm[roomModLines]{};
+  float roomLfoStepRe[roomModLines]{},roomLfoStepIm[roomModLines]{},roomModDepth=0;
+  enum class FadeState{idle,fadeOut};
+  FadeState fadeState=FadeState::idle;
+  int fadeAt=0,fadeLength=0;
+  Controls pendingControls{};
+  struct PendingStrike {
+    bool struck=false,keyDown=false;
+    float velocity=0,soft=0,downVel=0;
+    std::uint32_t chance=0,downChance=0;
+  };
+  PendingStrike pendingStrikes[keyCount]{};
+  bool hasPendingStrikes=false;
+  void clearPendingStrikes() noexcept {
+    if(!hasPendingStrikes)return;
+    for(auto& ps:pendingStrikes)ps=PendingStrike{};
+    hasPendingStrikes=false;
+  }
   float earlyB0=1,earlyB1=0,earlyA1=0;
   // Each receiver path needs its own history: piano voicing precedes the
   // board, its radiation and reflections, and each microphone's nonlinear
@@ -1744,6 +1767,8 @@ struct Piano::Impl {
     float pressure[outs][chunk]{},roomPressure[2*micCount][chunk]{};
     std::unique_ptr<float[]> roomRing;
     float roomIn[roomLines]{},roomState[roomLines]{};
+    float roomLoIn[roomLines]{},roomLoState[roomLines]{};
+    float roomDiffBuf[2][roomDiffStages][roomDiffSize]{};
     float roomBondState[micCount][3]{},roomTopState[micCount][2]{};
     float earlyShelfIn[2*micCount]{},earlyShelfState[2*micCount]{};
     float hfRing[hfLines][hfRingSize]{},hfIn[hfLines]{},hfState[hfLines]{};
@@ -1760,6 +1785,8 @@ struct Piano::Impl {
       std::memset(earlyShelfIn,0,sizeof(earlyShelfIn));std::memset(earlyShelfState,0,sizeof(earlyShelfState));
       std::memset(hfRing,0,sizeof(hfRing));std::memset(hfIn,0,sizeof(hfIn));std::memset(hfState,0,sizeof(hfState));
       std::memset(roomIn,0,sizeof(roomIn));std::memset(roomState,0,sizeof(roomState));
+      std::memset(roomLoIn,0,sizeof(roomLoIn));std::memset(roomLoState,0,sizeof(roomLoState));
+      std::memset(roomDiffBuf,0,sizeof(roomDiffBuf));
       for(auto& point:highpass)for(auto& stage:point)stage.z1=stage.z2=0;
       for(auto& zone:hfInputHp)for(auto& stage:zone)stage.z1=stage.z2=0;
       for(auto& point:besideFilter)for(auto& stage:point)stage.z1=stage.z2=0;
@@ -1777,6 +1804,8 @@ struct Piano::Impl {
       for(auto& stage:lfLp){if(fastAbs(stage.z1)<still)stage.z1=0;if(fastAbs(stage.z2)<still)stage.z2=0;}
       for(float& x:roomState)if(fastAbsf(x)<still)x=0;
       for(float& x:roomIn)if(fastAbsf(x)<still)x=0;
+      for(float& x:roomLoState)if(fastAbsf(x)<still)x=0;
+      for(float& x:roomLoIn)if(fastAbsf(x)<still)x=0;
       for(float& x:earlyShelfIn)if(fastAbsf(x)<still)x=0;
       for(float& x:earlyShelfState)if(fastAbsf(x)<still)x=0;
       for(float& x:hfIn)if(fastAbsf(x)<still)x=0;
@@ -2338,7 +2367,8 @@ struct Piano::Impl {
     // Stulov finite-memory hereditary felt:
     // F(t) = K_inst * [ x(t)^p - (eps/tau) int_0^t x(xi)^p exp(-(t-xi)/tau) dxi ]
     const double eps=clamp(key.hammerEps,0.,.95);
-    const double kRel=key.hammerStiffness*std::pow(10.,strikeFelt+1.0*controls.hammer-4*controls.felt-(upright?0:.4*soft));
+    const double ageKeyJitter=(seeded(static_cast<int>(controls.body),index,137).uniform()*2.-1.)*.18*controls.age;
+    const double kRel=key.hammerStiffness*std::pow(10.,strikeFelt+1.0*controls.hammer-4*controls.felt-(upright?0:.4*soft)+ageKeyJitter);
     const double kInst=kRel/(1-eps);
     c.alpha=key.hammerTau>0?std::exp(-1/(rate*key.hammerTau)):0.;
     const double instScale=1-eps*(1-c.alpha),memScale=eps*c.alpha;
@@ -3585,6 +3615,13 @@ struct Piano::Impl {
     outMoving=!quiet;
     if(quiet)snapMix();
   }
+  void resetRoomLfo() noexcept {
+    for(int i=0;i<roomModLines;++i){
+      const double ph=2*pi*i/roomModLines;
+      roomLfoRe[i]=static_cast<float>(std::cos(ph));
+      roomLfoIm[i]=static_cast<float>(std::sin(ph));
+    }
+  }
   void prepareRoom() {
     // The lines' lengths spread evenly on a log scale over 19 to 97 ms, each
     // the first odd prime at or above it in samples at the rate, so that no
@@ -3601,6 +3638,20 @@ struct Piano::Impl {
     // together (roomScaleSpan).
     constexpr double spreads[roomSpreads]{.0047,.0073,.0113};
     for(int k=0;k<roomSpreads;++k)spreadDelay[k]=std::min(spreadSize-1,static_cast<int>(spreads[k]*sampleRate)|1);
+    constexpr double diffSec[roomDiffStages]{.0031,.0057,.0093,.0137};
+    for(int ch=0;ch<2;++ch)for(int st=0;st<roomDiffStages;++st){
+      int d=static_cast<int>(diffSec[st]*(ch==0?1.:1.03)*sampleRate)|1;
+      while(!isPrime(d))d+=2;
+      roomDiffDelay[ch][st]=std::min(roomDiffSize-1,d);
+    }
+    constexpr double lfoHz[roomModLines]{.17,.19,.21,.23,.25,.27,.29,.31};
+    for(int i=0;i<roomModLines;++i){
+      const double w=2*pi*lfoHz[i]/sampleRate;
+      roomLfoStepRe[i]=static_cast<float>(std::cos(w));
+      roomLfoStepIm[i]=static_cast<float>(std::sin(w));
+    }
+    roomModDepth=static_cast<float>(std::min(.00008*sampleRate,.25*roomLineLength(roomModStart,sampleRate/roomScaleSpan)));
+    resetRoomLfo();
     int size=0;
     for(int k=0;k<roomLines;++k){
       roomStart[k]=size;roomMask[k]=roomRingOf(k,sampleRate)-1;size+=roomMask[k]+1;
@@ -3623,10 +3674,13 @@ struct Piano::Impl {
     const float room=clampf(controls.room,0,1);
     if(room==roomSized)return;
     roomSized=room;
-    constexpr double highRate=283.9,crossover=4476;
+    constexpr double highRate=283.9,crossover=4476,bassCrossover=250;
     const double scale=roomScale(room),low=60/(roomMiddleT60*scale),high=highRate/scale;
     const double w=std::tan(pi*std::min(crossover,.45*sampleRate)/sampleRate),a1=(w-1)/(w+1);
     roomA1=static_cast<float>(a1);
+    const double wLo=std::tan(pi*std::min(bassCrossover,.45*sampleRate)/sampleRate),a1Lo=(wLo-1)/(wLo+1);
+    roomLoA1=static_cast<float>(a1Lo);
+    const double bassRatio=mix(.82,1.18,room);
     // First-order wall absorption shelf on the five early reflections, sharing
     // the room's 4476 Hz crossover (a1) and the Eyring high-to-low bounce ratio
     // implied by the FDN's highRate / (60 / roomMiddleT60) ratio (~0.644,
@@ -3643,6 +3697,10 @@ struct Piano::Impl {
       const double pass=target[k]/sampleRate;
       const double lowGain=std::pow(10.,-low*pass/20),highGain=std::pow(10.,-high*pass/20);
       roomB0[k]=static_cast<float>(.5*(lowGain*(1+a1)+highGain*(1-a1)));roomB1[k]=static_cast<float>(.5*(lowGain*(1+a1)-highGain*(1-a1)));
+      const double maxRel=.9999/std::max(1e-6,lowGain);
+      const double rel=std::min(maxRel,std::pow(10.,-(low/bassRatio-low)*pass/20.));
+      roomLoB0[k]=static_cast<float>(.5*(rel*(1+a1Lo)+(1-a1Lo)));
+      roomLoB1[k]=static_cast<float>(.5*(rel*(1+a1Lo)-(1-a1Lo)));
       const double from=roomGliding>0?roomGlideAt[k]:roomDelay[k];
       furthest=std::max(furthest,std::abs(target[k]-from));
     }
@@ -3739,6 +3797,7 @@ struct Piano::Impl {
     std::memset(sympTiltState,0,sizeof(sympTiltState));
     std::memset(sympApBuf,0,sizeof(sympApBuf));
     sympApAt=0;sympHaloTail=0;
+    roomDiffAt=0;resetRoomLfo();
     pedalSmooth=pedal;wooshEnv=wooshTarget=0;
     wooshLo.z1=wooshLo.z2=0;wooshHi.z1=wooshHi.z2=0;
     wooshRng=0x243f6a88u;
@@ -3948,6 +4007,11 @@ struct Piano::Impl {
     }
     radiation[mainReceiver].flushTiny(modes,still);
     for(int m=0;m<micCount;++m)if(radiation[m].computed[m])radiation[m].flushTiny(modes,still);
+    for(int i=0;i<roomModLines;++i){
+      const float r2=roomLfoRe[i]*roomLfoRe[i]+roomLfoIm[i]*roomLfoIm[i];
+      if(r2>0.f){const float inv=.5f*(3.f-r2);roomLfoRe[i]*=inv;roomLfoIm[i]*=inv;}
+      else{const double ph=2*pi*i/roomModLines;roomLfoRe[i]=static_cast<float>(std::cos(ph));roomLfoIm[i]=static_cast<float>(std::sin(ph));}
+    }
     if(++bankFlushPhase>=5){
       bankFlushPhase=0;
       for(int r=0;r<bankRowCount;++r){
@@ -4469,6 +4533,13 @@ struct Piano::Impl {
       if(sameBoard[m])mirrorReceiver(radiation[m],mixRadiation,m,frames);
       else diffuseBlock(radiation[m],m,m+1,stemHeard,spreadKnock,frames);
     }
+    roomDiffAt=(roomDiffAt+frames)&(roomDiffSize-1);
+    for(int i=0;i<roomModLines;++i){
+      float re=roomLfoRe[i],im=roomLfoIm[i];
+      const float sr=roomLfoStepRe[i],si=roomLfoStepIm[i];
+      for(int s=0;s<frames;++s){const float nr=re*sr-im*si;im=re*si+im*sr;re=nr;}
+      roomLfoRe[i]=re;roomLfoIm[i]=im;
+    }
     for(int s=0;s<frames;++s){
       const bool gliding=roomGliding>0;
       if(gliding){
@@ -4534,6 +4605,10 @@ struct Piano::Impl {
       copyRing(dst.roomRing.get()+roomStart[k],src.roomRing.get()+roomStart[k],roomAt&roomMask[k],roomMask[k]+1);
     std::memcpy(dst.roomIn,src.roomIn,sizeof(dst.roomIn));
     std::memcpy(dst.roomState,src.roomState,sizeof(dst.roomState));
+    std::memcpy(dst.roomLoIn,src.roomLoIn,sizeof(dst.roomLoIn));
+    std::memcpy(dst.roomLoState,src.roomLoState,sizeof(dst.roomLoState));
+    for(int c=0;c<2;++c)for(int st=0;st<roomDiffStages;++st)
+      copyRing(dst.roomDiffBuf[c][st],src.roomDiffBuf[c][st],roomDiffAt&(roomDiffSize-1),roomDiffSize);
     for(int z=0;z<hfZones;++z)copyFilterStates(dst.hfInputHp[z],src.hfInputHp[z]);
     for(int k=0;k<hfLines;++k)
       copyRing(dst.hfRing[k],src.hfRing[k],hfAt&(hfRingSize-1),hfRingSize);
@@ -4758,6 +4833,23 @@ struct Piano::Impl {
   void diffuseBlock(Radiation& path,int firstMic,int endMic,const bool (&heard)[micCount],const float (&spreadKnock)[chunk],int frames) noexcept {
     static_assert(roomLineLength(0,8000/roomScaleSpan)>=chunk,"room lines return after the chunk");
     const int gliding=std::min(frames,roomGliding);
+    float diffFeed[2][chunk];
+    for(int c=0;c<2;++c){
+      std::copy_n(path.pressure[roomOut+c],frames,diffFeed[c]);
+      for(int st=0;st<roomDiffStages;++st){
+        float* buf=path.roomDiffBuf[c][st];
+        const int delay=roomDiffDelay[c][st];
+        const float g=roomDiffCoeff[st];
+        float* out=diffFeed[c];
+        for(int s=0;s<frames;++s){
+          const int pos=(roomDiffAt+s)&(roomDiffSize-1);
+          const float delayed=buf[(pos-delay)&(roomDiffSize-1)];
+          const float w=out[s]+g*delayed;
+          buf[pos]=fastAbsf(w)<1e-18f?0.f:w;
+          out[s]=delayed-g*w;
+        }
+      }
+    }
     // Each delay exceeds one chunk at the minimum rate and room size.
     // All returns can be read before the feedback writes of this block.
     float back[roomLines][chunk];
@@ -4765,20 +4857,45 @@ struct Piano::Impl {
       const float* ring=path.roomRing.get()+roomStart[k];
       const int read=roomAt-roomDelay[k],mask=roomMask[k];
       float in=path.roomIn[k],state=path.roomState[k];
+      float loIn=path.roomLoIn[k],loState=path.roomLoState[k];
       const auto filter=[&](int s,float x){
         state=roomB0[k]*x+roomB1[k]*in-roomA1*state;
-        in=x;back[k][s]=state;
+        in=x;
+        loState=roomLoB0[k]*state+roomLoB1[k]*loIn-roomLoA1*loState;
+        loIn=state;
+        back[k][s]=loState;
       };
-      float delay=roomGlideAt[k];
-      for(int s=0;s<gliding;++s){
-        delay+=roomGlideStep[k];
-        const int whole=static_cast<int>(delay);const float part=delay-whole;
-        const int index=roomAt+s-whole;
-        const float a=ring[index&mask],b=ring[(index-1)&mask];
-        filter(s,a+(b-a)*part);
+      if(k>=roomModStart){
+        const int mod=k-roomModStart;
+        float lfoRe=roomLfoRe[mod],lfoIm=roomLfoIm[mod];
+        const float stepRe=roomLfoStepRe[mod],stepIm=roomLfoStepIm[mod];
+        const auto readMod=[&](int s,float base){
+          const float d=std::max(1.f,base+roomModDepth*lfoRe);
+          const int whole=static_cast<int>(d);const float part=d-whole;
+          const int index=roomAt+s-whole;
+          const float a=ring[index&mask],b=ring[(index-1)&mask];
+          filter(s,a+(b-a)*part);
+          const float nr=lfoRe*stepRe-lfoIm*stepIm;
+          lfoIm=lfoRe*stepIm+lfoIm*stepRe;
+          lfoRe=nr;
+        };
+        float delay=roomGlideAt[k];
+        for(int s=0;s<gliding;++s){delay+=roomGlideStep[k];readMod(s,delay);}
+        const float baseDelay=static_cast<float>(roomDelay[k]);
+        for(int s=gliding;s<frames;++s)readMod(s,baseDelay);
+      }else{
+        float delay=roomGlideAt[k];
+        for(int s=0;s<gliding;++s){
+          delay+=roomGlideStep[k];
+          const int whole=static_cast<int>(delay);const float part=delay-whole;
+          const int index=roomAt+s-whole;
+          const float a=ring[index&mask],b=ring[(index-1)&mask];
+          filter(s,a+(b-a)*part);
+        }
+        for(int s=gliding;s<frames;++s)filter(s,ring[(read+s)&mask]);
       }
-      for(int s=gliding;s<frames;++s)filter(s,ring[(read+s)&mask]);
       path.roomIn[k]=in;path.roomState[k]=state;
+      path.roomLoIn[k]=loIn;path.roomLoState[k]=loState;
     }
     for(int m=firstMic;m<endMic;++m)if(heard[m]&&roomShare[m]!=0){
       for(int c=0;c<2;++c){
@@ -4798,7 +4915,7 @@ struct Piano::Impl {
       }
     for(int k=0;k<roomLines;++k){
       float* ring=path.roomRing.get()+roomStart[k];const int mask=roomMask[k];
-      const float* feed=path.pressure[roomOut+((k^(k>>3))&1)];
+      const float* feed=diffFeed[(k^(k>>3))&1];
       const float kf=(k&2)?-roomFeed:roomFeed,sf=((k^(k>>1))&2)?-roomFeed:roomFeed;
       const float* bk=back[k];
       const int writeAt=roomAt&mask,first=std::min(frames,mask+1-writeAt);
@@ -4978,6 +5095,8 @@ void Piano::prepare(double sampleRate){
 }
 void Piano::reset() noexcept {
   auto& p=*impl;
+  if(p.fadeState==Impl::FadeState::fadeOut){p.controls=p.pendingControls;p.select();}
+  p.fadeState=Impl::FadeState::idle;p.fadeAt=p.fadeLength=0;p.clearPendingStrikes();
   // Returning the wheel to centre while playing schedules the bank's retune
   // at the next chunk boundary. Silence clears that pending work.
   const bool retuneBank=p.bend!=0||p.retune;
@@ -4994,8 +5113,13 @@ void Piano::setControls(const Controls& input) noexcept {
   c.tuning=clampf(c.tuning,300,600);c.felt=clampf(c.felt,0,1);c.mute=clampf(c.mute,0,1);
   c.mechanics=clampf(c.mechanics,0,maximumMechanicsGain);
   for(float& level:c.mic)level=clampf(level,0,2);
+  if(p.fadeState==Impl::FadeState::fadeOut){p.pendingControls=c;return;}
+  if(c.body!=old.body){
+    if(p.quiet){p.controls=c;p.fadeState=Impl::FadeState::idle;p.fadeAt=p.fadeLength=0;p.clearPendingStrikes();p.select();p.silence();return;}
+    p.fadeLength=std::max(1,static_cast<int>(std::lround(.020*p.sampleRate)));
+    p.fadeAt=0;p.fadeState=Impl::FadeState::fadeOut;p.pendingControls=c;return;
+  }
   p.controls=c;
-  if(c.body!=old.body){p.select();p.silence();return;}
   if(c.soundboard!=old.soundboard)p.tuneBoard();
   if(c.tuning!=old.tuning||c.temperament!=old.temperament||c.stretch!=old.stretch||c.age!=old.age||c.detune!=old.detune||c.sympathetic!=old.sympathetic||c.duplex!=old.duplex)p.tuneBank();
   // What sounds follows the tuner at the next boundary.
@@ -5007,7 +5131,14 @@ void Piano::setControls(const Controls& input) noexcept {
 }
 void Piano::strike(int key,float velocity,float soft,std::uint32_t chance) noexcept {
   if(key<0||key>=keyCount||!(velocity>0))return;
-  auto& p=*impl;Voice& v=p.voices[key];
+  auto& p=*impl;
+  if(p.fadeState==Impl::FadeState::fadeOut){
+    auto& ps=p.pendingStrikes[key];
+    ps.struck=true;ps.velocity=velocity;ps.soft=soft;ps.chance=chance;
+    p.hasPendingStrikes=true;
+    return;
+  }
+  Voice& v=p.voices[key];
   p.wake();
   // No previous blow of an idle voice is part of this key's own drive.
   if(!v.active){
@@ -5081,6 +5212,12 @@ double actionSpread(std::uint32_t chance) noexcept {
 void Piano::triggerKeyDown(int key,float velocity,std::uint32_t chance) noexcept {
   auto& p=*impl;
   if(key<0||key>=keyCount||!(velocity>0.f)||!(p.controls.mechanics>0.f))return;
+  if(p.fadeState==Impl::FadeState::fadeOut){
+    auto& ps=p.pendingStrikes[key];
+    ps.keyDown=true;ps.downVel=velocity;ps.downChance=chance;
+    p.hasPendingStrikes=true;
+    return;
+  }
   const double v=clamp(static_cast<double>(velocity),0.,1.);
   const double u=key/(keyCount-1.);
   const double m=p.controls.mechanics*actionSpread(chance);
@@ -5136,19 +5273,54 @@ void Piano::process(float* left,float* right,int frames) noexcept {process(left,
 void Piano::process(float* left,float* right,float* const* mics,int frames) noexcept {
   if(!left||!right||frames<=0)return;
   auto& p=*impl;
+  const auto finishBodyFade=[&]() noexcept {
+    p.controls=p.pendingControls;p.select();p.silence();
+    p.fadeState=Impl::FadeState::idle;p.fadeAt=p.fadeLength=0;
+    if(p.hasPendingStrikes){
+      Impl::PendingStrike copy[keyCount];
+      std::copy(std::begin(p.pendingStrikes),std::end(p.pendingStrikes),copy);
+      p.clearPendingStrikes();
+      for(int k=0;k<keyCount;++k){
+        if(copy[k].keyDown)triggerKeyDown(k,copy[k].downVel,copy[k].downChance);
+        if(copy[k].struck)strike(k,copy[k].velocity,copy[k].soft,copy[k].chance);
+      }
+    }
+  };
   for(int done=0;done<frames;){
     if(p.phase==0&&!p.quiet)p.boundary();
-    if(p.quiet){std::fill_n(left+done,frames-done,0.f);std::fill_n(right+done,frames-done,0.f);
-      if(mics)for(int c=0;c<2*micCount;++c)if(mics[c])std::fill_n(mics[c]+done,frames-done,0.f);
-      return;}
-    const int n=std::min(chunk-p.phase,frames-done);
+    if(p.quiet){
+      if(p.fadeState==Impl::FadeState::fadeOut)finishBodyFade();
+      if(p.quiet){
+        std::fill_n(left+done,frames-done,0.f);std::fill_n(right+done,frames-done,0.f);
+        if(mics)for(int c=0;c<2*micCount;++c)if(mics[c])std::fill_n(mics[c]+done,frames-done,0.f);
+        return;
+      }
+    }
+    int n=std::min(chunk-p.phase,frames-done);
+    if(p.fadeState==Impl::FadeState::fadeOut)n=std::min(n,std::max(1,p.fadeLength-p.fadeAt));
     float* at[2*micCount]{};
     if(mics)for(int c=0;c<2*micCount;++c)at[c]=mics[c]?mics[c]+done:nullptr;
     p.renderChunk(left+done,right+done,mics?at:nullptr,n);
+    if(p.fadeState==Impl::FadeState::fadeOut){
+      const int len=std::max(1,p.fadeLength);
+      for(int s=0;s<n;++s){
+        const double u=static_cast<double>(p.fadeAt+s)/len;
+        const float gf=static_cast<float>(.5*(1.+std::cos(pi*u)));
+        left[done+s]*=gf;right[done+s]*=gf;
+        if(mics)for(int c=0;c<2*micCount;++c)if(mics[c])mics[c][done+s]*=gf;
+      }
+      p.fadeAt+=n;
+    }
     done+=n;p.phase=(p.phase+n)%chunk;
+    if(p.fadeState==Impl::FadeState::fadeOut&&p.fadeAt>=p.fadeLength)finishBodyFade();
   }
 }
 bool Piano::silent() const noexcept {return impl->quiet;}
+Body Piano::soundingBody() const noexcept {return impl->controls.body;}
+int Piano::fadeRemaining() const noexcept {
+  const auto& p=*impl;
+  return p.fadeState==Impl::FadeState::fadeOut?std::max(0,p.fadeLength-p.fadeAt):0;
+}
 void Piano::knockBridge(int key,float newtonSeconds) noexcept {
   if(key<0||key>=keyCount)return;
   auto& p=*impl;int point=0;float b=0;bridgeSegment(p.table->keys[key],point,b);

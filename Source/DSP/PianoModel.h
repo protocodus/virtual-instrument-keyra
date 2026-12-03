@@ -140,6 +140,8 @@ public:
   // its polarity and through its circuit, the room it hears included.
   void process(float* left,float* right,float* const* mics,int frames) noexcept;
   bool silent() const noexcept;
+  Body soundingBody() const noexcept;
+  int fadeRemaining() const noexcept;
   // Offline diagnostics for Tools/: an impulse on the bridge where `key`'s
   // strings cross it, a key's pull on the board in place of its voicing's
   // (negative: the voicing's again; KeyraLevels voices the scale with it),

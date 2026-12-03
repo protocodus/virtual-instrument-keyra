@@ -927,6 +927,42 @@ int main(){
     trap=false;
     check(allocations==0,"events, controls, rendering and reset allocate nothing");
   }
+  {
+    // Commit 7: Engine-level live Body switch (concertGrand -> babyGrand, ~2.3 dB pascalScale step)
+    // stays click-free across pascalScale switch and preserves notes struck during the 20 ms fade.
+    auto p=strings();p.body=keyra::model::Body::concertGrand;
+    b.start(p);
+    for(int m:{48,52,55,60})e.noteOn(m,.85f);
+    b.run(.15);
+    const double peakBefore=b.take.peak(.01,.15);
+    double ringStep=0;
+    for(std::size_t i=b.take.at(.05);i<b.take.at(.15);++i){
+      ringStep=std::max(ringStep,std::abs(double(b.take.audio[2*i]-b.take.audio[2*(i-1)])));
+      ringStep=std::max(ringStep,std::abs(double(b.take.audio[2*i+1]-b.take.audio[2*(i-1)+1])));
+    }
+    const std::size_t swIdx=b.take.audio.size()/2;
+    p.body=keyra::model::Body::babyGrand;e.setParameters(p);
+    b.run(.04);
+    double maxStep=0,boundaryStep=0;
+    const std::size_t fadeEnd=swIdx+static_cast<std::size_t>(std::lround(.020*48000))+static_cast<std::size_t>(e.outputLatencySamples());
+    const std::size_t totalFrames=b.take.audio.size()/2;
+    for(std::size_t i=std::max<std::size_t>(1,swIdx);i<totalFrames;++i){
+      const double st=std::max(std::abs(double(b.take.audio[2*i]-b.take.audio[2*(i-1)])),
+                               std::abs(double(b.take.audio[2*i+1]-b.take.audio[2*(i-1)+1])));
+      maxStep=std::max(maxStep,st);
+      if(i+16>=fadeEnd&&i<=fadeEnd+16)boundaryStep=std::max(boundaryStep,st);
+    }
+    std::cout<<"Engine BodyFade: peak="<<peakBefore<<" ringStep="<<ringStep<<" maxStep="<<maxStep<<" boundaryStep="<<boundaryStep<<"\n";
+    check(peakBefore>.05&&maxStep<=std::max(ringStep*1.15,.08*peakBefore)&&boundaryStep<.005*peakBefore,
+          "Engine live Body switch is click-free across pascalScale change");
+    e.noteOn(60,.8f);b.run(.05);
+    p.body=keyra::model::Body::upright;e.setParameters(p);
+    b.run(.005);
+    e.noteOn(72,.85f);
+    const double tHit=b.now();
+    b.run(.08);
+    check(b.take.db(tHit+.025,b.now())>-40,"note triggered during Engine 20 ms Body fade survives onto new Body");
+  }
   std::cout<<"engine_failures="<<failures<<" live_allocations="<<allocations<<'\n';
   return failures?1:0;
 }

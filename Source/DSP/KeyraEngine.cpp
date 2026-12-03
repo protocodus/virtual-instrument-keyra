@@ -148,14 +148,22 @@ struct Engine::Impl {
     pedalHeld=held;
   }
   void render(float* left,float* right,float* const* mics,int frames) noexcept {
+    const int rem=piano.fadeRemaining();
+    if(rem>0&&rem<frames){
+      render(left,right,mics,rem);
+      float* shifted[2*model::micCount]{};
+      if(mics)for(int c=0;c<2*model::micCount;++c)shifted[c]=mics[c]?mics[c]+rem:nullptr;
+      render(left+rem,right+rem,mics?shifted:nullptr,frames-rem);
+      return;
+    }
     float* own[2*model::micCount]{};
     // A channel not asked for leaves its delay behind; asked for again, it
     // starts from silence rather than from what it held then.
     for(int c=0;c<2*model::micCount;++c){const bool wanted=mics&&mics[c];
       if(wanted&&!micWanted[c])micDelay[c].fill(0.f);
       micWanted[c]=wanted;own[c]=wanted?micChunk[c].data():nullptr;}
+    const double scale=pascalScale[static_cast<int>(piano.soundingBody())];
     piano.process(pianoLeft.data(),pianoRight.data(),mics?own:nullptr,frames);
-    const double scale=pascalScale[static_cast<int>(set.body)];
     if(mics){const int late=output.DelaySamples();
       const int writeAt=micAt&2047,firstW=std::min(frames,2048-writeAt);
       const int readAt=(micAt-late)&2047,firstR=std::min(frames,2048-readAt);

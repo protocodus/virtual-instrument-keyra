@@ -1134,6 +1134,102 @@ int main(){
       dormDiff=std::max(dormDiff,std::max(std::abs(double(dormMoved.left[i]-dormRef.left[i])),std::abs(double(dormMoved.right[i]-dormRef.right[i]))));
     check(dormMoved.finite()&&dormDiff<1e-6,"non-waking dormant pedal move while asleep leaves no phantom woosh on wake");
   }
+  {
+    // Commit 7: live 20 ms raised-cosine BodyFade, 2-band 250 Hz room shelf, and deterministic age key variance.
+    {
+      Controls c;c.roomHeard=false;c.sympathetic=0;c.duplex=0;
+      b.start(c);
+      for(int m:{48,52,55,60}){piano.holdDamper(keyOf(m),true);piano.strike(keyOf(m),.85f);}
+      b.run(.15);
+      double peakBefore=0,ringStep=0;
+      for(std::size_t i=1;i<b.take.left.size();++i){
+        peakBefore=std::max({peakBefore,std::abs(double(b.take.left[i])),std::abs(double(b.take.right[i]))});
+        if(i>b.take.at(.05))ringStep=std::max({ringStep,std::abs(double(b.take.left[i]-b.take.left[i-1])),std::abs(double(b.take.right[i]-b.take.right[i-1]))});
+      }
+      const std::size_t swIdx=b.take.left.size();
+      c.body=Body::parlorGrand;piano.setControls(c);
+      b.run(.10);
+      double maxStep=0,boundaryStep=0;
+      const std::size_t fadeEnd=swIdx+static_cast<std::size_t>(std::lround(.020*rate));
+      for(std::size_t i=std::max<std::size_t>(1,swIdx);i<b.take.left.size();++i){
+        const double st=std::max(std::abs(double(b.take.left[i]-b.take.left[i-1])),std::abs(double(b.take.right[i]-b.take.right[i-1])));
+        maxStep=std::max(maxStep,st);
+        if(i+16>=fadeEnd&&i<=fadeEnd+16)boundaryStep=std::max(boundaryStep,st);
+      }
+      const double settledDb=b.take.db(swIdx/rate+.035,swIdx/rate+.095);
+      std::cout<<"BodyFade mid-chord switch: peak="<<peakBefore<<", ringStep="<<ringStep<<", maxStep="<<maxStep<<", boundaryStep="<<boundaryStep<<", settled="<<settledDb<<" dB\n";
+      check(b.take.finite()&&peakBefore>.05&&maxStep<=std::max(ringStep*1.15,.08*peakBefore)&&boundaryStep<.005*peakBefore,"live Body switch mid-chord is smooth and click-free");
+      check(settledDb<-100,"live Body switch completes fade-out cleanly before silence");
+      piano.strike(keyOf(60),.8f);b.run(.2);
+      check(b.take.finite()&&b.take.db(b.now()-.18,b.now())>-40,"piano plays cleanly on new Body after BodyFade");
+      // (a) A downbeat strike 5 ms into a 20 ms fade survives onto the new Body.
+      piano.holdDamper(keyOf(64),true);piano.strike(keyOf(64),.8f);b.run(.08);
+      c.body=Body::concertGrand;piano.setControls(c);
+      check(piano.soundingBody()==Body::parlorGrand&&piano.fadeRemaining()>0,"soundingBody stays on old Body while fade is active");
+      b.run(.005);
+      piano.holdDamper(keyOf(72),true);piano.strike(keyOf(72),.85f);
+      const double tHit=b.now();
+      b.run(.12);
+      check(b.take.finite()&&piano.soundingBody()==Body::concertGrand&&piano.fadeRemaining()==0,"BodyFade completes switch cleanly");
+      check(b.take.db(tHit+.025,tHit+.10)>-40,"strike during 20 ms BodyFade survives and plays cleanly on new Body");
+      // (b) 3rd-body switch mid-fade lands on the final Body cleanly.
+      c.body=Body::parlorGrand;piano.setControls(c);b.run(.005);
+      c.body=Body::upright;piano.setControls(c);b.run(.05);
+      check(piano.soundingBody()==Body::upright&&piano.fadeRemaining()==0,"switching to a 3rd Body mid-fade lands on final Body");
+      // (c) reset() mid-fade commits pending Body and drops pending strikes.
+      piano.holdDamper(keyOf(60),true);piano.strike(keyOf(60),.8f);b.run(.05);
+      c.body=Body::babyGrand;piano.setControls(c);b.run(.005);
+      piano.strike(keyOf(67),.8f);
+      piano.reset();
+      check(piano.soundingBody()==Body::babyGrand&&piano.fadeRemaining()==0&&piano.silent(),"reset() mid-fade commits pending Body and clears cancelled strikes");
+      b.run(.05);
+      check(b.take.db(b.now()-.045,b.now())<-120,"reset() mid-fade does not replay cancelled strikes");
+    }
+    {
+      const auto roomBandWarmth=[&](float roomVal,double t0,double t1,double& outDb){
+        Controls c;for(float& m:c.mic)m=0;c.mic[keyra::model::micDistant]=1;
+        c.room=roomVal;c.roomHeard=true;c.soundboard=0;c.sympathetic=0;c.duplex=0;c.mechanics=1;
+        b.start(c);piano.knockCase(-1,.0005f,false);b.run(t1+.02);
+        const double g80=std::tan(pi*80./rate),gLo=std::tan(pi*250./rate),gHi=std::tan(pi*1500./rate);
+        const std::size_t a=b.take.at(t0),e=b.take.at(t1);
+        double loE=0,midE=0;
+        const auto sv=[&](double x,double g,double* s){
+          const double hp=(x-(1.41421356+g)*s[0]-s[1])/(1+1.41421356*g+g*g);
+          const double bp=g*hp+s[0],lp=g*bp+s[1];s[0]=g*hp+bp;s[1]=g*bp+lp;return lp;
+        };
+        for(const auto* ch:{&b.take.left,&b.take.right}){
+          double s80[2]{},sLo[2]{},sHi[2]{};
+          for(std::size_t i=0;i<e;++i){
+            const double x=(*ch)[i],lp80=sv(x,g80,s80),lpLo=sv(x,gLo,sLo),lpHi=sv(x,gHi,sHi);
+            if(i>=a){const double bLo=lpLo-lp80,bMid=lpHi-lpLo;loE+=bLo*bLo;midE+=bMid*bMid;}
+          }
+        }
+        outDb=10*std::log10((loE+1e-30)/(midE+1e-30));
+        return b.take.finite();
+      };
+      double r0Tail=0,r1Early=0,r1Late=0;
+      check(roomBandWarmth(0.f,.16,.24,r0Tail)&&roomBandWarmth(1.f,.16,.24,r1Early)&&roomBandWarmth(1.f,.90,1.40,r1Late),
+            "small and large Room FDN tails remain finite");
+      std::cout<<"Room FDN bass/mid tail warmth (80-250 Hz / 250-1500 Hz): Room=0[0.16..0.24]="<<r0Tail
+               <<" dB, Room=1[0.16..0.24]="<<r1Early<<" dB -> [0.90..1.40]="<<r1Late<<" dB\n";
+      check(r0Tail<-1.5&&r1Late>r1Early+1.5&&r1Late>r0Tail+2.5,
+            "Room=0 keeps tight small-room bass while Room=1 progressively warms late FDN tail");
+    }
+    {
+      const auto abovePair=[&](float ageVal,Take& outC,Take& outCs){
+        Controls c=bare();c.age=ageVal;
+        b.start(c);piano.holdDamper(keyOf(60),true);piano.strike(keyOf(60),.8f);b.run(.25);outC=b.take;
+        b.start(c);piano.holdDamper(keyOf(61),true);piano.strike(keyOf(61),.8f);b.run(.25);outCs=b.take;
+      };
+      Take a0c,a0cs,a5c,a5cs,a5cRep,a5csRep;
+      abovePair(0.f,a0c,a0cs);abovePair(.5f,a5c,a5cs);abovePair(.5f,a5cRep,a5csRep);
+      const double skew0=a0cs.above(1500.,0.,.25)-a0c.above(1500.,0.,.25);
+      const double skew5=a5cs.above(1500.,0.,.25)-a5c.above(1500.,0.,.25);
+      std::cout<<"Age key variance (C#4-C4 >1.5 kHz): age=0 -> "<<skew0<<" dB, age=0.5 -> "<<skew5<<" dB\n";
+      check(std::abs(skew5-skew0)>.05,"age>0 introduces measurable per-key brightness variance");
+      check(a5c.left==a5cRep.left&&a5cs.left==a5csRep.left,"age key variance is bit-exact across deterministic resets");
+    }
+  }
   std::cout<<"piano_model_failures="<<failures<<'\n';
   return failures?1:0;
 }
