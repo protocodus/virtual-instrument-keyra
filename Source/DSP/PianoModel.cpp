@@ -1405,7 +1405,7 @@ struct Voice : StringMotion {
   float force[4][chunk]{};
   float floor2=0;            // the squared bridge force under which a partial is let go
   float a1[planeFloats]{},a2[planeFloats]{}; // real 2-pole coefficients for uncoupled free decay
-  float bloomLp=0,bloomBandLp=0,bloomHpState=0;
+  float bloomLp=0,bloomEnv=0,bloomBandLp=0,bloomHpState=0;
   float subCosHi[maxK]{},subSinHi[maxK]{};
   double subDriveBase[maxK]{};
   float subCosS[3][maxKv]{},subSinS[3][maxKv]{};
@@ -1802,7 +1802,7 @@ struct Piano::Impl {
   bool airActive=false;
   float agraffeLp[points]{};
   double agraffePole=0;
-  float bloomLpG=0,bloomBandG=0,bloomHpG=0;
+  float bloomLpG=0,bloomAtt=0,bloomRel=0,bloomBandG=0,bloomHpG=0;
   static constexpr int actionSlots=16;
   struct ShankVoice {
     bool active=false;int key=0,age=0,place=0;float share=0;
@@ -3060,7 +3060,7 @@ struct Piano::Impl {
       --v.sounding;
     }
     if(v.sounding<before)retireAttackPartials(key,v.sounding);
-    if(v.sounding==0){v.active=false;v.twoPole=false;v.bloomLp=v.bloomBandLp=v.bloomHpState=0;for(int m=0;m<maxLong;++m)v.longY1[m]=v.longY2[m]=0;}
+    if(v.sounding==0){v.active=false;v.twoPole=false;v.bloomLp=v.bloomEnv=v.bloomBandLp=v.bloomHpState=0;for(int m=0;m<maxLong;++m)v.longY1[m]=v.longY2[m]=0;}
   }
   // Mute lays felt on every string, held or not, lightly at first.
   float muted() const noexcept {return controls.mute*controls.mute;}
@@ -3705,7 +3705,7 @@ struct Piano::Impl {
   }
   void retireVoice(int i) noexcept {
     Voice& v=voices[i];
-    v.active=false;v.forcing=false;v.twoPole=false;v.sounding=0;v.bloomLp=v.bloomBandLp=v.bloomHpState=0;
+    v.active=false;v.forcing=false;v.twoPole=false;v.sounding=0;v.bloomLp=v.bloomEnv=v.bloomBandLp=v.bloomHpState=0;
     for(int m=0;m<maxLong;++m)v.longY1[m]=v.longY2[m]=0;
     std::memset(v.re,0,sizeof(v.re));std::memset(v.im,0,sizeof(v.im));std::memset(v.force,0,sizeof(v.force));
     OwnMotion& own=ownMotion[i];
@@ -3715,7 +3715,7 @@ struct Piano::Impl {
     for(int j=0;j<contactSpan;++j)if(contacts[j].key==i){contacts[j].active=false;contacts[j].attackLeft=0;}
   }
   void silence() noexcept {
-    for(auto& v:voices){v.active=false;v.forcing=false;v.twoPole=false;v.sounding=0;v.damper=0;v.appliedDamper=-1;v.bloomLp=v.bloomBandLp=v.bloomHpState=0;for(int m=0;m<maxLong;++m)v.longY1[m]=v.longY2[m]=0;
+    for(auto& v:voices){v.active=false;v.forcing=false;v.twoPole=false;v.sounding=0;v.damper=0;v.appliedDamper=-1;v.bloomLp=v.bloomEnv=v.bloomBandLp=v.bloomHpState=0;for(int m=0;m<maxLong;++m)v.longY1[m]=v.longY2[m]=0;
       std::memset(v.re,0,sizeof(v.re));std::memset(v.im,0,sizeof(v.im));std::memset(v.force,0,sizeof(v.force));}
     contactSpan=0;
     zeroAllBankState();
@@ -3810,6 +3810,10 @@ struct Piano::Impl {
         if(fastAbs(own.frame.z1)+fastAbs(own.frame.z2)<still)own.frame.z1=own.frame.z2=0;
         if(fastAbs(own.travel)<still)own.travel=0;
         if(fastAbs(own.crossTravel)<still)own.crossTravel=0;
+        if(fastAbsf(v.bloomLp)<still)v.bloomLp=0;
+        if(fastAbsf(v.bloomEnv)<still)v.bloomEnv=0;
+        if(fastAbsf(v.bloomBandLp)<still)v.bloomBandLp=0;
+        if(fastAbsf(v.bloomHpState)<still)v.bloomHpState=0;
         if(v.damper!=goal){v.damper+=(goal-v.damper)*(goal>v.damper?seatStep:liftStep);if(fastAbsf(v.damper-goal)<.002f)v.damper=goal;}
         v.glide=glideOf(v);
         if(v.damper!=v.appliedDamper||fastAbsf(v.glide-v.appliedGlide)>glideStep)applyDamper(v,i);
@@ -4000,21 +4004,29 @@ struct Piano::Impl {
       }else{own.near=0;std::fill_n(own.nearEnd,frames,0.f);}
       if(v.forcing)playUnison<true>(v,v,v.force,each,frames);
       else playUnison<false>(v,v,nullptr,each,frames);
-      // Velocity/displacement-gated tenor bloom (F#2-C4): high-passed rational saturation adds ff 1-3.5 kHz bite without touching pp/mf or DC.
-      if(!table->design.upright&&i>=18&&i<=39){
-        const float w=static_cast<float>(clamp((i-18)/6.,0.,1.)*clamp((40-i)/5.,0.,1.));
-        const float lpG=bloomLpG,bG=bloomBandG,hpG=bloomHpG,gain=.32f*w;
-        float lpS=v.bloomLp,xbS=v.bloomBandLp,hpS=v.bloomHpState;
+      // Inertia-controlled odd-order rational harmonic bloom (G1-G5 on grands):
+      // 35 ms / 180 ms envelope of the <450 Hz drive gates Modartt-style odd rational
+      // saturation xb*((1+u^2)/(1+u^2/1.65)-1) so ff sustains bloom warmly above
+      // 650 Hz while pp stays transparent, mf stays within ~0.2 dB, and DC is unchanged.
+      if(!table->design.upright&&i>=10&&i<=58){
+        const float w=static_cast<float>(clamp((i-9)/6.,0.,1.)*clamp((59-i)/8.,0.,1.));
+        const float lpG=bloomLpG,att=bloomAtt,rel=bloomRel,bG=bloomBandG,hpG=bloomHpG;
+        const float invDrive=1.f/18.f,invEnv=1.f/10.f,gain=.62f*w;
+        float lpS=v.bloomLp,env=v.bloomEnv,xbS=v.bloomBandLp,hpS=v.bloomHpState;
         for(int s=0;s<frames;++s){
           const float x=each[s];
           const float v1=(x-lpS)*lpG,lp=v1+lpS;lpS=lp+v1;
+          const float mag=fastAbsf(lp);
+          env+=(mag>env?att:rel)*(mag-env);
           const float v2=(x-xbS)*bG,xb=v2+xbS;xbS=xb+v2;
-          const float u=lp*(1.f/18.f),u2=u*u,u4=u2*u2;
-          const float ex=gain*xb*(u4/(1.f+.5f*u4));
+          const float e=env*invEnv,e2=e*e,gate=e2/(1.f+e2);
+          const float u=xb*invDrive,u2=u*u;
+          const float nl=.65f*u2/(1.65f+u2);
+          const float ex=gain*gate*xb*nl;
           const float v3=(ex-hpS)*hpG,hp=ex-(v3+hpS);hpS+=2.f*v3;
           each[s]=x+hp;
         }
-        v.bloomLp=lpS;v.bloomBandLp=xbS;v.bloomHpState=hpS;
+        v.bloomLp=lpS;v.bloomEnv=env;v.bloomBandLp=xbS;v.bloomHpState=hpS;
       }
       if(maxChunkMagBits(each,frames)>maxVoiceForceBits){
         std::fill_n(each,frames,0.f);
@@ -4844,9 +4856,11 @@ void Piano::prepare(double sampleRate){
   p.agraffePole=std::exp(-2*pi*2000./p.sampleRate);
   {
     const auto tptG=[&](double hz){const double tg=std::tan(pi*std::min(hz,.45*p.sampleRate)/p.sampleRate);return static_cast<float>(tg/(1+tg));};
-    p.bloomLpG=tptG(350.);
-    p.bloomBandG=tptG(2800.);
-    p.bloomHpG=tptG(1100.);
+    p.bloomLpG=tptG(450.);
+    p.bloomAtt=static_cast<float>(1.-std::exp(-1./(.035*p.sampleRate)));
+    p.bloomRel=static_cast<float>(1.-std::exp(-1./(.180*p.sampleRate)));
+    p.bloomBandG=tptG(3200.);
+    p.bloomHpG=tptG(650.);
   }
   p.attackFrames=static_cast<int>(std::lround(.040*p.sampleRate));
   p.slew=static_cast<float>(1-std::pow(.75,48000./p.sampleRate));
@@ -4906,7 +4920,7 @@ void Piano::strike(int key,float velocity,float soft,std::uint32_t chance) noexc
   if(!v.active){
     auto& own=p.ownMotion[key];own.travel=own.crossTravel=own.near=0;
     own.frame=p.frameTravel[0];own.frame.z1=own.frame.z2=0;
-    v.bloomLp=v.bloomBandLp=v.bloomHpState=0;
+    v.bloomLp=v.bloomEnv=v.bloomBandLp=v.bloomHpState=0;
   }
   // What still rings keeps ringing; the blow adds to it.
   // The key's modes, losses and bridge pull are constant until its scale
