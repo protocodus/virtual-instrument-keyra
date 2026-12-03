@@ -232,6 +232,7 @@ struct Design {
   double dipoleHertz;     // under it the two faces cancel
   double catchSeconds,catchRun; // the action catches the hammer catchSeconds + catchRun / its speed after the blow
   double caseArm;         // m: the moment on the board's edge for each newton of the catch
+  bool backcheck;         // action backcheck catch exists (grands/uprights; false on cimbalom)
   // The soundboard as one ribbed plate smeared out: the mass per area of
   // board and ribs, kg/m^2, and the bending stiffnesses along and across
   // the grain with the ribs' counted in, N m.
@@ -250,18 +251,22 @@ struct Design {
 // letting bridge mass/taper, strike point, hammer felt relaxation/stiffness/
 // exponent, wound core stiffness, string loss, across-bridge coupling, and
 // bass octave tuning give each body its own physical character.
-constexpr Design designs[bodyCount]{
+constexpr Design designs[]{
   // 2.74 m concert grand (deep, singing, wide dynamic bloom)
-  {false,2.01,8,20,20,1.45,1.55,{.86,.10},{.22,.80},69,true,1.,1.,50,.014,.011,.25,19.5,6500,3800,.64,.47,.120,8, 1.00, 0.00,1.00,0.96,1.04},
+  {false,2.01,8,20,20,1.45,1.55,{.86,.10},{.22,.80},69,true,1.,1.,50,.014,.011,.25,true,19.5,6500,3800,.64,.47,.120,8, 1.00, 0.00,1.00,0.96,1.04},
   // 1.86 m parlor grand (warm, woody, intimate singing)
-  {false,1.40,8,26,26,1.42,1.12,{.86,.11},{.20,.82},69,true,.98,.66,65,.014,.011,.25,19.5,6500,3800,.60,.52,.121,8, 1.22,-0.08,1.01,0.98,1.08},
+  {false,1.40,8,26,26,1.42,1.12,{.86,.11},{.20,.82},69,true,.98,.66,65,.014,.011,.25,true,19.5,6500,3800,.60,.52,.121,8, 1.22,-0.08,1.01,0.98,1.08},
   // 1.50 m baby grand (crisp, percussive, quicker sustain, musical 6:3 bass tuning)
-  {false,1.14,10,28,28,1.40,.86,{.86,.13},{.18,.84},68,true,.90,1.16,80,.014,.011,.25,19.5,6500,3800,.56,.42,.114,6, 0.92, 0.03,1.01,1.12,0.88},
+  {false,1.14,10,28,28,1.40,.86,{.86,.13},{.18,.84},68,true,.90,1.16,80,.014,.011,.25,true,19.5,6500,3800,.56,.42,.114,6, 0.92, 0.03,1.01,1.12,0.88},
   // 1.25 m upright (warm soft felt, thicker less-tapered bridge, realistic wound bass B)
-  {true,1.18,10,30,30,1.40,.95,{.84,.80},{.14,.22},66,false,.90,.38,90,0,0,.5,19.5,6500,3800,.70,.55,.122,4, 1.16,-0.04,1.03,1.02,0.98},
+  {true,1.18,10,30,30,1.40,.95,{.84,.80},{.14,.22},66,false,.90,.38,90,0,0,.5,true,19.5,6500,3800,.70,.55,.122,4, 1.16,-0.04,1.03,1.02,0.98},
   // 2.00 m studio grand (balanced clarity & Salamander-matched wound bass B)
-  {false,1.60,8,26,26,1.43,1.22,{.86,.11},{.20,.82},69,true,.95,1.38,62,.014,.011,.25,19.5,6500,3800,.68,.43,.115,8, 0.84, 0.05,1.00,1.02,0.94},
+  {false,1.60,8,26,26,1.43,1.22,{.86,.11},{.20,.82},69,true,.95,1.38,62,.014,.011,.25,true,19.5,6500,3800,.68,.43,.115,8, 0.84, 0.05,1.00,1.02,0.94},
+  // 1.38 m concert cimbalom (brass/steel trichords, bass pairs, divided chessman bridge, no backcheck)
+  {false,1.22,0,8,26,1.38,.72,{.86,.14},{.18,.84},88,true,.18,5.2,110.,0.,0.,0.,false,11.5,4200,2100,.28,.40,.095,8, 0.20,-0.35,0.72,0.92,1.25},
 };
+static_assert(std::size(designs)==bodyCount,"designs table must match bodyCount");
+static_assert(ribbed::kBodies==bodyCount,"RibbedBoardData body count must match bodyCount");
 // The width of damper felt along the string, metres: an estimate from typical
 // grand wedge/flat dampers and upright strips, not a measurement.
 double damperWidth(const Design& d,int key) noexcept {
@@ -281,6 +286,18 @@ double damperFelt(const Design& d,int key,double length,int partialNumber) noexc
   const double u2=(1.7*a)*(1.7*a),u4=u2*u2;
   const double bend=(u4/(1+u4))*.5*(1+c);
   return .2+.8*std::min(1.,disp+bend);
+}
+// Arbitrary-position harmonic rubber/felt wedge attenuation along [0, 1] with
+// no 0.2 piano-damper floor so node-aligned wedges (e.g. x=0.50 octave chime)
+// keep clean harmonic ringing while attenuating antinode partials strongly.
+double wedgeFeltAt(double pos,double width,double length,int partialNumber) noexcept {
+  const double a=partialNumber*pi*width/length;
+  const double sinc=std::abs(a)<1e-6?1-a*a/6:std::sin(a)/a;
+  const double c=std::cos(2*partialNumber*pi*pos)*sinc;
+  const double disp=.5*(1-c);
+  const double u2=(1.7*a)*(1.7*a),u4=u2*u2;
+  const double bend=(u4/(1+u4))*.5*(1+c);
+  return std::min(1.,disp+.15*bend);
 }
 // Nonlinear two-regime wool-nap / dense-core damper engagement:
 // outer wool nap grazes upper partials earlier (high nap -> concave curve),
@@ -746,9 +763,10 @@ void designStrings(Tables& t,int body) noexcept {
     const double midWarm=1.+(d.upright?.28*std::exp(-.5*std::pow((i-52.)/9.,2.))
                                     :.30*std::exp(-.5*std::pow((i-50.)/10.,2.))*clamp((62.-i)/12.,0.,1.));
     const double aboveC5=std::max(0.,i-51.);
+    const bool cimbalom=body==static_cast<int>(Body::cimbalom);
     const double uprightBassTau=d.upright?1.-.03*clamp((12-i)/12.,0.,1.):1.;
     k.hammerTau=d.hammerTauScale*uprightBassTau*(d.upright?2.6e-4*std::exp((fromMiddle>0?-.045:-.020)*fromMiddle)
-      :fromMiddle>0?std::max(9e-6,.90e-4*midWarm*std::exp(-.043*std::min(fromMiddle,12.)-.082*aboveC5))
+      :fromMiddle>0?std::max(cimbalom?0.:9e-6,.90e-4*midWarm*std::exp(-.043*std::min(fromMiddle,12.)-.082*aboveC5))
       :.90e-4*midWarm*std::exp(-.064*belowMiddle-.020*(fromMiddle-belowMiddle)));
     k.hammerEps=eps;
     // The compression at which the felt begins to stiffen onto its wooden
@@ -828,9 +846,14 @@ void designStrings(Tables& t,int body) noexcept {
     if(k.strings>1){float mean=0;for(int j=0;j<k.strings;++j)mean+=k.detune[j];
       for(int j=0;j<k.strings;++j)k.detune[j]-=mean/k.strings;}
     else k.detune[0]=0;
-    // The length behind the bridge, tuned near the octave and the twelfth.
-    k.duplexRatio[0]=static_cast<float>(2*(1+.012*r.symmetric()));
-    k.duplexRatio[1]=static_cast<float>(3*(1+.012*r.symmetric()));
+    // The length behind the bridge, tuned near the octave and the twelfth (or 5th/octave for divided cimbalom bridge).
+    if(cimbalom){
+      k.duplexRatio[0]=static_cast<float>(1.5*(1+.015*r.symmetric()));
+      k.duplexRatio[1]=static_cast<float>(2.0*(1+.015*r.symmetric()));
+    }else{
+      k.duplexRatio[0]=static_cast<float>(2*(1+.012*r.symmetric()));
+      k.duplexRatio[1]=static_cast<float>(3*(1+.012*r.symmetric()));
+    }
     int count=0;
     for(int n=1;n<=maxK;++n){
       const double ratio=n*std::sqrt(1+k.inharmonicity*n*n);
@@ -928,18 +951,21 @@ void designStrings(Tables& t,int body) noexcept {
     if(!seen)breaks[breakCount++]=raw;
   }
   constexpr int breakHalf=3;
+  const bool isCimbalom=body==static_cast<int>(Body::cimbalom);
+  const int smoothHalf=isCimbalom?5:breakHalf;
+  const int smoothPasses=isCimbalom?10:3;
   for(int i=35;i>=0;--i){
     const double steps=std::min((t.design.bassOctave-4)/2.,(36-i)/9.); // octave types past 4:2
     const int lower=4+2*static_cast<int>(steps);
     pitch[i]=steps>=2?octaveUnder(i,8):octaveUnder(i,lower)*std::pow(octaveUnder(i,lower+2)/octaveUnder(i,lower),steps-std::floor(steps));
     for(int bIdx=0;bIdx<breakCount;++bIdx){
       const int b=breaks[bIdx];
-      const int lo=std::max(0,b-breakHalf),hi=std::min(35,b+breakHalf-1);
+      const int lo=std::max(0,b-smoothHalf),hi=std::min(35,b+smoothHalf-1);
       if(i!=std::max(0,lo-1)||lo>hi)continue;
       const int left=std::max(0,lo-1),right=std::min(keyCount-1,hi+1);
       double s[keyCount]{};
       for(int k=left;k<=right;++k)s[k]=1200*std::log2(pitch[k]*partial(k,1)/t.keys[k].hertz);
-      for(int pass=0;pass<3;++pass){
+      for(int pass=0;pass<smoothPasses;++pass){
         double next[keyCount]{};
         for(int k=lo;k<=hi;++k)next[k]=.25*s[std::max(left,k-1)]+.5*s[k]+.25*s[std::min(right,k+1)];
         for(int k=lo;k<=hi;++k)s[k]=next[k];
@@ -1409,6 +1435,10 @@ struct Voice : StringMotion {
   float subCosHi[maxK]{},subSinHi[maxK]{};
   double subDriveBase[maxK]{};
   float subCosS[3][maxKv]{},subSinS[3][maxKv]{};
+  bool boltActive=false;
+  float boltThresh=1.f,boltAtt=0.f,boltRel=0.f,boltB0=0.f,boltA1=0.f,boltA2=0.f,boltGain=0.f;
+  float boltEnv=0.f,boltX1=0.f,boltX2=0.f,boltY1=0.f,boltY2=0.f;
+  int pluckMuteLeft=0;
 };
 // A hammer against its string, from contact until it has left.
 struct Contact {
@@ -1428,6 +1458,10 @@ struct Contact {
   float reS[3][maxKv]{},imS[3][maxKv]{},turnReS[3][maxKv]{},turnImS[3][maxKv]{};
   float reHi[maxK]{},imHi[maxK]{},turnReHi[maxK]{},turnImHi[maxK]{};
   float drive[maxK]{},shape[maxK]{};
+  bool tackActive=false,pluckMode=false;
+  double tackGap=0.,tackK[3]{};
+  int pluckAge=0,pluckMuteEnd=0,pluckSamples[3]{},pluckMaxSamples=0;
+  double pluckPeak[3]{};
 };
 struct Biquad {
   double b0=1,b1=0,b2=0,a1=0,a2=0,z1=0,z2=0;
@@ -1550,7 +1584,7 @@ struct Piano::Impl {
   int phase=0;               // samples into the chunk
   int bankFlushPhase=0;      // 5-chunk amortized SIMD denormal flush for openRows
   float loud=0;              // the chunk's peak
-  bool retune=false;         // the pitch moved since the last boundary
+  bool retuneVoices=false,retuneBank=false,rebuildLosses=false; // pending boundary updates
   float knocks[points]{};    // impulses waiting for the bridge, newton-samples
 
   Voice voices[keyCount];
@@ -1851,10 +1885,13 @@ struct Piano::Impl {
     float pending[chunk]{};
   };
   struct FeltBurst {
-    bool active=false,topShape=false;int key=0,age=0,place=0;float share=0;
+    bool active=false,topShape=false,hasTack=false;int key=0,age=0,place=0;float share=0;
     float loGain=0,hiGain=0,rimScale=0,airScale=0,env=0,envDecay=0;
     Biquad bpLo,bpHi;std::uint32_t rng=1;
     float drive[chunk]{};
+    float tackLoGain=0,tackHiGain=0,tackRimScale=0,tackAirScale=0,tackEnv=0,tackEnvDecay=0;
+    Biquad tackBpLo,tackBpHi;std::uint32_t tackRng=1;
+    float tackDrive[chunk]{};
   };
   struct ActionBurst {
     bool active=false,fired=false;int age=0,place=0,delay=0;float share=0,wholeShare=0;
@@ -2073,6 +2110,17 @@ struct Piano::Impl {
       }
     }
   }
+  double boltScale(int string,int partialNumber) const noexcept {
+    if(controls.preparation!=Preparation::bolt||controls.prepAmount<=0.f)return 1.;
+    const double xb0=clamp(static_cast<double>(controls.prepPosition),.16,.44);
+    const double xb1=clamp(xb0+.015,.16,.44);
+    const double mu=mix(.05,1.8,static_cast<double>(controls.prepAmount));
+    const double muS=string==2?0.:(string<0?.65*mu:mu);
+    if(muS<=0.)return 1.;
+    const double xb=string==1?xb1:xb0;
+    const double s=std::sin(partialNumber*pi*xb);
+    return 1./std::sqrt(1.+muS*s*s);
+  }
   // A voice's partials and their frequencies from its key as the controls
   // and the bend stand.
   void tune(Voice& v,int index) noexcept {
@@ -2108,6 +2156,7 @@ struct Piano::Impl {
     // A plain string's own stray goes with Detune (KeyData::stray).
     const double strays=key.wound?1:std::min(2.,controls.detune/.3);
     const double rate=sampleRate*substeps;
+    const bool bolted=controls.preparation==Preparation::bolt&&controls.prepAmount>0.f;
     for(int plane=0;plane<6;++plane){
       const int string=plane%3;const bool isAcross=plane>=3;
       const int n=plane==0?count:isAcross?(string<v.strings?v.across:0):(string<v.strings?v.apart:0);
@@ -2117,7 +2166,8 @@ struct Piano::Impl {
       const int o=planeStart[plane];
       for(int k=0;k<n;++k){
         // The partials the strings play together sit at the unison's pitch.
-        const double tuned=plane==0&&k>=v.apart&&v.strings>1?1:apart*(k<maxKv?1+strays*(key.stray[string][k]-1):1)*(isAcross?key.polar[string][k]:1);
+        const double bShift=bolted?boltScale(plane==0&&k>=v.apart&&v.strings>1?-1:string,k+1):1.;
+        const double tuned=(plane==0&&k>=v.apart&&v.strings>1?1:apart*(k<maxKv?1+strays*(key.stray[string][k]-1):1)*(isAcross?key.polar[string][k]:1))*bShift;
         turnOf(2*pi*f0*key.ratio[k]*tuned/sampleRate,v.cosine[o+k],v.sine[o+k]);
         if(!isAcross&&k<v.apart){
           const double wSub=2*pi*ideal*key.ratio[k]*tuned;
@@ -2126,6 +2176,19 @@ struct Piano::Impl {
           v.subSinS[string][k]=static_cast<float>(std::sin(wSub/rate)*lossSub);
         }
       }
+    }
+    if(bolted){
+      v.boltActive=true;
+      const double tensionScale=clamp(key.tension/700.,.4,2.5);
+      v.boltThresh=static_cast<float>(mix(6.5,2.2,static_cast<double>(controls.prepAmount))*tensionScale);
+      v.boltAtt=static_cast<float>(1.-std::exp(-1./(.002*sampleRate)));
+      v.boltRel=static_cast<float>(1.-std::exp(-1./(.018*sampleRate)));
+      const Biquad bp=bandpassBiquad(3800.,6.,sampleRate);
+      v.boltB0=static_cast<float>(bp.b0);v.boltA1=static_cast<float>(bp.a1);v.boltA2=static_cast<float>(bp.a2);
+      v.boltGain=static_cast<float>(4.5*controls.prepAmount);
+    }else{
+      v.boltActive=false;
+      v.boltEnv=v.boltX1=v.boltX2=v.boltY1=v.boltY2=0.f;
     }
     for(int k=0;k<count;++k){
       // Above `apart` plane 0 is the strings' sum: together they load the
@@ -2142,10 +2205,12 @@ struct Piano::Impl {
       // tension gives, the rest being the string's stiffness.
       v.lift[k]=static_cast<float>(2*pi*f0*key.ratio[k]/sampleRate/(1+key.inharmonicity*(k+1)*(k+1)));
       const double wSub=2*pi*ideal*key.ratio[k];
-      const double lossSub=std::exp(-stringLoss(key,wSub)/rate);
-      v.subCosHi[k]=static_cast<float>(std::cos(wSub/rate)*lossSub);
-      v.subSinHi[k]=static_cast<float>(std::sin(wSub/rate)*lossSub);
-      v.subDriveBase[k]=2./(key.density*key.length*wSub)/rate;
+      const double boltHi=bolted?boltScale(v.strings>1?-1:0,k+1):1.;
+      const double wSubShifted=wSub*boltHi;
+      const double lossSub=std::exp(-stringLoss(key,wSubShifted)/rate);
+      v.subCosHi[k]=static_cast<float>(std::cos(wSubShifted/rate)*lossSub);
+      v.subSinHi[k]=static_cast<float>(std::sin(wSubShifted/rate)*lossSub);
+      v.subDriveBase[k]=2.*boltHi/(key.density*key.length*wSub)/rate;
     }
   }
   // A voice's losses, coupling and pull on the bridge from its key as the
@@ -2170,9 +2235,13 @@ struct Piano::Impl {
     // 26. No upright recording here says an upright's are stronger than a
     // grand's, so the upright is held to the recorded grand's.
     const double along=table->design.upright?.1:.2;
+    const bool wedged=controls.preparation==Preparation::wedge&&controls.prepAmount>0.f;
+    const double xw=clamp(static_cast<double>(controls.prepPosition),.08,.50);
+    const double ww=mix(.015,.06,static_cast<double>(controls.prepAmount));
+    const double gammaW=mix(1.5,18.,static_cast<double>(controls.prepAmount));
     for(int k=0;k<count;++k){
       const double hertz=f0*key.ratio[k],w=2*pi*hertz;
-      const double loss=stringLoss(key,w);
+      const double loss=stringLoss(key,w)+(wedged?gammaW*wedgeFeltAt(xw,ww,key.length,k+1):0.);
       // Dampers hold a partial the less the nearer one of its nodes lies to
       // the felt, averaged across the damper's physical width along the string.
       const double felt=damperFelt(table->design,index,key.length,k+1);
@@ -2262,6 +2331,7 @@ struct Piano::Impl {
     double squared=0,first=0;
     for(int j=0;j<v.strings;++j){const double s=stringShare(key,v.strings,soft,j);if(j==0)first=s;squared+=s*s;}
     v.longScale=static_cast<float>(squared/(first*first));
+    const bool bolted=controls.preparation==Preparation::bolt&&controls.prepAmount>0.f;
     for(int plane=0;plane<6;++plane){
       const int string=plane%3;const bool isAcross=plane>=3;
       const int n=plane==0?v.partials:isAcross?(string<v.strings?v.across:0):(string<v.strings?v.apart:0);
@@ -2269,9 +2339,10 @@ struct Piano::Impl {
       const int o=planeStart[plane];
       for(int k=0;k<n;++k){
         const double w=2*pi*f0*key.ratio[k];
+        const double bShift=bolted?boltScale(plane==0&&k>=v.apart&&v.strings>1?-1:string,k+1):1.;
         // A string's mode k takes 2 / (mu L w) sin(k pi x0 / L) metres per
         // newton-second of its contact force.
-        v.drive[o+k]=static_cast<float>(struckBy*2*strikeShape[k]/(key.density*key.length*w)/sampleRate);
+        v.drive[o+k]=static_cast<float>(struckBy*2*strikeShape[k]*bShift/(key.density*key.length*w)/sampleRate);
       }
     }
   }
@@ -2322,7 +2393,7 @@ struct Piano::Impl {
     for(int k=0;k<c.partials;++k){
       const float cSub=v.subCosHi[k],sSub=v.subSinHi[k];
       c.shape[k]=strikeShape[k];
-      c.drive[k]=static_cast<float>(strikeShape[k]*v.subDriveBase[k]);
+      c.drive[k]=static_cast<float>(static_cast<double>(strikeShape[k])*v.subDriveBase[k]);
       const double term=static_cast<double>(c.shape[k])*sSub*c.drive[k];
       if(k<c.apart)c.giveLo+=term;
       else{
@@ -2382,6 +2453,32 @@ struct Piano::Impl {
       c.instant[j]=kInst*instScale*share;
       c.memory[j]=kInst*memScale*share;
     }
+    c.tackActive=false;c.pluckMode=false;c.tackGap=0.;
+    c.pluckAge=c.pluckMuteEnd=c.pluckMaxSamples=0;
+    for(int j=0;j<3;++j){c.tackK[j]=0.;c.pluckSamples[j]=0;c.pluckPeak[j]=0.;}
+    if(controls.preparation==Preparation::tack&&controls.prepAmount>0.f){
+      c.tackActive=true;
+      c.tackGap=key.hammerCore*mix(1.25,.60,static_cast<double>(controls.prepAmount));
+      const double kBrassBase=mix(30.,90.,static_cast<double>(controls.prepAmount))*kRel*std::pow(1e-3,key.hammerExponent-1.5);
+      for(int j=0;j<c.strings;++j){
+        const double share=std::max(1e-4,stringShare(key,c.strings,soft,j));
+        c.tackK[j]=kBrassBase*share;
+      }
+    }else if(controls.preparation==Preparation::plucked&&controls.prepAmount>0.f){
+      c.pluckMode=true;
+      const double vNorm=clamp(static_cast<double>(velocity),0.,1.);
+      const double tMute=mix(.0035,.0022,vNorm),tPull=mix(.0045,.0018,vNorm);
+      c.pluckMuteEnd=std::max(1,static_cast<int>(std::lround(tMute*sampleRate)));
+      voices[index].pluckMuteLeft=c.pluckMuteEnd;
+      const double fBase=32.*clamp(key.tension/700.,.5,2.)*mix(.12,1.,std::pow(vNorm,1.3))*mix(.35,1.,static_cast<double>(controls.prepAmount));
+      for(int j=0;j<c.strings;++j){
+        const double stagger=c.strings>1?(.0004*(2.*j/(c.strings-1)-1)):0.;
+        const double share=std::max(1e-4,stringShare(key,c.strings,soft,j));
+        c.pluckSamples[j]=c.pluckMuteEnd+std::max(2,static_cast<int>(std::lround((tPull+stagger)*sampleRate)));
+        c.pluckMaxSamples=std::max(c.pluckMaxSamples,c.pluckSamples[j]);
+        c.pluckPeak[j]=fBase*share;
+      }
+    }
     const double placeAt=index/(keyCount-1.)*(points-1);
     const int kPlace=std::min(points-2,static_cast<int>(placeAt));
     const float kShare=static_cast<float>(placeAt-kPlace);
@@ -2417,36 +2514,94 @@ struct Piano::Impl {
       const double softScale=std::pow(10.,.65*controls.hammer-(fb.topShape?4.5:1.2)*controls.felt-(upright?0:.35*soft));
       const double compassScale=(.25+.75*clamp((index-8)/40.,0.,1.))*clamp((index-2)/6.,0.,1.);
       const double rateNorm=std::sqrt(sampleRate/48000.);
-      if(fb.topShape){
+      if(c.pluckMode){
+        fb.topShape=false;
+        fb.bpLo=bandpassBiquad(2500.,1.5,sampleRate);
+        fb.bpHi=bandpassBiquad(mix(4200.,6000.,u),1.5,sampleRate);
+        fb.loGain=static_cast<float>(.75*rateNorm);
+        fb.hiGain=static_cast<float>(.90*rateNorm);
+        fb.rimScale=5.0e-5f;fb.airScale=2.6e-4f;
+        fb.envDecay=static_cast<float>(std::exp(-1./(.0025*sampleRate)));
+      }else if(controls.body==Body::cimbalom){
+        fb.topShape=false;
+        fb.bpLo=bandpassBiquad(3500.,2.0,sampleRate);
+        fb.bpHi=bandpassBiquad(mix(5500.,9000.,u),2.0,sampleRate);
+        const double malletVel=.02+.98*vNorm*vNorm;
+        const double malletScale=std::pow(10.,.55*controls.hammer-1.5*controls.felt-.35*soft);
+        fb.loGain=static_cast<float>(.95*malletScale*rateNorm*malletVel);
+        fb.hiGain=static_cast<float>(1.30*malletScale*rateNorm*malletVel);
+        fb.rimScale=1.0e-4f;fb.airScale=5.5e-4f;
+        fb.envDecay=static_cast<float>(std::exp(-1./(.0018*sampleRate)));
+      }else if(fb.topShape){
         const double topU=clamp((index-60)/27.,0.,1.);
         fb.bpHi=bandpassBiquad(mix(2800.,3500.,topU),1.25,sampleRate);
         fb.bpLo=cookbook(1,mix(3500.,4000.,topU),.707,0.,sampleRate);
         fb.loGain=0.f;
         fb.hiGain=static_cast<float>(1.0*softScale*compassScale*rateNorm*topVel);
+        fb.rimScale=static_cast<float>(mix(4.5e-5,8.0e-5,topW));
+        fb.airScale=static_cast<float>(mix(9.0e-5,6.0e-4,topW));
+        fb.envDecay=static_cast<float>(std::exp(-1./(mix(.003,.0042,topW)*sampleRate)));
       }else{
         fb.bpLo=bandpassBiquad(mix(1200.,2400.,u),1.3,sampleRate);
         fb.bpHi=bandpassBiquad(mix(3200.,5600.,u),1.2,sampleRate);
         fb.loGain=static_cast<float>(1.0*softScale*compassScale*rateNorm);
         fb.hiGain=static_cast<float>(.55*softScale*compassScale*rateNorm);
+        fb.rimScale=static_cast<float>(mix(4.5e-5,8.0e-5,topW));
+        fb.airScale=static_cast<float>(mix(9.0e-5,6.0e-4,topW));
+        fb.envDecay=static_cast<float>(std::exp(-1./(mix(.003,.0042,topW)*sampleRate)));
       }
-      fb.rimScale=static_cast<float>(mix(4.5e-5,8.0e-5,topW));
-      fb.airScale=static_cast<float>(mix(9.0e-5,6.0e-4,topW));
-      fb.envDecay=static_cast<float>(std::exp(-1./(mix(.003,.0042,topW)*sampleRate)));
       std::uint32_t seed=chance^(static_cast<std::uint32_t>(index+1)*2654435761u);
       if(!seed)seed=0x9e3779b9u;
       seed^=seed<<13;seed^=seed>>17;seed^=seed<<5;
       fb.rng=seed;
+      if(c.tackActive){
+        fb.hasTack=true;
+        fb.tackBpLo=bandpassBiquad(6500.,1.8,sampleRate);
+        fb.tackBpHi=bandpassBiquad(mix(8500.,12000.,u),1.8,sampleRate);
+        fb.tackLoGain=static_cast<float>(.80*rateNorm*controls.prepAmount);
+        fb.tackHiGain=static_cast<float>(1.10*rateNorm*controls.prepAmount);
+        fb.tackRimScale=5.5e-5f;fb.tackAirScale=3.0e-4f;
+        fb.tackEnvDecay=static_cast<float>(std::exp(-1./(.0012*sampleRate)));
+        fb.tackRng=seed^0x85ebca6bu;if(!fb.tackRng)fb.tackRng=0x9e3779b9u;
+      }else{
+        fb.hasTack=false;fb.tackEnv=0.f;fb.tackBpLo={};fb.tackBpHi={};
+      }
     }
   }
   // One step of the hammer and all 1..3 strings of the unison together using
   // Sherman-Morrison on the rank-1 hammer-coupling system (D + a 1 dF^T) dx = r.
   void runContact(Contact& c,int frames) noexcept {
     Voice& v=voices[c.key];
+    if(c.pluckMode){
+      const int sCount=c.strings;
+      for(int s=0;s<frames;++s){
+        double sumAvg=0;
+        for(int j=0;j<sCount;++j){
+          double fj=0;
+          if(c.pluckAge>=c.pluckMuteEnd&&c.pluckAge<c.pluckSamples[j]){
+            const int span=std::max(1,c.pluckSamples[j]-c.pluckMuteEnd);
+            fj=c.pluckPeak[j]*static_cast<double>(c.pluckAge-c.pluckMuteEnd+1)/span;
+          }else if(c.pluckAge==c.pluckSamples[j]&&c.feltSlot>=0){
+            feltPool[c.feltSlot].drive[s]+=static_cast<float>(fastSqrt(c.pluckPeak[j]));
+          }
+          const float f=static_cast<float>(fj);
+          v.force[j][s]+=f;
+          if(c.attackLeft)c.attackForce[j][s]=f;
+          sumAvg+=fj;
+        }
+        const float sAll=static_cast<float>(sumAvg);
+        v.force[3][s]+=sAll;
+        if(c.attackLeft)c.attackForce[3][s]=sAll;
+        ++c.pluckAge;++c.age;
+        if(c.pluckAge>c.pluckMaxSamples){c.active=false;break;}
+      }
+      return;
+    }
     const double dt=1/(sampleRate*substeps);
     const int sCount=c.strings,apart=c.apart,n=c.partials;
     const double g=c.giveLo,a=.5*dt*dt/c.mass+c.giveHi/sCount,p=c.exponent;
     for(int s=0;s<frames;++s){
-      double total[3]{},compRate=0;
+      double total[3]{},compRate=0,brassPeak=0;
       for(int sub=0;sub<substeps;++sub){
         const auto rotateAndSum1=[&](float* r,float* im,const float* tr,const float* ti,int k0,int k1) noexcept {
           Four low=Four::all(0),high=Four::all(0);
@@ -2537,6 +2692,11 @@ struct Piano::Impl {
               const double felt=power*x[j]*(1+u3),dFelt=power*(p+(p+3)*u3);
               F[j]=c.instant[j]*felt-c.memory[j]*c.hist[j];
               dF[j]=c.instant[j]*dFelt;
+              if(c.tackActive&&x[j]>c.tackGap){
+                const double dx=x[j]-c.tackGap,rt=fastSqrt(dx);
+                F[j]+=c.tackK[j]*dx*rt;
+                dF[j]+=1.5*c.tackK[j]*rt;
+              }
               sumF+=F[j];
             }
             double sumW=0,sumWV=0,invD[3]{},V[3]{};
@@ -2564,6 +2724,10 @@ struct Piano::Impl {
           if(u[j]>0){
             felt=feltOf(x[j]);
             fj=c.instant[j]*felt-c.memory[j]*c.hist[j];
+            if(c.tackActive&&x[j]>c.tackGap){
+              const double dx=x[j]-c.tackGap,brass=c.tackK[j]*dx*fastSqrt(dx);
+              fj+=brass;brassPeak=std::max(brassPeak,brass);
+            }
             if(fj<0){fj=0;x[j]=u[j];felt=feltOf(x[j]);}
             c.deepest=std::max(c.deepest,x[j]);
             c.prevX[j]=x[j];
@@ -2622,14 +2786,18 @@ struct Piano::Impl {
       if(c.attackLeft)c.attackForce[3][s]=sumAvg;
       if(sumAvg>0){
         if(c.shankSlot>=0)shankPool[c.shankSlot].pending[s]+=sumAvg;
-        if(c.feltSlot>=0)feltPool[c.feltSlot].drive[s]+=static_cast<float>(fastSqrt(sumAvg)*(.2+fastSqrt(compRate)));
+        if(c.feltSlot>=0){
+          feltPool[c.feltSlot].drive[s]+=static_cast<float>(fastSqrt(sumAvg)*(.2+fastSqrt(compRate)));
+          if(c.tackActive&&brassPeak>0.)
+            feltPool[c.feltSlot].tackDrive[s]+=static_cast<float>(fastSqrt(brassPeak));
+        }
       }
       ++c.age;
       // The hammer has left once it is falling back clear of the strings.
       const bool departed=c.velocity<0&&c.position-c.start<-2*c.deepest-1e-5;
       if(departed||c.age>sampleRate*.08){
         c.active=false;
-        if(departed){
+        if(departed&&table->design.backcheck){
           const Design& d=table->design;const double back=-c.velocity;
           const double delay=sampleRate*(d.catchSeconds+d.catchRun/back)*c.late;
           if(delay<=std::numeric_limits<int>::max()-s){
@@ -3290,7 +3458,11 @@ struct Piano::Impl {
       // Keys without duplex scales use slots 10-11 as speaking partials 11-12;
       // low keys whose 12th design partial lies below the body crossover extend
       // into bankUp (partials 13-28), keeping the gate invariant to Tuning/Stretch.
-      const bool hasDuplex=table->design.duplex&&i>=duplexFrom;
+      const bool hasDuplex=table->design.duplex&&i>=(static_cast<int>(controls.body)==static_cast<int>(Body::cimbalom)?0:duplexFrom);
+      const bool wedged=controls.preparation==Preparation::wedge&&controls.prepAmount>0.f;
+      const double xw=clamp(static_cast<double>(controls.prepPosition),.08,.50);
+      const double ww=mix(.015,.06,static_cast<double>(controls.prepAmount));
+      const double gammaW=mix(1.5,18.,static_cast<double>(controls.prepAmount));
       bankHasDuplex[i]=hasDuplex;bankSpeaking[i]=hasDuplex?bankPartials:bankSlots;
       const bool hasUpper=!hasDuplex&&key.partials>bankSlots&&key.hertz*key.ratio[bankSlots-1]<table->crossover;
       bankUpperActive[i]=hasUpper;
@@ -3322,7 +3494,7 @@ struct Piano::Impl {
         turnOf(w/sampleRate,cs,sn);
         const double answer=keyAnswer(i,cs,sn),whole=.5*driven*pull*answer,selfLoss=2*controls.sympathetic*whole;
         const double share=selfLoss>0?clamp(bridgeLoss/selfLoss,0.,1.):0.;
-        const double loss=stringLoss(key,w)+bridgeLoss-share*selfLoss;
+        const double loss=stringLoss(key,w)+(wedged?gammaW*wedgeFeltAt(xw,ww,key.length,slot+1):0.)+bridgeLoss-share*selfLoss;
         // A bend moves the mode along the bridge's answer. What it gives back
         // is scaled against that, so that the loop takes as much from it.
         held=share*pull*answer;
@@ -3570,6 +3742,7 @@ struct Piano::Impl {
     // without the room, which also keeps the balance above where the modes
     // alone do not.
     const int body=static_cast<int>(controls.body);
+    const bool hasVoicing=body<static_cast<int>(std::size(keyHeard));
     // A key's pull for pairs at `level`, each signed as it is wired, so only
     // Invert signs it (KeyVoicing.h measures the microphones dry without the
     // room so voicing stays consistent across all Room sizes).
@@ -3577,6 +3750,11 @@ struct Piano::Impl {
     for(int a=0;a<micCount;++a)level[a]=levelGoal[a]*t.mic[a].side;
     for(int i=0;i<keyCount;++i){
       const float trim=static_cast<float>(std::pow(10.,scaleTrimDb(i)/20));
+      if(!hasVoicing){
+        for(int a=0;a<micCount;++a)stemVoicing[a][i]=trim;
+        standardVoicing[i]=1.f;
+        voicing[i]=trim;mixAttackChange[i]=0.f;continue;
+      }
       const float* heard=keyHeard[body][i];
       double got=0,even=0,individualPower=0,attackPowerChange=0,unshapedPower=0;
       for(int a=0;a<micCount;++a){
@@ -3775,6 +3953,7 @@ struct Piano::Impl {
   void retireVoice(int i) noexcept {
     Voice& v=voices[i];
     v.active=false;v.forcing=false;v.twoPole=false;v.sounding=0;v.bloomLp=v.bloomEnv=v.bloomBandLp=v.bloomHpState=0;
+    v.boltEnv=v.boltX1=v.boltX2=v.boltY1=v.boltY2=0;v.pluckMuteLeft=0;
     for(int m=0;m<maxLong;++m)v.longY1[m]=v.longY2[m]=0;
     std::memset(v.re,0,sizeof(v.re));std::memset(v.im,0,sizeof(v.im));std::memset(v.force,0,sizeof(v.force));
     OwnMotion& own=ownMotion[i];
@@ -3784,7 +3963,7 @@ struct Piano::Impl {
     for(int j=0;j<contactSpan;++j)if(contacts[j].key==i){contacts[j].active=false;contacts[j].attackLeft=0;}
   }
   void silence() noexcept {
-    for(auto& v:voices){v.active=false;v.forcing=false;v.twoPole=false;v.sounding=0;v.damper=0;v.appliedDamper=-1;v.bloomLp=v.bloomEnv=v.bloomBandLp=v.bloomHpState=0;for(int m=0;m<maxLong;++m)v.longY1[m]=v.longY2[m]=0;
+    for(auto& v:voices){v.active=false;v.forcing=false;v.twoPole=false;v.sounding=0;v.damper=0;v.appliedDamper=-1;v.bloomLp=v.bloomEnv=v.bloomBandLp=v.bloomHpState=0;v.boltEnv=v.boltX1=v.boltX2=v.boltY1=v.boltY2=0;v.pluckMuteLeft=0;for(int m=0;m<maxLong;++m)v.longY1[m]=v.longY2[m]=0;
       std::memset(v.re,0,sizeof(v.re));std::memset(v.im,0,sizeof(v.im));std::memset(v.force,0,sizeof(v.force));}
     contactSpan=0;
     zeroAllBankState();
@@ -3853,7 +4032,7 @@ struct Piano::Impl {
   }
 
   // Asleep: nothing sounds and nothing is computed until wake().
-  void rest() noexcept {answering=2*controls.sympathetic;quiet=true;quietChunks=0;phase=0;bankFlushPhase=0;loud=0;retune=false;}
+  void rest() noexcept {answering=2*controls.sympathetic;quiet=true;quietChunks=0;phase=0;bankFlushPhase=0;loud=0;retuneVoices=retuneBank=rebuildLosses=false;}
   // What moved while it slept is where it now stands.
   void wake() noexcept {
     quietChunks=0;
@@ -3866,10 +4045,14 @@ struct Piano::Impl {
   // the bend is taken up, the dampers and the mix move on, and what has
   // decayed away is put to rest.
   void boundary() noexcept {
-    if(retune){
+    if(retuneVoices||rebuildLosses){
+      const bool full=rebuildLosses;
       for(int i=0;i<keyCount;++i){Voice& v=voices[i];if(!v.active)continue;
-        const int sounding=v.sounding;tune(v,i);v.sounding=std::min(sounding,v.partials);v.appliedDamper=-1;}
-      tuneBank(true);retune=false;
+        const int sounding=v.sounding;if(full)build(v,i);else tune(v,i);v.sounding=std::min(sounding,v.partials);v.appliedDamper=-1;}
+      if(retuneBank)tuneBank(true);
+      retuneVoices=retuneBank=rebuildLosses=false;
+    }else if(retuneBank){
+      tuneBank(true);retuneBank=false;
     }
     // Dampers lift briskly (~15 ms), while heavy bass strings settle under
     // falling felt slower than the treble.
@@ -3891,6 +4074,9 @@ struct Piano::Impl {
         if(fastAbsf(v.bloomEnv)<still)v.bloomEnv=0;
         if(fastAbsf(v.bloomBandLp)<still)v.bloomBandLp=0;
         if(fastAbsf(v.bloomHpState)<still)v.bloomHpState=0;
+        if(fastAbsf(v.boltEnv)<still)v.boltEnv=0;
+        if(fastAbsf(v.boltX1)+fastAbsf(v.boltX2)<still)v.boltX1=v.boltX2=0;
+        if(fastAbsf(v.boltY1)+fastAbsf(v.boltY2)<still)v.boltY1=v.boltY2=0;
         if(v.damper!=goal){v.damper+=(goal-v.damper)*(goal>v.damper?seatStep:liftStep);if(fastAbsf(v.damper-goal)<.002f)v.damper=goal;}
         v.glide=glideOf(v);
         if(v.damper!=v.appliedDamper||fastAbsf(v.glide-v.appliedGlide)>glideStep)applyDamper(v,i);
@@ -3960,7 +4146,8 @@ struct Piano::Impl {
       bool busy=false;for(int c=0;c<contactSpan;++c)if(contacts[c].active&&contacts[c].key==fb.key){busy=true;break;}
       fb.age+=chunk;
       const double fSum=fastAbs(fb.bpLo.z1)+fastAbs(fb.bpLo.z2)+fastAbs(fb.bpHi.z1)+fastAbs(fb.bpHi.z2);
-      if(!busy&&fb.env<still&&fSum<still){fb.active=false;continue;}
+      const double tSum=fb.hasTack?fastAbs(fb.tackBpLo.z1)+fastAbs(fb.tackBpLo.z2)+fastAbs(fb.tackBpHi.z1)+fastAbs(fb.tackBpHi.z2):0.;
+      if(!busy&&fb.env<still&&fSum<still&&(!fb.hasTack||(fb.tackEnv<still&&tSum<still))){fb.active=false;continue;}
       sounding=true;
     }
     for(auto& ab:actionPool){
@@ -4100,13 +4287,49 @@ struct Piano::Impl {
         ended=true;
         for(int s=0;s<frames;++s)own.nearEnd[s]=static_cast<float>(own.moveNear(own.frame.run(0)));
       }else{own.near=0;std::fill_n(own.nearEnd,frames,0.f);}
-      if(v.forcing)playUnison<true>(v,v,v.force,each,frames);
+      if(v.pluckMuteLeft>0){
+        const float mg1=static_cast<float>(std::exp(-2400./sampleRate));
+        float f1[4][chunk]{};
+        for(int s=0;s<frames;++s){
+          if(v.pluckMuteLeft>0){
+            for(int plane=0;plane<6;++plane){
+              const int len=planeLength(v,plane),o=planeStart[plane];
+              for(int k=0;k<len;++k){v.re[o+k]*=mg1;v.im[o+k]*=mg1;}
+            }
+            --v.pluckMuteLeft;
+          }
+          if(v.forcing){
+            for(int j=0;j<4;++j)f1[j][0]=v.force[j][s];
+            playUnison<true>(v,v,f1,each+s,1);
+          }else{
+            playUnison<false>(v,v,nullptr,each+s,1);
+          }
+        }
+      }else if(v.forcing)playUnison<true>(v,v,v.force,each,frames);
       else playUnison<false>(v,v,nullptr,each,frames);
+      if(v.boltActive){
+        float env=v.boltEnv,x1=v.boltX1,x2=v.boltX2,y1=v.boltY1,y2=v.boltY2;
+        const float att=v.boltAtt,rel=v.boltRel,thresh=v.boltThresh;
+        const float b0=v.boltB0,a1=v.boltA1,a2=v.boltA2,gain=v.boltGain;
+        const float invThresh=thresh>1e-6f?1.f/thresh:0.f;
+        for(int s=0;s<frames;++s){
+          const float mag=fastAbsf(each[s]);
+          env+=(mag>env?att:rel)*(mag-env);
+          const float excess=env>thresh?std::min(2.f,(env-thresh)*invThresh):0.f;
+          const float x0=excess*mag;
+          const float y0=b0*(x0-x2)-a1*y1-a2*y2;
+          x2=x1;x1=x0;y2=y1;y1=y0;
+          const float raw=gain*y0;
+          const float limit=env;
+          if(limit>1e-12f)each[s]+=raw/(1.f+fastAbsf(raw)/limit);
+        }
+        v.boltEnv=env;v.boltX1=x1;v.boltX2=x2;v.boltY1=y1;v.boltY2=y2;
+      }
       // Inertia-controlled odd-order rational harmonic bloom (G1-G5 on grands):
       // 35 ms / 180 ms envelope of the <450 Hz drive gates Modartt-style odd rational
       // saturation xb*((1+u^2)/(1+u^2/1.65)-1) so ff sustains bloom warmly above
       // 650 Hz while pp stays transparent, mf stays within ~0.2 dB, and DC is unchanged.
-      if(!table->design.upright&&i>=10&&i<=58){
+      if(!table->design.upright&&controls.body!=Body::cimbalom&&i>=10&&i<=58){
         const float w=static_cast<float>(clamp((i-9)/6.,0.,1.)*clamp((59-i)/8.,0.,1.));
         const float lpG=bloomLpG,att=bloomAtt,rel=bloomRel,bG=bloomBandG,hpG=bloomHpG;
         const float invDrive=1.f/18.f,invEnv=1.f/10.f,gain=.62f*w;
@@ -4230,16 +4453,33 @@ struct Piano::Impl {
       for(int s=0;s<frames;++s){
         const float drv=fb.drive[s];fb.drive[s]=0;
         if(drv>0.f)fb.env=std::max(fb.env*fb.envDecay,drv);else fb.env*=fb.envDecay;
-        if(fb.env==0.f&&fastAbs(fb.bpLo.z1)+fastAbs(fb.bpLo.z2)+fastAbs(fb.bpHi.z1)+fastAbs(fb.bpHi.z2)==0.)continue;
-        fb.rng^=fb.rng<<13;fb.rng^=fb.rng>>17;fb.rng^=fb.rng<<5;
-        const double w=(static_cast<double>(fb.rng)*(2./4294967296.)-1.)*fb.env;
-        const float y=fb.topShape?static_cast<float>(fb.hiGain*fb.bpLo.run(fb.bpHi.run(w)))
-          :static_cast<float>(fb.loGain*fb.bpLo.run(w)+fb.hiGain*fb.bpHi.run(w));
-        if(y==0.f)continue;
-        if(!rimmed){std::memset(rim,0,sizeof(rim));rimmed=true;}
-        const float rY=fb.rimScale*y,aY=fb.airScale*y;
-        rim[fb.place][s]+=a*rY;rim[fb.place+1][s]+=b*rY;cased[s]+=caseSound*rY;
-        airEmit[fb.place][s]+=a*aY;airEmit[fb.place+1][s]+=b*aY;hasAirEmit=true;
+        if(fb.env!=0.f||fastAbs(fb.bpLo.z1)+fastAbs(fb.bpLo.z2)+fastAbs(fb.bpHi.z1)+fastAbs(fb.bpHi.z2)!=0.){
+          fb.rng^=fb.rng<<13;fb.rng^=fb.rng>>17;fb.rng^=fb.rng<<5;
+          const double w=(static_cast<double>(fb.rng)*(2./4294967296.)-1.)*fb.env;
+          const float y=fb.topShape?static_cast<float>(fb.hiGain*fb.bpLo.run(fb.bpHi.run(w)))
+            :static_cast<float>(fb.loGain*fb.bpLo.run(w)+fb.hiGain*fb.bpHi.run(w));
+          if(y!=0.f){
+            if(!rimmed){std::memset(rim,0,sizeof(rim));rimmed=true;}
+            const float rY=fb.rimScale*y,aY=fb.airScale*y;
+            rim[fb.place][s]+=a*rY;rim[fb.place+1][s]+=b*rY;cased[s]+=caseSound*rY;
+            airEmit[fb.place][s]+=a*aY;airEmit[fb.place+1][s]+=b*aY;hasAirEmit=true;
+          }
+        }
+        if(fb.hasTack){
+          const float tDrv=fb.tackDrive[s];fb.tackDrive[s]=0;
+          if(tDrv>0.f)fb.tackEnv=std::max(fb.tackEnv*fb.tackEnvDecay,tDrv);else fb.tackEnv*=fb.tackEnvDecay;
+          if(fb.tackEnv!=0.f||fastAbs(fb.tackBpLo.z1)+fastAbs(fb.tackBpLo.z2)+fastAbs(fb.tackBpHi.z1)+fastAbs(fb.tackBpHi.z2)!=0.){
+            fb.tackRng^=fb.tackRng<<13;fb.tackRng^=fb.tackRng>>17;fb.tackRng^=fb.tackRng<<5;
+            const double tw=(static_cast<double>(fb.tackRng)*(2./4294967296.)-1.)*fb.tackEnv;
+            const float ty=static_cast<float>(fb.tackLoGain*fb.tackBpLo.run(tw)+fb.tackHiGain*fb.tackBpHi.run(tw));
+            if(ty!=0.f){
+              if(!rimmed){std::memset(rim,0,sizeof(rim));rimmed=true;}
+              const float rY=fb.tackRimScale*ty,aY=fb.tackAirScale*ty;
+              rim[fb.place][s]+=a*rY;rim[fb.place+1][s]+=b*rY;cased[s]+=caseSound*rY;
+              airEmit[fb.place][s]+=a*aY;airEmit[fb.place+1][s]+=b*aY;hasAirEmit=true;
+            }
+          }
+        }
       }
     }
     for(ActionBurst& ab:actionPool){
@@ -5099,18 +5339,20 @@ void Piano::reset() noexcept {
   p.fadeState=Impl::FadeState::idle;p.fadeAt=p.fadeLength=0;p.clearPendingStrikes();
   // Returning the wheel to centre while playing schedules the bank's retune
   // at the next chunk boundary. Silence clears that pending work.
-  const bool retuneBank=p.bend!=0||p.retune;
+  const bool doRetuneBank=p.bend!=0||p.retuneBank;
   p.pedal=0;p.pedalSmooth=0;p.pedalKnown=false;for(bool& h:p.held)h=false;p.silence();
-  if(retuneBank){p.bend=0;p.tuneBank(true);}
+  if(doRetuneBank){p.bend=0;p.tuneBank(true);}
 }
 void Piano::setControls(const Controls& input) noexcept {
   auto& p=*impl;const Controls old=p.controls;Controls c=input;
   if(static_cast<int>(c.body)<0||static_cast<int>(c.body)>=bodyCount)c.body=Body::concertGrand;
   if(static_cast<int>(c.temperament)<0||static_cast<int>(c.temperament)>=temperamentCount)c.temperament=Temperament::equal;
+  if(static_cast<int>(c.preparation)<0||static_cast<int>(c.preparation)>=preparationCount)c.preparation=Preparation::none;
   c.hammer=clampf(c.hammer,-1,1);c.age=clampf(c.age,0,1);c.detune=clampf(c.detune,0,1);c.stretch=clampf(c.stretch,0,2);
   c.dynamics=clampf(c.dynamics,0,1);c.lid=clampf(c.lid,0,1);c.soundboard=clampf(c.soundboard,0,1);
   c.sympathetic=clampf(c.sympathetic,0,1);c.duplex=clampf(c.duplex,0,1);c.room=clampf(c.room,0,1);
   c.tuning=clampf(c.tuning,300,600);c.felt=clampf(c.felt,0,1);c.mute=clampf(c.mute,0,1);
+  c.prepAmount=clampf(c.prepAmount,0,1);c.prepPosition=clampf(c.prepPosition,.08f,.50f);
   c.mechanics=clampf(c.mechanics,0,maximumMechanicsGain);
   for(float& level:c.mic)level=clampf(level,0,2);
   if(p.fadeState==Impl::FadeState::fadeOut){p.pendingControls=c;return;}
@@ -5120,10 +5362,20 @@ void Piano::setControls(const Controls& input) noexcept {
     p.fadeAt=0;p.fadeState=Impl::FadeState::fadeOut;p.pendingControls=c;return;
   }
   p.controls=c;
+  const Preparation oldEff=old.prepAmount>0.f?old.preparation:Preparation::none;
+  const Preparation newEff=c.prepAmount>0.f?c.preparation:Preparation::none;
+  const bool prepChanged=newEff!=oldEff||(newEff!=Preparation::none&&(c.prepAmount!=old.prepAmount||c.prepPosition!=old.prepPosition));
+  const bool boltChanged=prepChanged&&(oldEff==Preparation::bolt||newEff==Preparation::bolt);
+  const bool wedgeChanged=prepChanged&&(oldEff==Preparation::wedge||newEff==Preparation::wedge);
+  if(boltChanged||wedgeChanged)for(auto& v:p.voices)v.strikeDesignReady=false;
   if(c.soundboard!=old.soundboard)p.tuneBoard();
-  if(c.tuning!=old.tuning||c.temperament!=old.temperament||c.stretch!=old.stretch||c.age!=old.age||c.detune!=old.detune||c.sympathetic!=old.sympathetic||c.duplex!=old.duplex)p.tuneBank();
+  const bool bankScaleChanged=c.tuning!=old.tuning||c.temperament!=old.temperament||c.stretch!=old.stretch||c.age!=old.age||c.detune!=old.detune||c.sympathetic!=old.sympathetic||c.duplex!=old.duplex;
+  if(bankScaleChanged||wedgeChanged)p.tuneBank();
   // What sounds follows the tuner at the next boundary.
-  if(c.tuning!=old.tuning||c.temperament!=old.temperament||c.stretch!=old.stretch||c.detune!=old.detune)p.retune=!p.quiet;
+  const bool pitchChanged=c.tuning!=old.tuning||c.temperament!=old.temperament||c.stretch!=old.stretch||c.detune!=old.detune;
+  if(pitchChanged&&!p.quiet){p.retuneVoices=true;p.retuneBank=true;}
+  if(boltChanged&&!p.quiet)p.retuneVoices=true;
+  if(wedgeChanged&&!p.quiet)p.rebuildLosses=true;
   if(c.room!=old.room)p.sizeRoom(!p.quiet);
   bool mics=c.lid!=old.lid||c.roomHeard!=old.roomHeard;
   for(int m=0;m<micCount;++m)mics=mics||c.mic[m]!=old.mic[m]||c.invert[m]!=old.invert[m];
@@ -5145,6 +5397,7 @@ void Piano::strike(int key,float velocity,float soft,std::uint32_t chance) noexc
     auto& own=p.ownMotion[key];own.travel=own.crossTravel=own.near=0;
     own.frame=p.frameTravel[0];own.frame.z1=own.frame.z2=0;
     v.bloomLp=v.bloomEnv=v.bloomBandLp=v.bloomHpState=0;
+    v.boltEnv=v.boltX1=v.boltX2=v.boltY1=v.boltY2=0;v.pluckMuteLeft=0;
   }
   // What still rings keeps ringing; the blow adds to it.
   // The key's modes, losses and bridge pull are constant until its scale
@@ -5168,7 +5421,19 @@ void Piano::strike(int key,float velocity,float soft,std::uint32_t chance) noexc
     late=std::exp(catchSpreadTime*draw());strength=std::pow(10.,catchSpreadDb*draw()/20);
     p.strikeTilt=strikeTiltSpread*draw();shift=strikeShiftSpread*draw();p.strikeFelt=strikeFeltSpread*draw();}
   const KeyData& made=p.table->keys[key];
-  if(shift==0){
+  if(p.controls.preparation==Preparation::plucked&&p.controls.prepAmount>0.f){
+    const double xp=clamp(static_cast<double>(p.controls.prepPosition),.10,.25)+shift/made.length;
+    const double dA=pi*xp,dB=pi*.0012/(2*made.length);
+    const double ca=std::cos(dA),sa=std::sin(dA),cb=std::cos(dB),sb=std::sin(dB);
+    double sinA=0.,cosA=1.,sinB=0.,cosB=1.;
+    for(int n=1;n<=maxK;++n){
+      const double nSinA=sinA*ca+cosA*sa,nCosA=cosA*ca-sinA*sa;
+      const double nSinB=sinB*cb+cosB*sb,nCosB=cosB*cb-sinB*sb;
+      sinA=nSinA;cosA=nCosA;sinB=nSinB;cosB=nCosB;
+      if(made.shape[n-1]==0.f){p.strikeShape[n-1]=0.f;continue;}
+      p.strikeShape[n-1]=static_cast<float>(sinA*sinB/(n*dB));
+    }
+  }else if(shift==0){
     std::copy(made.shape,made.shape+maxK,p.strikeShape);
   }else{
     const double dA=pi*(made.strike+shift/made.length);
@@ -5267,7 +5532,7 @@ void Piano::setBend(float semitones) noexcept {
   // A new strike can arrive before the next chunk retunes sounding strings.
   // It must already use the new pitch.
   for(auto& voice:p.voices)voice.strikeDesignReady=false;
-  if(p.quiet)p.tuneBank(true);else p.retune=true;
+  if(p.quiet)p.tuneBank(true);else{p.retuneVoices=true;p.retuneBank=true;}
 }
 void Piano::process(float* left,float* right,int frames) noexcept {process(left,right,nullptr,frames);}
 void Piano::process(float* left,float* right,float* const* mics,int frames) noexcept {

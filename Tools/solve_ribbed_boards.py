@@ -236,6 +236,36 @@ SPECS: tuple[BodySpec, ...] = (
         board_loss=0.026,
         tail_frac=0.54,
     ),
+    BodySpec(
+        name="cimbalom",
+        upright=False,
+        board_x=1.38,
+        board_y=0.72,
+        plain_key=14,
+        treble_end=(0.86, 0.14),
+        bass_split=(0.35, 0.65),
+        bass_bridge_hi=(0.40, 0.48),
+        bass_bridge_lo=(0.18, 0.84),
+        dipole_hz=110.0,
+        grain_deg=24.0,
+        spruce_rho=1150.0,
+        e_long=18.0e9,
+        e_cross=1.35e9,
+        g_shear=1.15e9,
+        nu_lc=0.42,
+        h_treble_mm=6.2,
+        h_bass_mm=5.4,
+        rib_count=7,
+        rib_width_m=0.016,
+        rib_height_mm=7.5,
+        rib_e=15.0e9,
+        bridge_mass_kg_m=0.28,
+        bridge_width_m=0.018,
+        bridge_stiff_nm2=180.0,
+        rim_clamp=0.22,
+        board_loss=0.022,
+        tail_frac=0.68,
+    ),
 )
 
 
@@ -833,7 +863,8 @@ def write_header(boards: list[dict]) -> None:
         lines.append("    {\n" + fmt_floats(pad1(b["power"]), 12) + "\n    }")
         lines.append("  };")
 
-    lines.append("  static const BoardData* const all[kBodies] = { &b0, &b1, &b2, &b3, &b4 };")
+    ptrs = ", ".join(f"&b{i}" for i in range(len(boards)))
+    lines.append(f"  static const BoardData* const all[kBodies] = {{ {ptrs} }};")
     lines.append("  return *all[body];")
     lines.append("}")
     lines.append("}}} // namespace keyra::model::ribbed")

@@ -15,10 +15,15 @@
 
 namespace {
 struct Event { double time;std::string type;int note;float value;int channel=1; };
-const char* const bodyNames[keyra::model::bodyCount]{"concert","parlor","baby","upright","studio"};
+const char* const bodyNames[keyra::model::bodyCount]{"concert","parlor","baby","upright","studio","cimbalom"};
 keyra::model::Body bodyNamed(const std::string& name){
   for(int i=0;i<keyra::model::bodyCount;++i)if(name==bodyNames[i])return static_cast<keyra::model::Body>(i);
   throw std::runtime_error("unknown body "+name);
+}
+const char* const prepSlugs[keyra::model::preparationCount]{"none","tack","bolt","wedge","plucked"};
+keyra::model::Preparation prepNamed(const std::string& name){
+  for(int i=0;i<keyra::model::preparationCount;++i)if(name==prepSlugs[i])return static_cast<keyra::model::Preparation>(i);
+  throw std::runtime_error("unknown preparation "+name);
 }
 const char* const temperamentSlugs[keyra::model::temperamentCount]{
     "equal","pythagorean","just","meantone","werckmeister3","kirnberger3","vallotti","kellner"};
@@ -57,6 +62,9 @@ int main(int argc,char** argv){try {
     else if(option=="--room")parameters.room=std::stof(value());else if(option=="--width")parameters.width=std::stof(value());
     else if(option=="--tuning")parameters.tuning=std::stof(value());
     else if(option=="--temperament")parameters.temperament=temperamentNamed(value());
+    else if(option=="--prep")parameters.preparation=prepNamed(value());
+    else if(option=="--prep-amount")parameters.prepAmount=std::stof(value());
+    else if(option=="--prep-pos")parameters.prepPosition=std::stof(value());
     else if(option=="--felt")parameters.felt=std::stof(value());
     else if(option=="--mute")parameters.mute=std::stof(value());
     else if(option=="--sustain")parameters.sustain=std::stof(value());else if(option=="--soft")parameters.soft=std::stof(value());

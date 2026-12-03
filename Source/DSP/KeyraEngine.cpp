@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <iterator>
 #include <limits>
 
 namespace keyra {
@@ -51,7 +52,8 @@ struct Engine::Impl {
   model::Piano piano;
   // Pascals at the microphones to the output's units, for each piano: what
   // puts its typical playing at -9 VU on Reason's meter (Tools/KeyraLevels.cpp).
-  static constexpr double pascalScale[model::bodyCount]{.196439,.241483,.205858,.254939,.236886};
+  static constexpr double pascalScale[]{.196439,.241483,.205858,.254939,.236886,.240000};
+  static_assert(std::size(pascalScale)==model::bodyCount,"pascalScale must have one entry per Body");
   std::array<float,chunk> pianoLeft{},pianoRight{};
   // Each microphone's own output through a chunk, held back by the output
   // stage's look-ahead (ForteOutput::maxDelay < 2048) to meet the mix.
@@ -127,6 +129,7 @@ struct Engine::Impl {
     c.room=set.room;c.roomHeard=set.roomHeard;c.tuning=set.tuning;c.temperament=set.temperament;
     c.felt=set.felt;c.mute=std::max(set.mute,wheelMute);
     c.mechanics=set.mechanics;
+    c.preparation=set.preparation;c.prepAmount=set.prepAmount;c.prepPosition=set.prepPosition;
     piano.setControls(c);
   }
   void release(int note) noexcept {
@@ -224,8 +227,10 @@ void Engine::setParameters(const Parameters& input) noexcept {
   set.tuning=bounded(input.tuning,300,600);set.mute=bounded(input.mute);
   set.sustain=bounded(input.sustain);set.sostenuto=bounded(input.sostenuto);set.soft=bounded(input.soft);
   set.mechanics=bounded(input.mechanics,0,maximumMechanicsGain);
+  set.prepAmount=bounded(input.prepAmount);set.prepPosition=bounded(input.prepPosition,.08f,.50f);
   if(static_cast<int>(set.body)<0||static_cast<int>(set.body)>=model::bodyCount)set.body=model::Body::concertGrand;
   if(static_cast<int>(set.temperament)<0||static_cast<int>(set.temperament)>=model::temperamentCount)set.temperament=model::Temperament::equal;
+  if(static_cast<int>(set.preparation)<0||static_cast<int>(set.preparation)>=model::preparationCount)set.preparation=model::Preparation::none;
   for(int ch=0;ch<16;++ch)p.capture(ch);
   p.applyControls();
   p.pedalEdge();

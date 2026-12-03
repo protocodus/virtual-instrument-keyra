@@ -12,8 +12,10 @@ namespace keyra { namespace model {
 constexpr int keyCount=88;   // A0 (key 0) to C8 (key 87)
 // The pianos designed at prepare(): each a string scale, hammers, soundboard
 // and case of its size. A new piano goes last: sessions keep the number.
-enum class Body {concertGrand,parlorGrand,babyGrand,upright,studioGrand};
-constexpr int bodyCount=5;
+enum class Body {concertGrand,parlorGrand,babyGrand,upright,studioGrand,cimbalom};
+constexpr int bodyCount=6;
+enum class Preparation {none,tack,bolt,wedge,plucked};
+constexpr int preparationCount=5;
 // Historical keyboard temperaments, anchored at A = 0 cents so A4 stays at
 // Controls::tuning. New temperaments go last: sessions and patches store the index.
 enum class Temperament {
@@ -81,6 +83,10 @@ struct Controls {
   float mute=0;
   // Physical keybed, damper-return, and pedal-trapwork mechanical sound gain.
   float mechanics=defaultMechanicsGain;
+  // Prepared piano & historical mallet modifications (Preparation::none is dry bit-exact).
+  Preparation preparation=Preparation::none;
+  float prepAmount=0;
+  float prepPosition=.30f;
 };
 
 // The technician's voicing trim at each end of the scale, in dB.

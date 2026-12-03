@@ -44,6 +44,8 @@ struct Parameters {
   // recorded, 2 twice as loud. New instruments use the owner's quieter
   // choice; the knob's display taper lives in MechanicsControl.h.
   float mechanics=defaultMechanicsGain;
+  model::Preparation preparation=model::Preparation::none;
+  float prepAmount=0.f,prepPosition=.30f;
 };
 struct PedalState {float sustain=0,sostenuto=0,soft=0;};
 

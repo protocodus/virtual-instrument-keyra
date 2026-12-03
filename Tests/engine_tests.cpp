@@ -492,9 +492,9 @@ int main(){
         if(releaseKey)e.noteOff(note,1);
         b.take=Take{};b.run(.1);return b.take.audio;
       };
-      // First undamped MIDI key, from the five designs in PianoModel.cpp.
+      // First undamped MIDI key, from the five piano designs in PianoModel.cpp.
       const int firstBare[]{90,90,89,87,90};
-      for(int i=0;i<keyra::model::bodyCount;++i){
+      for(int i=0;i<static_cast<int>(std::size(firstBare));++i){
         const auto body=static_cast<keyra::model::Body>(i);
         for(int note:{firstBare[i]-1,firstBare[i]}){
           const auto dry=release(body,note,0,1,true),dryHeld=release(body,note,0,1,false);
@@ -508,6 +508,17 @@ int main(){
           if(note==firstBare[i])check(difference<returns*.003,"the first undamped key returns alike at both pedal depths");
           else check(difference>returns*.005,"the last fitted damper adds a distinct release when lowered");
         }
+      }
+      // Cimbalom damps all 88 keys under pedal release (undamped == 88).
+      {
+        const auto body=keyra::model::Body::cimbalom;const int note=108;
+        const auto dry=release(body,note,0,1,true),dryHeld=release(body,note,0,1,false);
+        const auto down=release(body,note,127,1,true),downHeld=release(body,note,127,1,false);
+        double difference=0,returns=0;
+        for(std::size_t n=0;n<down.size();++n){
+          const double keyUp=down[n]-downHeld[n],ordinary=dry[n]-dryHeld[n];
+          returns+=keyUp*keyUp;difference+=(keyUp-ordinary)*(keyUp-ordinary);}
+        check(returns>1e-7&&difference>returns*.005,"cimbalom full-compass pedal damper acts even at top key C8");
       }
     }
     // Two channels playing the same physical key share its latest blow.
