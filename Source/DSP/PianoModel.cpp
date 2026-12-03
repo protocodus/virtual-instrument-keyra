@@ -254,13 +254,13 @@ constexpr Design designs[bodyCount]{
   // 2.74 m concert grand (deep, singing, wide dynamic bloom)
   {false,2.01,8,20,20,1.45,1.55,{.86,.10},{.22,.80},69,true,1.,1.,50,.014,.011,.25,19.5,6500,3800,.64,.47,.120,8, 1.00, 0.00,1.00,0.96,1.04},
   // 1.86 m parlor grand (warm, woody, intimate singing)
-  {false,1.40,8,26,26,1.42,1.12,{.86,.11},{.20,.82},69,true,.98,.72,65,.014,.011,.25,19.5,6500,3800,.60,.52,.121,8, 1.18,-0.08,1.01,0.98,1.08},
+  {false,1.40,8,26,26,1.42,1.12,{.86,.11},{.20,.82},69,true,.98,.66,65,.014,.011,.25,19.5,6500,3800,.60,.52,.121,8, 1.22,-0.08,1.01,0.98,1.08},
   // 1.50 m baby grand (crisp, percussive, quicker sustain, musical 6:3 bass tuning)
-  {false,1.14,10,28,28,1.40,.86,{.86,.13},{.18,.84},68,true,.90,1.28,80,.014,.011,.25,19.5,6500,3800,.56,.42,.114,6, 0.85, 0.06,1.01,1.12,0.88},
+  {false,1.14,10,28,28,1.40,.86,{.86,.13},{.18,.84},68,true,.90,1.16,80,.014,.011,.25,19.5,6500,3800,.56,.42,.114,6, 0.92, 0.03,1.01,1.12,0.88},
   // 1.25 m upright (warm soft felt, thicker less-tapered bridge, realistic wound bass B)
   {true,1.18,10,30,30,1.40,.95,{.84,.80},{.14,.22},66,false,.90,.38,90,0,0,.5,19.5,6500,3800,.70,.55,.122,4, 1.16,-0.04,1.03,1.02,0.98},
-  // 2.00 m studio grand (bright, crisp, focused clarity & Salamander-matched wound bass B)
-  {false,1.60,8,26,26,1.43,1.22,{.86,.11},{.20,.82},69,true,.95,1.45,62,.014,.011,.25,19.5,6500,3800,.68,.43,.116,8, 0.82, 0.06,1.00,1.02,0.94},
+  // 2.00 m studio grand (balanced clarity & Salamander-matched wound bass B)
+  {false,1.60,8,26,26,1.43,1.22,{.86,.11},{.20,.82},69,true,.95,1.38,62,.014,.011,.25,19.5,6500,3800,.68,.43,.115,8, 0.84, 0.05,1.00,1.02,0.94},
 };
 // The width of damper felt along the string, metres: an estimate from typical
 // grand wedge/flat dampers and upright strips, not a measurement.
@@ -1208,9 +1208,10 @@ void designBoard(Tables& t,int body){
       }
     }
     // Preserve authentic wood/rib formants from the 2D FEM radiation integral
-    // within +/-2.5 dB of the Suzuki radiation envelope while preventing deep canyons.
-    const float firstModeScale=body==static_cast<int>(Body::parlorGrand)?.38f:1.f;
-    for(int pass=0;pass<2;++pass){
+    // within +/-1.0 dB of the Suzuki radiation envelope across the modal band
+    // (2.24.4 levelled full-band; +/-2.5 dB let bodies/mics tilt +/-5..10 dB).
+    const float firstModeScale=body==static_cast<int>(Body::parlorGrand)?.55f:1.f;
+    for(int pass=0;pass<3;++pass){
       for(int ch=0;ch<2;++ch)for(int part=0;part<2;++part)for(int k=0;k<t.modes;++k)
         heard[ch][part][k]=t.direct[mic][ch][part][k]+spec.floor*t.floor[mic][ch][part][k]
                            +spec.lid*t.lid[lidStops-1][mic][ch][part][k]+t.diffuse[mic][ch][part][k];
@@ -1219,18 +1220,18 @@ void designBoard(Tables& t,int body){
         const double at=clamp(octave*std::log2(t.modeHertz[k]/20),0,bins-1.001);const int bin=static_cast<int>(at);
         const double excess=mix(std::log(level[bin]),std::log(level[bin+1]),at-bin)-std::log(anchor[mic]);
         const double ratio=std::sqrt(radiated(t.modeHertz[k])/std::exp(excess));
-        const double rawTrim=ratio<.75?ratio/.75:ratio>1.3335?ratio/1.3335:1.;
+        const double rawTrim=ratio<.891?ratio/.891:ratio>1.122?ratio/1.122:1.;
         if(rawTrim==1.)continue;
-        const float trim=static_cast<float>(pass==0?std::pow(rawTrim,.8):rawTrim);
+        const float trim=static_cast<float>(pass<2?std::pow(rawTrim,.8):rawTrim);
         for(int ch=0;ch<2;++ch)for(int part=0;part<2;++part){
           t.direct[mic][ch][part][k]*=trim;t.floor[mic][ch][part][k]*=trim;t.diffuse[mic][ch][part][k]*=trim;
           for(int stop=0;stop<lidStops;++stop)t.lid[stop][mic][ch][part][k]*=trim;}
       }
     }
-    // The Parlor's (55.8 Hz) first mode lies under its dipoleHertz (65 Hz),
+    // The Parlor's (55.6 Hz) first mode lies under its dipoleHertz (65 Hz),
     // where a smaller board's two faces cancel, yet the levelling above holds
-    // it up to the envelope. Scaling it (0.38 on Parlor) brings the <60 Hz
-    // band back toward 2.24.0 (whose first mode was 69.7 Hz) and MAESTRO.
+    // it up to the envelope. Scaling it (0.55 on Parlor) keeps <60 Hz
+    // balanced against 2.24.0 (whose first mode was 69.7 Hz) and MAESTRO.
     // Applied after levelling, which would undo it, and to every path so all
     // mics, room and KeyVoicing match.
     if(firstModeScale!=1.f)for(int ch=0;ch<2;++ch)for(int part=0;part<2;++part){
@@ -1248,24 +1249,27 @@ void designBoard(Tables& t,int body){
     hiAnchor[mic]=hiCount>0?std::exp(hiSum/hiCount):anchor[mic];
     {
       constexpr double refSr=48000.;
+      const double lfLo=std::max(64.,d.dipoleHertz); // match runtime lfHp cutoff (e.g. 80 Hz Baby, 90 Hz Upright)
+      // Scale LF bypass energy by soundboard width (boardY: Concert 1.55->1.00, Studio 1.22->0.80, Parlor 1.12->0.65, Baby 0.86->0.45).
+      const double lfBodyScale=d.upright?0.55:clamp((d.boardY-0.70)/0.65,0.45,1.0);
+      const double lfBodyEnergy=lfBodyScale*lfBodyScale;
       for(int p=0;p<points;++p)for(int ch=0;ch<2;++ch){
         double e=0;
-        if(!d.upright&&d.boardY>=1.30&&p>=ribbed::kTreblePoints){
+        if(p>=ribbed::kTreblePoints){
           for(int k=0;k<t.modes;++k){
-            if(t.modeHertz[k]<60.||t.modeHertz[k]>=122.)continue;
+            if(t.modeHertz[k]<lfLo||t.modeHertz[k]>=122.)continue;
             const double fk=t.modeHertz[k],gk=std::exp(-pi*fk*t.modeLoss[k]/refSr);
             const double in=t.modeIn[p][k]/refSr;
             const double h2=static_cast<double>(heard[ch][0][k])*heard[ch][0][k]+static_cast<double>(heard[ch][1][k])*heard[ch][1][k];
             e+=.5*(in*in)*h2/std::max(1.-gk*gk,1e-9);
           }
+          e*=lfBodyEnergy;
         }
         t.lfPointGain[mic][ch][p]=static_cast<float>(e);
       }
-      if(!d.upright&&d.boardY>=1.30){
-        for(int p=ribbed::kTreblePoints;p<points;++p){
-          const float avg=.5f*(t.lfPointGain[mic][0][p]+t.lfPointGain[mic][1][p]);
-          t.lfPointGain[mic][0][p]=t.lfPointGain[mic][1][p]=avg;
-        }
+      for(int p=ribbed::kTreblePoints;p<points;++p){
+        const float avg=.5f*(t.lfPointGain[mic][0][p]+t.lfPointGain[mic][1][p]);
+        t.lfPointGain[mic][0][p]=t.lfPointGain[mic][1][p]=avg;
       }
     }
     t.micLevel[mic]=static_cast<float>(anchor[mic]);
@@ -1651,8 +1655,8 @@ struct Piano::Impl {
   // each microphone by the direct path, the floor, the lid and rib scatter.
   Tap tapsBeside[outs][points*6]{};int tapBesideCount[outs]{};
   // Direct LF piston/dipole bass-bridge onset bypass (<= 122 Hz, above dipole,
-  // focused on bass bridge points p >= kTreblePoints on large grand boards).
-  static constexpr double lfHiHz=122.,lfBypassGain=.24;
+  // focused on bass bridge points p >= kTreblePoints across bodies.
+  static constexpr double lfHiHz=122.,lfBypassGain=.30;
   double lfBpEnergy=1.;
   float lfPointNow[outs][points]{},lfPointGoal[outs][points]{};
   // High-frequency board modal-overlap decay above modesTop: 4 spatial bridge

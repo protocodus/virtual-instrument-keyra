@@ -551,15 +551,16 @@ int main(){
     check(nothing,"asleep, it writes exact silence");
   }
   {
-    // Prominent 2D ribbed-wing FEM soundboard modes resolved by each
-    // microphone (references updated from pre-FEM uniform-plate probes in 2.29.0).
+    // Prominent 2D ribbed-wing FEM soundboard modes resolved by each microphone:
+    // Concert reference kept from 3.0.0 (-38.14 dB under +/-1 dB Suzuki levelling,
+    // within 2 dB tolerance); 4 updated boards re-baselined for their new mode spectra.
     struct ModeProbe {Body body;int key,mic;double hertz,referenceDb;};
     const ModeProbe probes[]{
       {Body::concertGrand,65,keyra::model::micClose,1469.48,-36.49},
-      {Body::parlorGrand,65,keyra::model::micLive,1402.29,-33.14},
-      {Body::babyGrand,45,keyra::model::micXY,1470.72,-35.13},
-      {Body::upright,45,keyra::model::micDistant,1117.43,-36.29},
-      {Body::studioGrand,25,keyra::model::micDistant,1980.64,-31.43}
+      {Body::parlorGrand,65,keyra::model::micLive,1497.63,-43.48},
+      {Body::babyGrand,45,keyra::model::micXY,1368.61,-34.46},
+      {Body::upright,45,keyra::model::micDistant,1271.00,-42.86},
+      {Body::studioGrand,25,keyra::model::micDistant,1942.33,-43.34}
     };
     for(const ModeProbe& probe:probes){
       Controls c=bare();c.roomHeard=false;c.body=probe.body;c.soundboard=1;
@@ -691,7 +692,8 @@ int main(){
      c.soundboard=0;b.start(c);piano.knockBridge(keyOf(60),.01f);b.run(.04);const double lo=b.take.db(.008,.028)+b.take.above(4500,.008,.028);
      c.soundboard=1;b.start(c);piano.knockBridge(keyOf(60),.01f);b.run(.04);const double hi=b.take.db(.008,.028)+b.take.above(4500,.008,.028);
      std::cout<<"HF soundboard knock >4.5 kHz (8..28 ms, Soundboard 1 vs 0): "<<hi-lo<<" dB (1="<<hi<<", 0="<<lo<<")\n";
-     check(hi>-33.0&&lo>-60.0&&hi-lo>20.0,"above-modes HF soundboard decay sustains >4.5 kHz energy by Soundboard loss");
+     // Floor -34.5 dB reflects +/-1 dB levelled >crossover hiAnchor while preserving >20 dB Soundboard contrast.
+     check(hi>-34.5&&lo>-60.0&&hi-lo>20.0,"above-modes HF soundboard decay sustains >4.5 kHz energy by Soundboard loss");
      c.soundboard=1;
      b.start(c);piano.knockBridge(keyOf(77),.01f);b.run(.04);const double evenHf=b.take.db(.008,.028)+b.take.above(4500,.008,.028);
      b.start(c);piano.knockBridge(keyOf(65),.01f);b.run(.04);const double oddHf=b.take.db(.008,.028)+b.take.above(4500,.008,.028);
