@@ -742,12 +742,13 @@ void designStrings(Tables& t,int body) noexcept {
     // grand's), because the long memory also makes the felt act stiffer,
     // which its soft blows need. Set against those recordings.
     const double belowMiddle=std::max(fromMiddle,-24.);
-    // Smooth upper-mid relaxation easing around C#5 softens 2-8 kHz attack glare while preserving C3-B3 partials.
+    // Smooth upper-mid relaxation easing around C#5 softens 2-8 kHz attack glare while tapering off cleanly above C5 so treble Stulov contact unloads without an 8-16 kHz corner.
     const double midWarm=1.+(d.upright?.28*std::exp(-.5*std::pow((i-52.)/9.,2.))
-                                    :.30*std::exp(-.5*std::pow((i-50.)/10.,2.)));
+                                    :.30*std::exp(-.5*std::pow((i-50.)/10.,2.))*clamp((62.-i)/12.,0.,1.));
+    const double aboveC5=std::max(0.,i-51.);
     const double uprightBassTau=d.upright?1.-.03*clamp((12-i)/12.,0.,1.):1.;
     k.hammerTau=d.hammerTauScale*uprightBassTau*(d.upright?2.6e-4*std::exp((fromMiddle>0?-.045:-.020)*fromMiddle)
-      :fromMiddle>0?std::max(26e-6,.90e-4*midWarm*std::exp(-.043*fromMiddle))
+      :fromMiddle>0?std::max(9e-6,.90e-4*midWarm*std::exp(-.043*std::min(fromMiddle,12.)-.082*aboveC5))
       :.90e-4*midWarm*std::exp(-.064*belowMiddle-.020*(fromMiddle-belowMiddle)));
     k.hammerEps=eps;
     // The compression at which the felt begins to stiffen onto its wooden
@@ -1858,6 +1859,7 @@ struct Piano::Impl {
   bool frameRings=false;              // through this chunk: decided at its boundary, or by a blow in it
   Biquad frameTravel[points];    // the blow to the string ends' travel at each keyboard place, metres
   Biquad frameKnock[points][2];  // the blow's lean on the capo bar to the edge's places, above knockHertz
+  Biquad capoLp[points];         // band-limits capo lean fed to hfForce so metallic >8 kHz glare doesn't bypass hammer warmth
 
   // The ideal string's pitch against the key's in equal temperament: the
   // string's stiffness raises its first partial, which is the one tuned.
@@ -2362,28 +2364,28 @@ struct Piano::Impl {
       FeltBurst& fb=feltPool[c.feltSlot];
       fb=FeltBurst{};
       fb.active=true;fb.key=index;fb.place=kPlace;fb.share=kShare;
-      // Top-octave C6-C8 strikes add a v^2-scaled 4-7 kHz impact burst decaying before steady partial windows.
+      // Top-octave C6-C8 strikes add a v^2-scaled 2.8-4.0 kHz impact burst decaying before steady partial windows.
       const double topW=clamp((index-59)/8.,0.,1.);
       fb.topShape=topW>0.;
       const double vNorm=clamp(static_cast<double>(velocity),0.,1.);
       const double topVel=mix(1.,.002+.998*vNorm*vNorm,topW);
-      const double softScale=std::pow(10.,.35*controls.hammer-(fb.topShape?4.5:1.2)*controls.felt-(upright?0:.35*soft));
+      const double softScale=std::pow(10.,.65*controls.hammer-(fb.topShape?4.5:1.2)*controls.felt-(upright?0:.35*soft));
       const double compassScale=(.25+.75*clamp((index-8)/40.,0.,1.))*clamp((index-2)/6.,0.,1.);
       const double rateNorm=std::sqrt(sampleRate/48000.);
       if(fb.topShape){
         const double topU=clamp((index-60)/27.,0.,1.);
-        fb.bpHi=bandpassBiquad(mix(3800.,4300.,topU),1.35,sampleRate);
-        fb.bpLo=cookbook(1,mix(4300.,4700.,topU),.707,0.,sampleRate);
+        fb.bpHi=bandpassBiquad(mix(2800.,3500.,topU),1.25,sampleRate);
+        fb.bpLo=cookbook(1,mix(3500.,4000.,topU),.707,0.,sampleRate);
         fb.loGain=0.f;
-        fb.hiGain=static_cast<float>(1.25*softScale*compassScale*rateNorm*topVel);
+        fb.hiGain=static_cast<float>(1.0*softScale*compassScale*rateNorm*topVel);
       }else{
         fb.bpLo=bandpassBiquad(mix(1200.,2400.,u),1.3,sampleRate);
-        fb.bpHi=bandpassBiquad(mix(4000.,8500.,u),1.2,sampleRate);
+        fb.bpHi=bandpassBiquad(mix(3200.,5600.,u),1.2,sampleRate);
         fb.loGain=static_cast<float>(1.0*softScale*compassScale*rateNorm);
-        fb.hiGain=static_cast<float>(.75*softScale*compassScale*rateNorm);
+        fb.hiGain=static_cast<float>(.55*softScale*compassScale*rateNorm);
       }
-      fb.rimScale=static_cast<float>(mix(5.0e-5,1.5e-4,topW));
-      fb.airScale=static_cast<float>(mix(1.0e-4,5.0e-3,topW));
+      fb.rimScale=static_cast<float>(mix(4.5e-5,8.0e-5,topW));
+      fb.airScale=static_cast<float>(mix(9.0e-5,6.0e-4,topW));
       fb.envDecay=static_cast<float>(std::exp(-1./(mix(.003,.0042,topW)*sampleRate)));
       std::uint32_t seed=chance^(static_cast<std::uint32_t>(index+1)*2654435761u);
       if(!seed)seed=0x9e3779b9u;
@@ -3731,6 +3733,7 @@ struct Piano::Impl {
     frameRings=false;for(auto& f:frameTravel)f.z1=f.z2=0;
     for(double& x:frameAt)x=0;
     for(auto& place:frameKnock)for(auto& f:place)f.z1=f.z2=0;
+    for(auto& f:capoLp)f.z1=f.z2=0;
     for(int i=0;i<keyCount;++i){bankAwake[i]=false;bankEnergy[i]=0;}
     lifts=0;
     // Silence takes the microphones' mix at once.
@@ -3855,6 +3858,7 @@ struct Piano::Impl {
     sounding=sounding||catches>0;
     frameRings=false;for(const auto& f:frameTravel)frameRings=frameRings||fastAbs(f.z1)+fastAbs(f.z2)>still;
     for(const auto& place:frameKnock)for(const auto& f:place)frameRings=frameRings||fastAbs(f.z1)+fastAbs(f.z2)>still;
+    for(auto& f:capoLp){if(fastAbs(f.z1)<still)f.z1=0;if(fastAbs(f.z2)<still)f.z2=0;frameRings=frameRings||f.z1!=0||f.z2!=0;}
     for(float& x:agraffeLp){if(fastAbsf(x)<still)x=0;frameRings=frameRings||x!=0;sounding=sounding||x!=0;}
     for(auto& sv:shankPool){
       if(!sv.active)continue;
@@ -4076,11 +4080,12 @@ struct Piano::Impl {
           const float rk=static_cast<float>(frameKnock[p][1].run(frameKnock[p][0].run(leans[p][s])));
           alp=alp*aLp+agraffeLeans[p][s]*aDrive;
           const float r=rk+alp;
-          rim[p][s]=capoRim[p][s]=r;
+          rim[p][s]=r;
+          capoRim[p][s]=static_cast<float>(capoLp[p].run(r));
         }
         agraffeLp[p]=alp;
       }}
-    else for(auto& place:frameKnock)for(auto& f:place)f.z1=f.z2=0;
+    else{for(auto& place:frameKnock)for(auto& f:place)f.z1=f.z2=0;for(auto& f:capoLp)f.z1=f.z2=0;}
     // What the case gives the room of the knock.
     alignas(32) float cased[chunk]{};
     if(rimmed)for(int p=0;p<points;++p)for(int s=0;s<frames;++s)cased[s]+=caseSound*rim[p][s];
@@ -4848,6 +4853,8 @@ void Piano::prepare(double sampleRate){
   for(auto& place:p.frameKnock)for(int stage=0;stage<2;++stage){Biquad& f=place[stage];
     const double w=2*pi*knockHertz/p.sampleRate,alpha=std::sin(w)/(2*(stage?1.3066:.5412)),c=std::cos(w),a0=1+alpha;
     f.b0=f.b2=(1+c)/2/a0;f.b1=-(1+c)/a0;f.a1=-2*c/a0;f.a2=(1-alpha)/a0;}
+  {const Biquad lp=cookbook(1,std::min(3500.,.42*p.sampleRate),.70710678,0.,p.sampleRate);
+    for(auto& f:p.capoLp)f.setCoeffs(lp);}
   p.prepareRoom();
   p.select();
   reset();
