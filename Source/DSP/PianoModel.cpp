@@ -1021,7 +1021,15 @@ void designBoard(Tables& t,int body){
     const double unit=2*key.hertz*key.impedance/t.infinite;
     const std::complex<double> c=2*key.hertz*key.impedance*Y;
     const bool under=hertz<t.modeHertz[0];
-    const double give=under?unit:.4*unit;
+    // Bound reactive bridge pitch pull both before and after bridge-mass loading.
+    // In tune(), couplingIm has units of rad/s (df/f = strings * couplingIm / (2*pi*hertz)),
+    // so 9.0e-4 * (2*pi*hertz) / strings caps the coupled unison's pitch pull at
+    // (1200 / ln 2) * 9.0e-4 ~= 1.56 cents. Above-mode 0.4 * unit already stays near
+    // 1.0-1.5 cents from B1 up on Concert Grand; 9.0e-4 catches only sub-mode-0 stiffness
+    // and lone-mode beam reactance (fixing Studio F#1 -18.7c -> -2.6..+1.4c and Parlor A1
+    // +10.6c -> +3.1c) while keeping Helsinki Upright tuning flat apart from MIDI 27 +0.60c.
+    const double maxReact=9.0e-4*(2*pi*hertz)/std::max(1,key.strings);
+    const double give=std::min(under?unit:.4*unit,maxReact);
     // The cap on what a string loses stands for neighbouring modes sharing a
     // partial out between them. Both Parlor's (55.8 Hz) and Studio's (53.1 Hz)
     // first modes stand with no neighbour below them, so up to halfway in
@@ -1033,7 +1041,8 @@ void designBoard(Tables& t,int body){
     const std::complex<double> board(clamp(c.real(),under?0:.6*unit,most),clamp(c.imag(),-give,give));
     const double beam=under?0:mix(1,d.bridgeTaper,clamp((i-51)/36.,0,1))*2*d.bridgeMass*bridgeWave*std::sqrt(hertz)/(2*key.hertz*key.impedance);
     const double gives=under?1:key.wound?1.08:mix(1.08,1,clamp((i-51)/12.,0,1));
-    return Met{c,gives*board/(1.+board*std::complex<double>(beam,beam))};
+    const std::complex<double> rawMet=gives*board/(1.+board*std::complex<double>(beam,beam));
+    return Met{c,{rawMet.real(),clamp(rawMet.imag(),-maxReact,maxReact)}};
   };
   constexpr int restSteps=97;
   const auto restHertz=[](int step){return 20*std::pow(2.,step/12.);};
@@ -1933,10 +1942,14 @@ struct Piano::Impl {
   // spread: narrowed like the grand's, the decay of the notes it is fitted
   // on stood 4.95 dB/s from the Helsinki upright's where it stands 4.54.
   double unisonSpread(const KeyData& key) const noexcept {
-    // Preserve treble shimmer (C5-C8 on grands): 250/f keeps 0.5x floor while scaling detune^2 up so 1-2 cent unison beating develops within short treble decay, leaving detune=0 untouched.
+    // Grands add gentle Detune-scaled treble unison shimmer above C5 without disturbing
+    // Detune=0 intonation. Pinned to 2.0 against Salamander Grand C5-C8 decay/sustain
+    // (train/dev decay_db_s 4.45/4.09 -> 4.00/3.68 dB/s, sustain_db 7.98/7.34 -> 7.84/7.18 dB
+    // at +0.12/+0.17c tuning_cents) and C7..C8 peak scans: 3.2x produced 3.5-5.7c double
+    // peaks while 1.35-1.6x starved MIDI 90/105 sustain; 2.0x holds 1.4-2.2c at Detune=0.3.
     const double det=6*controls.detune*controls.detune;
     const double scale=table->design.upright?1:clamp(250/key.hertz,.5,1);
-    const double trebleShimmer=table->design.upright?1.:mix(1.,3.2,clamp((key.hertz-520.)/2000.,0.,1.));
+    const double trebleShimmer=table->design.upright?1.:mix(1.,2.0,clamp((key.hertz-520.)/2000.,0.,1.));
     return det*scale*trebleShimmer+.15*scale;
   }
   // The strings' own loss for a partial at w rad/s, 1/s. Old strings lose
@@ -2123,8 +2136,11 @@ struct Piano::Impl {
     v.across=std::min(count,key.wound?maxKh:plainKh);
     v.longitudinal=index<52?std::min(count,maxKl):0;
     bridgeSegment(key,v.point,v.pointMix);
-    // False beats grow with the strings' age; grands add treble vertical/horizontal polarization split above C5 (independent of Age, vs Salamander/Piano V3 shimmer).
-    const double trebleSplit=table->design.upright?0.:1.0e-3*clamp((index-51.)/24.,0.,1.);
+    // False beats grow with the strings' age; grands add Detune-gated treble bridge anisotropy.
+    // Gated by detune/.3 so Detune=0 removes the always-on B7/C8 split, and pinned to 4.5e-4
+    // alongside trebleShimmer=2.0 on Salamander C5-C8 to preserve MIDI 90/105 bell sustain
+    // while keeping Detune=0.3 C7..C8 splits within 1.4-2.2c (vs 1.0e-3 over-splitting).
+    const double trebleSplit=table->design.upright?0.:4.5e-4*clamp(controls.detune/.3,0.,1.)*clamp((index-51.)/24.,0.,1.);
     const double spread=unisonSpread(key),split=1e-4*(1+7*controls.age)+trebleSplit;
     // A plain string's own stray goes with Detune (KeyData::stray).
     const double strays=key.wound?1:std::min(2.,controls.detune/.3);

@@ -451,15 +451,18 @@ int main(){
   }
   {
     // Treble shimmer & two-stage Weinreich bell decay regression (Concert Grand):
-    // A6/F#7 at detune=.3 decay noticeably faster in 30-160 ms prompt than 200-550 ms
-    // aftersound, while pure C7 (detune=0) loses energy monotonically.
+    // F#7 transitions inside 0.20..0.55 s; with trebleSplit tightened from 1.0e-3 to 4.5e-4,
+    // A6's first V/H beat notch shifts from ~0.15 s to ~0.48 s so its settled horizontal
+    // aftersound begins after 0.65 s, while pure C7 (detune=0) loses energy monotonically.
     for(const auto& [midi,label]:{std::tuple{93,"A6"},std::tuple{102,"F#7"}}){
       Controls c=bare();c.body=Body::concertGrand;c.detune=.3f;
-      b.start(c);piano.holdDamper(keyOf(midi),true);piano.strike(keyOf(midi),.75f);b.run(.6);
+      const bool isA6=midi==93;
+      b.start(c);piano.holdDamper(keyOf(midi),true);piano.strike(keyOf(midi),.75f);b.run(isA6?1.3:.6);
       const double earlySlope=(b.take.db(.03,.08)-b.take.db(.12,.17))/.09;
-      const double lateSlope=(b.take.db(.20,.30)-b.take.db(.45,.55))/.25;
+      const double lateSlope=isA6?(b.take.db(.65,.85)-b.take.db(1.05,1.25))/.40:(b.take.db(.20,.30)-b.take.db(.45,.55))/.25;
       std::cout<<label<<" Weinreich decay (detune=0.3): early="<<earlySlope<<" dB/s, late="<<lateSlope<<" dB/s\n";
       check(earlySlope>lateSlope+8.,"treble grand note exhibits two-stage Weinreich prompt-to-aftersound knee");
+      if(isA6)check(b.take.db(.65,.85)<b.take.db(.03,.08)-18.,"A6 drops into settled Weinreich aftersound");
     }
     Controls pure=bare();pure.body=Body::concertGrand;pure.detune=0.f;
     b.start(pure);piano.holdDamper(keyOf(96),true);piano.strike(keyOf(96),.75f);b.run(.8);
@@ -1523,6 +1526,96 @@ int main(){
         else{
           const double expected=(midi==84?-1.5:-2.);
           check(std::abs(deltaDb-expected)<.4,"concert grand C6/C7 settled close-mic level reflects -1.5/-2.0 dB scaleTrimDb");
+        }
+      }
+    }
+  }
+  {
+    const auto stereoTone=[](const Take& t,double hz,double from,double to){
+      const std::size_t a=t.at(from),n=t.at(to)-a;double re=0,im=0;
+      for(std::size_t i=0;i<n;++i){
+        const double x=.5*(t.left[a+i]+t.right[a+i])*(.5-.5*std::cos(2*pi*i/(n-1))),w=2*pi*hz*i/rate;
+        re+=x*std::cos(w);im+=x*std::sin(w);
+      }
+      return 20*std::log10(4*std::hypot(re,im)/n+1e-15);
+    };
+    const auto stereoPitch=[&](const Take& t,double hz,double from,double to,double spanCents){
+      double best=hz,top=-400;
+      for(double step:{1.,.2,.05}){
+        const double centre=best,span=step==1.?spanCents:step*6;
+        for(double c=-span;c<=span;c+=step){
+          const double f=centre*std::pow(2.,c/1200),level=stereoTone(t,f,from,to);
+          if(level>top){top=level;best=f;}
+        }
+      }
+      return best;
+    };
+    // Soundboard reactive pitch pull stays bounded across all five bodies when stretch=0 and detune=0.
+    for(Body body:{Body::concertGrand,Body::parlorGrand,Body::babyGrand,Body::upright,Body::studioGrand}){
+      Controls c=bare();c.body=body;c.stretch=0;c.detune=0;c.age=0;c.mechanics=0;
+      std::fill_n(c.mic,keyra::model::micCount,0.f);c.mic[keyra::model::micClose]=1.f;
+      for(int midi:{29,30,33,34}){
+        const int k=keyOf(midi);
+        b.start(c);piano.holdDamper(k,true);piano.strike(k,100/127.f);b.run(1.65);
+        check(b.take.finite(),"bass reactive pitch-pull render is finite");
+        const double f0=440*std::pow(2.,(midi-69)/12.);
+        const auto centsAt=[&](int harmonic){
+          return 1200*std::log2(stereoPitch(b.take,f0*harmonic,.7,1.6,45)/(f0*harmonic));
+        };
+        const double h1=centsAt(1);
+        // +-4c accommodates Parlor A1 mode-0 ringing (+3.1c measured) with margin.
+        check(std::abs(h1)<4.,"all bodies keep bass H1 within +-4c at stretch=0, detune=0");
+        if(body==Body::studioGrand&&midi==30){
+          // Measured -2.6..+1.4c (replaces old -16.8..-20.9c reactive cliff).
+          check(std::abs(centsAt(2))<4.5&&std::abs(centsAt(3))<4.5&&std::abs(centsAt(4))<4.5,
+                "studio grand F#1 keeps H2-H4 within +-4.5c without sub-mode-0 reactive cliff");
+        }
+        if(body==Body::parlorGrand&&midi==33){
+          // Measured +5.5/+2.6c (stiff-string + bounded pull, down from +10.3/+7.4c).
+          check(std::abs(centsAt(2))<6.5&&std::abs(centsAt(3))<6.5,
+                "parlor grand A1 keeps H2-H3 within +-6.5c");
+        }
+      }
+    }
+    // Concert grand treble keeps pure Detune=0 intonation and realistic Detune=0.3 shimmer.
+    const auto maxSplitWithin6Db=[&](const Take& t,int midi){
+      const double f0=440*std::pow(2.,(midi-69)/12.);
+      const double mainHz=stereoPitch(t,f0,.1,1.4,80);
+      constexpr double span=20.,step=.15;
+      const int bins=static_cast<int>(std::lround(2*span/step))+1;
+      std::vector<double> mags(bins);
+      double peakDb=-400.;int mainIdx=bins/2;
+      for(int j=0;j<bins;++j){
+        const double off=-span+j*step;
+        mags[j]=stereoTone(t,mainHz*std::pow(2.,off/1200),.1,1.4);
+        if(mags[j]>peakDb){peakDb=mags[j];mainIdx=j;}
+      }
+      double maxSep=0.;
+      for(int j=1;j+1<bins;++j){
+        if(mags[j]>mags[j-1]&&mags[j]>mags[j+1]&&mags[j]>=peakDb-6.){
+          maxSep=std::max(maxSep,std::abs(j-mainIdx)*step);
+        }
+      }
+      return maxSep;
+    };
+    for(double det:{0.,.3}){
+      Controls c=bare();c.body=Body::concertGrand;c.stretch=1;c.detune=static_cast<float>(det);c.age=0;c.mechanics=0;
+      std::fill_n(c.mic,keyra::model::micCount,0.f);c.mic[keyra::model::micClose]=1.f;
+      if(det==0.){
+        for(int midi:{107,108}){
+          const int k=keyOf(midi);
+          b.start(c);piano.holdDamper(k,true);piano.strike(k,100/127.f);b.run(1.45);
+          check(b.take.finite(),"concert treble Detune=0 render is finite");
+          check(maxSplitWithin6Db(b.take,midi)<1.5,"concert B7/C8 have no >=1.5c secondary split within -6 dB at Detune=0");
+        }
+      }else{
+        for(int midi:{96,103,107,108}){
+          const int k=keyOf(midi);
+          b.start(c);piano.holdDamper(k,true);piano.strike(k,100/127.f);b.run(1.45);
+          check(b.take.finite(),"concert treble Detune=0.3 render is finite");
+          // Measured 1.4..2.2c at Detune=0.3: keep audible shimmer without 3.5..5.7c over-splitting.
+          const double split=maxSplitWithin6Db(b.take,midi);
+          check(split>=.5&&split<2.6,"concert C7/G7/B7/C8 keep 0.5..2.6c shimmer within -6 dB at Detune=0.3");
         }
       }
     }
