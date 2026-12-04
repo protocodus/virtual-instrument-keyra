@@ -90,7 +90,7 @@ struct Controls {
 };
 
 // The technician's voicing trim at each end of the scale, in dB.
-double scaleTrimDb(int key) noexcept;
+double scaleTrimDb(int key,bool upright) noexcept;
 
 // How much longer the room's paths and decay time are at this Room than at
 // 0.5: 0.364 at 0, 2.75 at 1 (PianoModel.cpp, roomScaleSpan).

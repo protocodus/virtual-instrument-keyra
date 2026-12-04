@@ -351,7 +351,7 @@ Voicing voice(int body){
   for(int pair=0;pair<pairs;++pair){
     KeyLevels pull{},peak{},arrivals{};
     for(int key=0;key<keys;++key){
-      const double gain=even[pair][key]-offset[pair]-level[pair][key]+keyra::model::scaleTrimDb(key);
+      const double gain=even[pair][key]-offset[pair]-level[pair][key]+keyra::model::scaleTrimDb(key,body==static_cast<int>(keyra::model::Body::upright));
       pull[key]=std::pow(10.,gain/20);
       peak[key]=first[pair][key].peak(pull[key]);
       arrivals[key]=decibels(peak[key]*peak[key]);

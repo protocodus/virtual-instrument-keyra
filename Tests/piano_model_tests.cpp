@@ -168,7 +168,7 @@ int main(){
         return loud;
       };
       const Take corrected=play(-1);
-      const Take steady=play(static_cast<float>(std::sqrt(keyEven[body][key][micTube]/tubePower)*std::pow(10.,scaleTrimDb(key)/20)));
+      const Take steady=play(static_cast<float>(std::sqrt(keyEven[body][key][micTube]/tubePower)*std::pow(10.,scaleTrimDb(key,body==static_cast<int>(Body::upright))/20)));
       check(peak(corrected)<.5*peak(steady),"the tube's first arrival avoids its settled pickup-null boost");
       check(std::abs(corrected.db(.06,.4)-steady.db(.06,.4))<1,"the tube keeps its measured held-note voicing");
       const Take repeated=play(-1,true);
@@ -1486,6 +1486,45 @@ int main(){
         }
       }
       check(prepStressOk,"bolt/plucked prepAmount=1.0, vel=1.0 remains finite and bounded across all 88 keys, 5 bodies, 44.1/96 kHz");
+    }
+  }
+  {
+    using namespace keyra::model;
+    // Upright treble voicing trim stays at 0 dB through C7 (key 75) and -2 dB by D#7 (78).
+    check(scaleTrimDb(60,true)==0.,"upright scaleTrimDb keeps A5 at 0 dB");
+    check(scaleTrimDb(63,true)==0.,"upright scaleTrimDb keeps C6 at 0 dB");
+    check(scaleTrimDb(75,true)==0.,"upright scaleTrimDb keeps C7 at 0 dB");
+    check(std::abs(scaleTrimDb(78,true)+2.)<1e-12,"upright scaleTrimDb trims D#7 by -2 dB");
+    check(std::abs(scaleTrimDb(87,true)+2.)<1e-12,"upright scaleTrimDb trims C8 by -2 dB");
+    // Grand treble voicing tapers smoothly from 0 dB at F#5 (key 57) to -2 dB at D6 (key 65)..C8.
+    check(scaleTrimDb(57,false)==0.,"grand scaleTrimDb starts at 0 dB at F#5");
+    check(std::abs(scaleTrimDb(63,false)+1.5)<1e-12,"grand scaleTrimDb reaches -1.5 dB at C6");
+    check(std::abs(scaleTrimDb(65,false)+2.)<1e-12,"grand scaleTrimDb settles at -2.0 dB at D6");
+    check(std::abs(scaleTrimDb(87,false)+2.)<1e-12,"grand scaleTrimDb stays at -2.0 dB at C8");
+
+    // Differential verification against untrimmed close-pair solo voicing:
+    // Concert Grand applies -1.5 dB at C6 and -2.0 dB at C7, while Upright stays at 0 dB.
+    for(Body bodyEnum:{Body::concertGrand,Body::upright}){
+      const int body=static_cast<int>(bodyEnum);
+      const bool isUpright=bodyEnum==Body::upright;
+      Controls c=bare();c.body=bodyEnum;c.sympathetic=0.f;c.duplex=0.f;c.mechanics=0.f;
+      for(int midi:{84,96}){
+        const int k=keyOf(midi);
+        const float untrimmedPull=static_cast<float>(std::sqrt(keyEven[body][k][micClose]/keyHeard[body][k][0]));
+        b.start(c);piano.pullKey(k,-1.f);piano.holdDamper(k,true);piano.strike(k,80/127.f);b.run(.35);
+        const Take voiced=b.take;
+        b.start(c);piano.pullKey(k,untrimmedPull);piano.holdDamper(k,true);piano.strike(k,80/127.f);b.run(.35);
+        const Take untrimmed=b.take;
+        piano.pullKey(k,-1.f);
+        check(voiced.finite()&&untrimmed.finite(),"voiced and untrimmed close-mic C6/C7 renders are finite");
+        const double deltaDb=voiced.db(.02,.35)-untrimmed.db(.02,.35);
+        if(isUpright)
+          check(std::abs(deltaDb)<.4,"upright C6/C7 settled close-mic level matches untrimmed voicing (0 dB trim)");
+        else{
+          const double expected=(midi==84?-1.5:-2.);
+          check(std::abs(deltaDb-expected)<.4,"concert grand C6/C7 settled close-mic level reflects -1.5/-2.0 dB scaleTrimDb");
+        }
+      }
     }
   }
   std::cout<<"piano_model_failures="<<failures<<'\n';

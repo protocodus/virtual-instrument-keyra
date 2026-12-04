@@ -3687,7 +3687,7 @@ struct Piano::Impl {
     double level[micCount];
     for(int a=0;a<micCount;++a)level[a]=levelGoal[a]*t.mic[a].side;
     for(int i=0;i<keyCount;++i){
-      const float trim=static_cast<float>(std::pow(10.,scaleTrimDb(i)/20));
+      const float trim=static_cast<float>(std::pow(10.,scaleTrimDb(i,t.design.upright)/20));
       const float* heard=keyHeard[body][i];
       double got=0,even=0,individualPower=0,attackPowerChange=0,unshapedPower=0;
       for(int a=0;a<micCount;++a){
@@ -5189,19 +5189,28 @@ struct Piano::Impl {
   }
 };
 
-// The scale's two ends, voiced against the recording (2.24.0, the owner's
-// choice by ear, set 8): the lowest octave up 3.5 dB from A0 to D#1, to
-// nothing at A1, and the top down 2 dB from D#7, from nothing at C7. Against
-// the curve of level through the Salamander's 30 recorded keys (each key's
-// first second, both channels, about the median key) the model's lowest
-// octave stood 3.5 to 4.4 dB low at the eighth layer and 1.1 to 3.1 at the
-// sixteenth, and its keys from D#7 up to 3.1 dB high at the eighth; three
-// grands of a commercial physical-modeling reference stand the same way at
-// full velocity. With these the curve's error over the 30 keys goes from
-// 2.26 to 1.63 dB at the eighth layer and 3.31 to 2.37 at the sixteenth. A
-// trim of the keys' levels, as a technician's voicing is, not a cause found
-// in the strings or the board (README, Known gaps).
-double scaleTrimDb(int key) noexcept {return 3.5*clamp((12-key)/6.,0,1)-2*clamp((key-75)/3.,0,1);}
+// The scale's two ends, set against the recordings:
+// - Bass boost (+3.5 dB from A0 to D#1 to 0 at A1, 2.24.0) is shared across
+//   all bodies.
+// - Upright keeps the original -2.0 dB trim from C7 (75) to D#7 (78): on
+//   the Helsinki Upright corpus (chk1-upright-U1), MIDI 96 (C7) already
+//   stands -5.5 dB below the reference recording, so trimming earlier would
+//   starve its upper register.
+// - Grands keep the same -2.0 dB max depth (preserving treble brightness and
+//   staying within KeyraLevels's 2 dB window without rebuilding KeyVoicing.h)
+//   but ramp in earlier from F#5 (57) to D6 (65), calibrated against
+//   Salamander Grand train/dev level_db where untrimmed A5-C7 stood +2.1 to
+//   +6.1 dB above the median across mf/ff layers. Because voicing[i] scales
+//   only string/bridge pulls (not untrimmed frameKnock/actionPool/catchAt),
+//   string-to-onset balance shifts in A5-C7 (improving attack_db/early_db/
+//   noise_db while shifting F#6 10-90% rise_ms error from 3.67/4.63 to
+//   6.65/6.48 ms). A technician's voicing trim rather than string/board
+//   physics (README, Known gaps).
+double scaleTrimDb(int key,bool upright) noexcept {
+  const double bass=3.5*clamp((12-key)/6.,0,1);
+  if(upright)return bass-2*clamp((key-75)/3.,0,1);
+  return bass-2.0*clamp((key-57)/8.,0,1);
+}
 double roomScale(float room) noexcept {return std::pow(roomScaleSpan,2.*clampf(room,0,1)-1);}
 double temperamentCents(Temperament temperament,int key) noexcept {
   if(temperament==Temperament::equal||key<0||key>=keyCount)return 0.;
