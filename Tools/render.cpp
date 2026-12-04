@@ -15,7 +15,7 @@
 
 namespace {
 struct Event { double time;std::string type;int note;float value;int channel=1; };
-const char* const bodyNames[keyra::model::bodyCount]{"concert","parlor","baby","upright","studio","cimbalom"};
+const char* const bodyNames[keyra::model::bodyCount]{"concert","parlor","baby","upright","studio"};
 keyra::model::Body bodyNamed(const std::string& name){
   for(int i=0;i<keyra::model::bodyCount;++i)if(name==bodyNames[i])return static_cast<keyra::model::Body>(i);
   throw std::runtime_error("unknown body "+name);

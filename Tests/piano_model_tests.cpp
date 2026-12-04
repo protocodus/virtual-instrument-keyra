@@ -140,10 +140,9 @@ int main(){
   }
   {
     // Select the deepest single-tube entry with a settled pickup-null attack-pull
-    // correction in keyAttackPullRatios across bodies (after the ribbed board &
-    // HF upgrades removed the upright tube outlier, this selects Concert Grand
-    // A4 key 69, ratio ~0.356). Compare its first arrival and held note with the
-    // full steady pull.
+    // correction in keyAttackPullRatios across bodies (Studio Grand A#7 key 85,
+    // ratio ~0.168). Compare its first arrival and held note with the full
+    // steady pull (including scaleTrimDb(key), which trims >=75 keys by -2 dB).
     using namespace keyra::model;
     int body=-1,key=-1;double bestRatio=1;
     for(const auto& entry:keyAttackPullRatios)
@@ -169,7 +168,7 @@ int main(){
         return loud;
       };
       const Take corrected=play(-1);
-      const Take steady=play(static_cast<float>(std::sqrt(keyEven[body][key][micTube]/tubePower)));
+      const Take steady=play(static_cast<float>(std::sqrt(keyEven[body][key][micTube]/tubePower)*std::pow(10.,scaleTrimDb(key)/20)));
       check(peak(corrected)<.5*peak(steady),"the tube's first arrival avoids its settled pickup-null boost");
       check(std::abs(corrected.db(.06,.4)-steady.db(.06,.4))<1,"the tube keeps its measured held-note voicing");
       const Take repeated=play(-1,true);
@@ -207,8 +206,7 @@ int main(){
       bool ordered=true,built=true;double maxBassCurvature=0;
       double prevStretch=0,prevStep=0;
       for(int key=0;key<keyra::model::keyCount;++key){const auto k=piano.report(static_cast<Body>(body),key);
-        const bool isCimbalom=body==static_cast<int>(Body::cimbalom);
-        const bool massOk=isCimbalom?(k.hammerMass>.0003&&k.hammerMass<.002):(k.hammerMass>.0015&&k.hammerMass<.012);
+        const bool massOk=k.hammerMass>.0015&&k.hammerMass<.012;
         built=built&&k.strings>=1&&k.strings<=3&&k.partials>=1&&k.length>.04&&k.length<2.8&&k.tension>200&&k.tension<2500
               &&k.inharmonicity>0&&k.inharmonicity<.05&&massOk;
         if(key){const auto under=piano.report(static_cast<Body>(body),key-1);
@@ -227,8 +225,8 @@ int main(){
       // Main (2.24.4) leaves unsmoothed break curvatures of 1.5 to 4.8 cents across
       // the five bodies; in-chain smoothing holds every bass key under 1.0 cent.
       check(maxBassCurvature<1.0,"the tuner smooths scale-break steps across the bass/tenor transitions");
-      check((body==static_cast<int>(Body::cimbalom)?a0.strings==2:a0.strings==1)&&a4.strings==3&&c8.strings==3,
-            "the lowest key has one string (two on cimbalom) and the middle and top three");
+      check(a0.strings==1&&a4.strings==3&&c8.strings==3,
+            "the lowest key has one string and the middle and top three");
       check(c8.inharmonicity>10*a4.inharmonicity,"the short treble strings are the stiffest");
       check(std::abs(a4.stretchCents)<.01&&c8.stretchCents>5&&a0.stretchCents<-2,"the tuner's stretch flattens the bass and sharpens the treble from A4");
     }
@@ -393,6 +391,54 @@ int main(){
       b.run(4);
       bool falling=true;for(double t=.5;t<3.5;t+=.5)falling=falling&&b.take.db(t+.5,t+1)<b.take.db(t,t+.5)+.5;
       check(b.take.finite()&&falling,"the top octave rings down at either end of Soundboard");}
+  }
+  {
+    // Backcheck catch 1.5-5 kHz leakage regression (Concert Grand + Upright):
+    // on a pp+soft-pedal F#4, the four-pole catch filter keeps ribbed-board
+    // edge modes from injecting a bright click during the 15-45 ms catch window.
+    const auto band1500_5000=[&](double from,double to){
+      const auto abv=[&](double hz){return std::pow(10.,(b.take.db(from,to)+b.take.above(hz,from,to))/10.);};
+      return 10*std::log10(std::max(1e-30,abv(1500)-abv(5000)));
+    };
+    for(const auto& [body,label]:{std::pair{Body::concertGrand,"Concert"},std::pair{Body::upright,"Upright"}}){
+      Controls cfg=bare();cfg.body=body;cfg.mechanics=0;
+      b.start(cfg);piano.holdDamper(keyOf(66),true);piano.strike(keyOf(66),.35f,1.f);b.run(.2);
+      const double catchBand=band1500_5000(.015,.045),bodyBand=band1500_5000(.060,.150);
+      std::cout<<label<<" pp+soft F#4 1.5-5 kHz catch (15-45 ms) vs body (60-150 ms): "<<(catchBand-bodyBand)<<" dB\n";
+      check(catchBand-bodyBand<=8.,"backcheck catch does not leak 1.5-5 kHz click on pp+soft F#4");
+    }
+  }
+  {
+    // High-note pp >10 kHz glare regression (Concert Grand C7, F#7): removing the
+    // 26 us treble felt-memory floor eliminates the -12 dB/oct unloading corner
+    // at pp while keeping ff noticeably brighter.
+    for(const auto& [midi,ppMax,label]:{std::tuple{96,-52.,"C7"},std::tuple{102,-47.5,"F#7"}}){
+      Controls cg=bare();cg.body=Body::concertGrand;cg.mechanics=0;
+      const auto hi10=[&](float vel){b.start(cg);piano.holdDamper(keyOf(midi),true);piano.strike(keyOf(midi),vel);b.run(.08);
+        return b.take.above(10000,0,.08);};
+      const double ppHi=hi10(.35f),ffHi=hi10(.95f);
+      std::cout<<label<<" >10 kHz share (0-80 ms): pp="<<ppHi<<" dB, ff="<<ffHi<<" dB\n";
+      check(ppHi<=ppMax,"pp treble strike avoids >10 kHz felt-memory glare");
+      check(ffHi-ppHi>=4.,"treble >10 kHz brightness tracks strike velocity");
+    }
+  }
+  {
+    // Treble shimmer & two-stage Weinreich bell decay regression (Concert Grand):
+    // A6/F#7 at detune=.3 decay noticeably faster in 30-160 ms prompt than 200-550 ms
+    // aftersound, while pure C7 (detune=0) loses energy monotonically.
+    for(const auto& [midi,label]:{std::tuple{93,"A6"},std::tuple{102,"F#7"}}){
+      Controls c=bare();c.body=Body::concertGrand;c.detune=.3f;
+      b.start(c);piano.holdDamper(keyOf(midi),true);piano.strike(keyOf(midi),.75f);b.run(.6);
+      const double earlySlope=(b.take.db(.03,.08)-b.take.db(.12,.17))/.09;
+      const double lateSlope=(b.take.db(.20,.30)-b.take.db(.45,.55))/.25;
+      std::cout<<label<<" Weinreich decay (detune=0.3): early="<<earlySlope<<" dB/s, late="<<lateSlope<<" dB/s\n";
+      check(earlySlope>lateSlope+8.,"treble grand note exhibits two-stage Weinreich prompt-to-aftersound knee");
+    }
+    Controls pure=bare();pure.body=Body::concertGrand;pure.detune=0.f;
+    b.start(pure);piano.holdDamper(keyOf(96),true);piano.strike(keyOf(96),.75f);b.run(.8);
+    bool falling=true;
+    for(int step=1;step<=5;++step){const double t=.1*step;falling=falling&&b.take.db(t+.1,t+.2)<b.take.db(t,t+.1)+.5;}
+    check(falling,"pure C7 (detune=0) decays without energy gain");
   }
   {
     // The strings lose their energy and gain none: once the blow is over a
@@ -694,8 +740,61 @@ int main(){
      c.soundboard=0;b.start(c);piano.knockBridge(keyOf(60),.01f);b.run(.04);const double lo=b.take.db(.008,.028)+b.take.above(4500,.008,.028);
      c.soundboard=1;b.start(c);piano.knockBridge(keyOf(60),.01f);b.run(.04);const double hi=b.take.db(.008,.028)+b.take.above(4500,.008,.028);
      std::cout<<"HF soundboard knock >4.5 kHz (8..28 ms, Soundboard 1 vs 0): "<<hi-lo<<" dB (1="<<hi<<", 0="<<lo<<")\n";
-     // Floor -34.5 dB reflects +/-1 dB levelled >crossover hiAnchor while preserving >20 dB Soundboard contrast.
-     check(hi>-34.5&&lo>-60.0&&hi-lo>20.0,"above-modes HF soundboard decay sustains >4.5 kHz energy by Soundboard loss");
+     // Floor -34.5 dB reflects +/-1 dB levelled >crossover hiAnchor; physical ~35 ms T60 (no 0.98 clamp) yields ~16 dB contrast over 8..28 ms.
+     check(hi>-34.5&&lo>-60.0&&hi-lo>14.0,"above-modes HF soundboard decay sustains >4.5 kHz energy by Soundboard loss");
+     c.soundboard=.5f;
+     b.start(c);piano.knockBridge(keyOf(60),.01f);b.run(.07);
+     const double fdnEarly=b.take.db(.006,.016)+b.take.above(4000,.006,.016);
+     const double fdnLate=b.take.db(.046,.056)+b.take.above(4000,.046,.056);
+     const double fdnDrop40ms=fdnEarly-fdnLate;
+     std::cout<<"HF soundboard knock >4 kHz 40 ms drop (Soundboard=0.5, 6..16 vs 46..56 ms): "<<fdnDrop40ms<<" dB\n";
+     check(fdnDrop40ms>=55.0,"HF soundboard FDN >4 kHz T60 stays <= ~40 ms at default Soundboard");
+     // Unified snapped bridge weights for i >= 68 keep A6 H2-H1 dark on both Close and Hall.
+     {const auto stereoH2MinusH1=[&](const Controls& mc){
+       b.start(mc);piano.holdDamper(keyOf(93),true);piano.strike(keyOf(93),95/127.f);b.run(.36);
+       const auto rep=piano.report(Body::concertGrand,keyOf(93));
+       const double f1=b.take.pitch(rep.hertz*std::pow(2.,rep.stretchCents/1200.),.05,.35,30);
+       const double f2=b.take.pitch(2*f1*std::sqrt((1.+4*rep.inharmonicity)/(1.+rep.inharmonicity)),.05,.35,40);
+       const auto stereoTone=[&](double hz){
+         const std::size_t a=b.take.at(.05),n=b.take.at(.35)-a;
+         double reL=0,imL=0,reR=0,imR=0;
+         for(std::size_t i=0;i<n;++i){
+           const double win=.5-.5*std::cos(2*pi*i/(n-1)),w=2*pi*hz*i/rate,cw=std::cos(w),sw=std::sin(w);
+           reL+=b.take.left[a+i]*win*cw;imL+=b.take.left[a+i]*win*sw;
+           reR+=b.take.right[a+i]*win*cw;imR+=b.take.right[a+i]*win*sw;
+         }
+         return 10*std::log10((reL*reL+imL*imL+reR*reR+imR*imR)*8./(n*n)+1e-30);
+       };
+       return stereoTone(f2)-stereoTone(f1);
+     };
+     Controls mcClose=bare();mcClose.room=.6f;
+     Controls mcHall=bare();mcHall.room=.6f;
+     static_assert(keyra::model::micCount==5,"hallMics matches micCount");
+     const float hallMics[5]{.65f,.60f,.45f,.30f,.20f};
+     std::copy(hallMics,hallMics+5,mcHall.mic);
+     const double h2h1Close=stereoH2MinusH1(mcClose),h2h1Hall=stereoH2MinusH1(mcHall);
+     std::cout<<"A6 vel 95 H2-H1: Close="<<h2h1Close<<" dB, Hall="<<h2h1Hall<<" dB\n";
+     check(h2h1Close<=-19.0&&h2h1Hall<=-18.0,"unified i>=68 bridge weights keep A6 H2-H1 dark on Close and Hall");
+     // Held-treble passive energy-decay contract with snapped bridge weights (i >= 68, pedal=1, duplex=1, soundboard=1).
+     {Controls cp=bare();cp.soundboard=1;cp.sympathetic=1;cp.duplex=1;
+      for(int midi:{90,93,96}){
+        b.start(cp);piano.setPedal(1);piano.holdDamper(keyOf(midi),true);piano.strike(keyOf(midi),.9f);b.run(3.6);
+        const double eMid=b.take.db(.2,.5),eLate1=b.take.db(1.0,1.5),eLate3=b.take.db(3.0,3.5);
+        check(b.take.finite()&&eLate1<eMid&&eLate3<eLate1-10.0,"held treble with snapped bridge weights and full duplex/pedal decays passively");
+      }}
+     // High sample rates (352.8/384 kHz) clamp cleanly without duplicate or even HF FDN primes.
+     for(double sr:{352800.,384000.}){
+       piano.prepare(sr);
+       Controls cHi=bare();cHi.soundboard=1;piano.setControls(cHi);piano.reset();
+       piano.knockBridge(keyOf(60),.01f);
+       const int frames=static_cast<int>(.04*192000);
+       std::vector<float> hl(frames),hr(frames);
+       piano.process(hl.data(),hr.data(),frames);
+       const bool ok=std::all_of(hl.begin(),hl.end(),[](float x){return std::isfinite(x);})
+                     &&std::all_of(hr.begin(),hr.end(),[](float x){return std::isfinite(x);});
+       check(ok,"high-SR prepare and HF FDN bridge knock stay finite");
+     }
+     piano.prepare(rate);}
      c.soundboard=1;
      b.start(c);piano.knockBridge(keyOf(77),.01f);b.run(.04);const double evenHf=b.take.db(.008,.028)+b.take.above(4500,.008,.028);
      b.start(c);piano.knockBridge(keyOf(65),.01f);b.run(.04);const double oddHf=b.take.db(.008,.028)+b.take.above(4500,.008,.028);
@@ -1231,40 +1330,6 @@ int main(){
       check(std::abs(skew5-skew0)>.05,"age>0 introduces measurable per-key brightness variance");
       check(a5c.left==a5cRep.left&&a5cs.left==a5csRep.left,"age key variance is bit-exact across deterministic resets");
     }
-    // Commit 8.1: Cimbalom body — crisp wooden mallet brightness and full-compass divided-bridge duplex.
-    {
-      Controls cGrand=bare();cGrand.body=Body::concertGrand;
-      b.start(cGrand);piano.holdDamper(keyOf(72),true);piano.strike(keyOf(72),.8f);b.run(.15);
-      const Take grandC5=b.take;
-      Controls cCimb=bare();cCimb.body=Body::cimbalom;cCimb.duplex=0.f;
-      b.start(cCimb);piano.holdDamper(keyOf(72),true);piano.strike(keyOf(72),.8f);b.run(.15);
-      const Take cimbC5=b.take;
-      check(cimbC5.finite()&&cimbC5.db(0.,.15)>-50.,"cimbalom body sounds finite and audible");
-      check(cimbC5.above(3500.,0.,.04)>grandC5.above(3500.,0.,.04)+2.,
-            "cimbalom light mallet strike yields brighter >3.5 kHz transient than concert grand");
-      cCimb.duplex=0.f;b.start(cCimb);piano.holdDamper(keyOf(33),true);piano.strike(keyOf(33),.85f);b.run(.6);
-      const Take cimbBassDry=b.take;
-      cCimb.duplex=1.f;b.start(cCimb);piano.holdDamper(keyOf(33),true);piano.strike(keyOf(33),.85f);b.run(.6);
-      const Take cimbBassDup=b.take;
-      Take dupDiff;
-      dupDiff.left.resize(cimbBassDry.left.size());dupDiff.right.resize(cimbBassDry.right.size());
-      double bassDiff=0.;
-      for(std::size_t k=0;k<cimbBassDry.left.size();++k){
-        dupDiff.left[k]=cimbBassDup.left[k]-cimbBassDry.left[k];
-        dupDiff.right[k]=cimbBassDup.right[k]-cimbBassDry.right[k];
-        bassDiff+=static_cast<double>(dupDiff.left[k])*dupDiff.left[k];
-      }
-      bassDiff=10.*std::log10(bassDiff/cimbBassDry.left.size()+1e-30);
-      double duplexPeak=-400.;
-      for(double centre:{82.5,110.,165.})
-        for(double mult=.97;mult<=1.031;mult+=.005)
-          duplexPeak=std::max(duplexPeak,dupDiff.tone(centre*mult,.05,.55));
-      const double duplexOff=dupDiff.tone(96.25,.05,.55);
-      std::cout<<"Cimbalom >3.5 kHz C5 attack delta vs Concert: "<<(cimbC5.above(3500.,0.,.04)-grandC5.above(3500.,0.,.04))
-               <<" dB; A1 duplex delta RMS: "<<bassDiff<<" dB, 1.5x/2x peak="<<duplexPeak<<" dB vs off="<<duplexOff<<" dB\n";
-      check(cimbBassDup.finite()&&bassDiff>-60.&&duplexPeak>duplexOff+6.,
-            "cimbalom divided-bridge duplex excites resonant spectral peaks near 1.5x/2x bridge ratios");
-    }
     // Commit 8.2: Tack Piano — velocity-dependent brass threshold at one setting (ff bites, pp stays soft).
     {
       using keyra::model::Preparation;
@@ -1323,7 +1388,9 @@ int main(){
       std::cout<<"Bolt C4 peak f: clean="<<fClean<<" Hz, bolted="<<fBolt<<" Hz; 3.8kHz/total: clean="<<cleanEarly3k8<<"->"<<cleanLate3k8
                <<" dB, bolt="<<boltEarly3k8<<"->"<<boltLate3k8<<" dB\n";
       check(bolted.finite()&&std::abs(fBolt-fClean)>10.,"inter-string bolt shifts modal pitch via Rayleigh point-mass term");
-      check(boltEarly3k8>cleanEarly3k8+2.&&boltLate3k8<boltEarly3k8-6.,
+      // Without the earlier underdamped 3-4.6 kHz HF FDN energy inflating early attack,
+      // the self-extinguishing buzz drops ~5.1 dB from attack to sustain.
+      check(boltEarly3k8>cleanEarly3k8+2.&&boltLate3k8<boltEarly3k8-4.5,
             "bolt 3.8 kHz thread-rattle buzz spikes during attack and self-extinguishes in sustain");
     }
     // Commit 8.4a: Harmonic Wedge — x=0.50 odd-partial suppression & x=0.21 wide woody mute.

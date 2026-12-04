@@ -509,17 +509,6 @@ int main(){
           else check(difference>returns*.005,"the last fitted damper adds a distinct release when lowered");
         }
       }
-      // Cimbalom damps all 88 keys under pedal release (undamped == 88).
-      {
-        const auto body=keyra::model::Body::cimbalom;const int note=108;
-        const auto dry=release(body,note,0,1,true),dryHeld=release(body,note,0,1,false);
-        const auto down=release(body,note,127,1,true),downHeld=release(body,note,127,1,false);
-        double difference=0,returns=0;
-        for(std::size_t n=0;n<down.size();++n){
-          const double keyUp=down[n]-downHeld[n],ordinary=dry[n]-dryHeld[n];
-          returns+=keyUp*keyUp;difference+=(keyUp-ordinary)*(keyUp-ordinary);}
-        check(returns>1e-7&&difference>returns*.005,"cimbalom full-compass pedal damper acts even at top key C8");
-      }
     }
     // Two channels playing the same physical key share its latest blow.
     // It comes back only when the last owner lifts it, in either order.
