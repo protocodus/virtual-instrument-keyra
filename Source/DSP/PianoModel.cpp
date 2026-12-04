@@ -540,8 +540,8 @@ constexpr double lowCrossTop=250,lowCrossShare=.8;
 // against 9.7 (10.5 before): README, Known gaps.
 constexpr double softest=.05,topRise=.35;
 double dynamicsPower(double dynamics) noexcept {return .4+1.2*dynamics;}
-double hammerSpeed(double velocity,double dynamics,double rise) noexcept {
-  const double u=(velocity+softest)/(1+softest),u2=u*u,u4=u2*u2;
+double hammerSpeed(double velocity,double dynamics,double rise,double floor=softest) noexcept {
+  const double u=(velocity+floor)/(1+floor),u2=u*u,u4=u2*u2;
   return 5*std::pow(u,dynamicsPower(dynamics))*(1+rise*u4*u4);
 }
 
@@ -2212,7 +2212,7 @@ struct Piano::Impl {
     // gently than plain mid/treble trichords, rising smoothly to full grip by A4.
     const double acrossU=clamp(index/48.,0.,1.);
     v.acrossDamper=table->design.upright
-      ?static_cast<float>(mix(.14,1.,acrossU*acrossU))
+      ?static_cast<float>(mix(.55,1.,acrossU*acrossU))
       :1.f;
     const int count=v.partials;
     // The share of the strings' pull along their length that bends the
@@ -2411,7 +2411,11 @@ struct Piano::Impl {
     // An upright's soft pedal halves hammer run; a grand shifts onto ungrooved
     // side felt with slightly more lateral compliance (shank flex). Practice
     // felt adds inelastic impact absorption before the string.
-    double strikeSpeed=hammerSpeed(velocity,controls.dynamics,key.topRise);
+    // Above C6 the grand's softest blows are faster (the velocity floor rises
+    // from `softest` to softest + .08 at E7), so a pp top note stays over its
+    // own keybed thump; velocity 1 is unchanged.
+    const double floor=!upright?softest+.08*clamp((index-63.)/16.,0.,1.):softest;
+    double strikeSpeed=hammerSpeed(velocity,controls.dynamics,key.topRise,floor);
     if(upright){
       const double regW=clamp((index-14.)/12.,0.,1.)*clamp((64-index)/11.,0.,1.);
       const double uExp=.069+(1.-.069)*std::expm1(1.18*velocity)/std::expm1(1.18);
@@ -4845,20 +4849,49 @@ struct Piano::Impl {
   void boardPressure(Radiation& path,int firstMic,int endMic,const float (&struck)[points][chunk],const float (&struckHf)[points][chunk],
                      const float (&answered)[points][chunk],const float (&answeredHf)[points][chunk],
                      const float (&rim)[points+1][chunk],bool rimmed,const bool (&heard)[micCount],int frames) noexcept {
+    // Stage 1 (per-sample): prepare delay rings, beside continuum, 16-line HF FDN,
+    // and compact nonzero bridge/rim force streams across this chunk. Because bridge
+    // forces are already complete for [0..frames), Stage 2 advances all modes and
+    // projects active outputs mode-outer in SIMD registers.
+    float pushBuf[points][chunk];
+    const float* pushIn[2*points+1]{};
+    const float* pushVal[2*points+1]{};
+    int pushCount=0;
+    for(int p=0;p<points;++p){
+      bool any=false;
+      for(int s=0;s<frames;++s){
+        const float f=struck[p][s]+answered[p][s];
+        pushBuf[p][s]=f;
+        if(f!=0.f)any=true;
+      }
+      if(any){pushIn[pushCount]=boardIn[p];pushVal[pushCount]=pushBuf[p];++pushCount;}
+    }
+    if(rimmed){
+      for(int p=0;p<=points;++p){
+        bool any=false;
+        for(int s=0;s<frames;++s){
+          const float f=rim[p][s];
+          if(f!=0.f){any=true;break;}
+        }
+        if(any){pushIn[pushCount]=boardRim[p];pushVal[pushCount]=rim[p];++pushCount;}
+      }
+    }
+    int activeOuts[outs]{},outCount=0;
+    for(int m=firstMic;m<endMic;++m)if(heard[m]){
+      activeOuts[outCount++]=2*m;
+      if(m!=micTube)activeOuts[outCount++]=2*m+1;
+    }
+    activeOuts[outCount++]=roomOut;
+    activeOuts[outCount++]=roomOut+1;
     for(int s=0;s<frames;++s){
       int write=lineAt+s;
       if(write>=lineSpan)write-=lineSpan;
-      // What pushes the board in this sample: each bridge point's force and
-      // each place of the edge, those at rest left out.
-      const float* pushing[2*points+1];float pushes[2*points+1];int pushCount=0;
       for(int p=0;p<points;++p){
-        const float force=struck[p][s]+answered[p][s];
+        const float force=pushBuf[p][s];
         const float hfForce=struckHf[p][s]+answeredHf[p][s];
         path.line[p][write]=static_cast<float>(path.highpass[p][2].run(path.highpass[p][1].run(path.highpass[p][0].run(hfForce))));
         path.lineBeside[p][write]=static_cast<float>(path.besideFilter[p][1].run(path.besideFilter[p][0].run(force)));
         path.lineStruck[p][write]=p>=ribbed::kTreblePoints?struck[p][s]:0.f;
-        if(force==0)continue;
-        pushing[pushCount]=boardIn[p];pushes[pushCount++]=force;
       }
       float hfBack[hfLines]{};
       {
@@ -4886,90 +4919,109 @@ struct Piano::Impl {
           }
         }
       }
-      if(rimmed)for(int p=0;p<=points;++p){
-        const float push=rim[p][s];
-        if(push==0)continue;
-        pushing[pushCount]=boardRim[p];pushes[pushCount++]=push;
-      }
-      const auto advanceBoard=[&](int k,Four in){
-        const Four re=Four::at(path.boardRe+k),im=Four::at(path.boardIm+k);
-        const Four turnRe=Four::at(boardTurnRe+k),turnIm=Four::at(boardTurnIm+k);
-        (turnRe*re-turnIm*im+in).to(path.boardRe+k);
-        (turnIm*re+turnRe*im).to(path.boardIm+k);
-      };
-      int k=0;
-      // Reuse each force and its address across sixteen modes. Each mode
-      // still accumulates the bridge and edge forces in the same order.
-      for(;k+16<=modes;k+=16){
-        Four in[4]{};
-        for(int j=0;j<pushCount;++j){
-          const float* at=pushing[j]+k;
-          const Four force=Four::all(pushes[j]);
-          #pragma unroll
-          for(int v=0;v<4;++v)in[v]+=Four::at(at+4*v)*force;
-        }
+      for(int oi=0;oi<outCount;++oi){
+        const int out=activeOuts[oi];
+        float total=0;
         #pragma unroll
-        for(int v=0;v<4;++v)advanceBoard(k+4*v,in[v]);
+        for(int z=0;z<hfZones;++z){
+          float zSum=0;const int o=z*hfLinesPerZone;
+          #pragma unroll
+          for(int k=0;k<hfLinesPerZone;++k)zSum+=hfSigns[out][o+k]*hfBack[o+k];
+          total+=hfFdnGain[out][z]*zSum;
+        }
+        path.pressure[out][s]=hfPowerNorm*total;
       }
-      for(;k+4<=modes;k+=4){
-        Four in=Four::all(0);
-        for(int j=0;j<pushCount;++j)in+=Four::at(pushing[j]+k)*Four::all(pushes[j]);
-        advanceBoard(k,in);
+    }
+    // Stage 2 (mode-outer SIMD): keep mode state and weights register-resident
+    // across all `frames` samples of the chunk, then sum horizontal lanes once.
+    Four acc[outs][chunk]{};
+    float tailAcc[outs][chunk]{};
+    int k=0;
+    for(;k+8<=modes;k+=8){
+      Four re0=Four::at(path.boardRe+k),im0=Four::at(path.boardIm+k);
+      Four re1=Four::at(path.boardRe+k+4),im1=Four::at(path.boardIm+k+4);
+      const Four tr0=Four::at(boardTurnRe+k),ti0=Four::at(boardTurnIm+k);
+      const Four tr1=Four::at(boardTurnRe+k+4),ti1=Four::at(boardTurnIm+k+4);
+      Four inW0[2*points+1]{},inW1[2*points+1]{};
+      for(int j=0;j<pushCount;++j){
+        inW0[j]=Four::at(pushIn[j]+k);
+        inW1[j]=Four::at(pushIn[j]+k+4);
       }
-      for(;k<modes;++k){
+      Four oRe0[outs]{},oIm0[outs]{},oRe1[outs]{},oIm1[outs]{};
+      for(int oi=0;oi<outCount;++oi){
+        const int out=activeOuts[oi];
+        oRe0[oi]=Four::at(outNow[out][0]+k);
+        oIm0[oi]=Four::at(outNow[out][1]+k);
+        oRe1[oi]=Four::at(outNow[out][0]+k+4);
+        oIm1[oi]=Four::at(outNow[out][1]+k+4);
+      }
+      for(int s=0;s<frames;++s){
+        Four in0=Four::all(0),in1=Four::all(0);
+        for(int j=0;j<pushCount;++j){
+          const float fval=pushVal[j][s];
+          if(fval!=0.f){
+            const Four fv=Four::all(fval);
+            in0=Four::mulAdd(in0,inW0[j],fv);
+            in1=Four::mulAdd(in1,inW1[j],fv);
+          }
+        }
+        const Four nRe0=tr0*re0-ti0*im0+in0;im0=ti0*re0+tr0*im0;re0=nRe0;
+        const Four nRe1=tr1*re1-ti1*im1+in1;im1=ti1*re1+tr1*im1;re1=nRe1;
+        for(int oi=0;oi<outCount;++oi){
+          Four a=Four::mulAdd(acc[oi][s],oRe0[oi],re0);
+          a=Four::mulAdd(a,oIm0[oi],im0);
+          a=Four::mulAdd(a,oRe1[oi],re1);
+          acc[oi][s]=Four::mulAdd(a,oIm1[oi],im1);
+        }
+      }
+      re0.to(path.boardRe+k);im0.to(path.boardIm+k);
+      re1.to(path.boardRe+k+4);im1.to(path.boardIm+k+4);
+    }
+    if(k+4<=modes){
+      Four re0=Four::at(path.boardRe+k),im0=Four::at(path.boardIm+k);
+      const Four tr0=Four::at(boardTurnRe+k),ti0=Four::at(boardTurnIm+k);
+      Four inW0[2*points+1]{};
+      for(int j=0;j<pushCount;++j)inW0[j]=Four::at(pushIn[j]+k);
+      Four oRe0[outs]{},oIm0[outs]{};
+      for(int oi=0;oi<outCount;++oi){
+        const int out=activeOuts[oi];
+        oRe0[oi]=Four::at(outNow[out][0]+k);
+        oIm0[oi]=Four::at(outNow[out][1]+k);
+      }
+      for(int s=0;s<frames;++s){
+        Four in0=Four::all(0);
+        for(int j=0;j<pushCount;++j){
+          const float fval=pushVal[j][s];
+          if(fval!=0.f)in0=Four::mulAdd(in0,inW0[j],Four::all(fval));
+        }
+        const Four nRe0=tr0*re0-ti0*im0+in0;im0=ti0*re0+tr0*im0;re0=nRe0;
+        for(int oi=0;oi<outCount;++oi){
+          Four a=Four::mulAdd(acc[oi][s],oRe0[oi],re0);
+          acc[oi][s]=Four::mulAdd(a,oIm0[oi],im0);
+        }
+      }
+      re0.to(path.boardRe+k);im0.to(path.boardIm+k);
+      k+=4;
+    }
+    for(;k<modes;++k){
+      float re=path.boardRe[k],im=path.boardIm[k];
+      const float tr=boardTurnRe[k],ti=boardTurnIm[k];
+      for(int s=0;s<frames;++s){
         float in=0;
-        for(int j=0;j<pushCount;++j)in+=pushing[j][k]*pushes[j];
-        const float re=boardTurnRe[k]*path.boardRe[k]-boardTurnIm[k]*path.boardIm[k]+in;
-        path.boardIm[k]=boardTurnIm[k]*path.boardRe[k]+boardTurnRe[k]*path.boardIm[k];path.boardRe[k]=re;
+        for(int j=0;j<pushCount;++j)in+=pushIn[j][k]*pushVal[j][s];
+        const float nRe=tr*re-ti*im+in;im=ti*re+tr*im;re=nRe;
+        for(int oi=0;oi<outCount;++oi){
+          const int out=activeOuts[oi];
+          tailAcc[oi][s]+=outNow[out][0][k]*re+outNow[out][1][k]*im;
+        }
       }
-      // Both capsules see the same modal state. Keep each real and imaginary
-      // dot product's eight accumulation strands and its scalar remainder.
-      const auto projectPair=[&](int out,float& left,float& right){
-        Four low[4]{}, high[4]{};
-        int k=0;
-        for(;k+8<=modes;k+=8){
-          const Four re0=Four::at(path.boardRe+k),im0=Four::at(path.boardIm+k);
-          const Four re1=Four::at(path.boardRe+k+4),im1=Four::at(path.boardIm+k+4);
-          #pragma unroll
-          for(int ch=0;ch<2;++ch){
-            const auto& weights=outNow[out+ch];
-            low[2*ch]+=Four::at(weights[0]+k)*re0;high[2*ch]+=Four::at(weights[0]+k+4)*re1;
-            low[2*ch+1]+=Four::at(weights[1]+k)*im0;high[2*ch+1]+=Four::at(weights[1]+k+4)*im1;
-          }
-        }
-        float residual[4]{};
-        for(int i=0;i<4;++i)for(int j=k;j<modes;++j)
-          residual[i]+=outNow[out+i/2][i%2][j]*(i%2?path.boardIm[j]:path.boardRe[j]);
-        float pressure[4];
-        for(int i=0;i<4;++i){
-          const Four lo=low[i],hi=high[i];
-          pressure[i]=((lo[0]+lo[1])+(lo[2]+lo[3]))+((hi[0]+hi[1])+(hi[2]+hi[3]))+residual[i];
-        }
-        left=pressure[0]+pressure[1];right=pressure[2]+pressure[3];
-      };
-      for(int m=firstMic;m<endMic;++m)if(heard[m]){
-        const int out=2*m;
-        if(m==micTube)
-          path.pressure[out][s]=dot(outNow[out][0],path.boardRe,modes)+dot(outNow[out][1],path.boardIm,modes);
-        else projectPair(out,path.pressure[out][s],path.pressure[out+1][s]);
-      }
-      projectPair(roomOut,path.pressure[roomOut][s],path.pressure[roomOut+1][s]);
-      {
-        const auto addHf=[&](int out){
-          float total=0;
-          #pragma unroll
-          for(int z=0;z<hfZones;++z){
-            float zSum=0;const int o=z*hfLinesPerZone;
-            #pragma unroll
-            for(int k=0;k<hfLinesPerZone;++k)zSum+=hfSigns[out][o+k]*hfBack[o+k];
-            total+=hfFdnGain[out][z]*zSum;
-          }
-          path.pressure[out][s]+=hfPowerNorm*total;
-        };
-        for(int m=firstMic;m<endMic;++m)if(heard[m]){
-          addHf(2*m);if(m!=micTube)addHf(2*m+1);
-        }
-        addHf(roomOut);addHf(roomOut+1);
+      path.boardRe[k]=re;path.boardIm[k]=im;
+    }
+    for(int oi=0;oi<outCount;++oi){
+      const int out=activeOuts[oi];
+      for(int s=0;s<frames;++s){
+        const Four a=acc[oi][s];
+        path.pressure[out][s]+=((a[0]+a[1])+(a[2]+a[3]))+tailAcc[oi][s];
       }
     }
     for(int m=firstMic;m<endMic;++m)if(heard[m]){

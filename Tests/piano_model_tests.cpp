@@ -423,6 +423,27 @@ int main(){
     }
   }
   {
+    // The grand's E7 keeps a playable dynamic range: its softest blows do not
+    // fall away into the keybed's thump.
+    Controls c=bare();c.body=Body::concertGrand;c.mechanics=0;
+    const auto level=[&](int velocity){b.start(c);piano.holdDamper(keyOf(100),true);piano.strike(keyOf(100),velocity/127.f);b.run(.5);
+      return b.take.db(0,.5);};
+    const double pp=level(24),p=level(48),ff=level(122);
+    std::cout<<"Concert E7 pp->ff span "<<(ff-pp)<<" dB, pp->p "<<(p-pp)<<" dB\n";
+    check(ff-pp<=27.0,"concert E7 pp..ff span stays within 27 dB");
+    check(p-pp<=11.2,"concert E7 has no jump from pp to p");
+  }
+  {
+    // Upright G5..A#5 keep falling in their aftersound.
+    Controls c=bare();c.body=Body::upright;c.detune=.4f;c.age=.2f;
+    for(int midi=79;midi<=82;++midi){
+      b.start(c);piano.holdDamper(keyOf(midi),true);piano.strike(keyOf(midi),80/127.f);b.run(3.1);
+      const double slope=(b.take.db(.5,1.0)-b.take.db(2.5,3.0))/2.0;
+      std::cout<<"Upright MIDI "<<midi<<" late decay "<<slope<<" dB/s\n";
+      check(slope>=3.0,"upright G5..A#5 aftersound falls at least 3 dB/s");
+    }
+  }
+  {
     // Treble shimmer & two-stage Weinreich bell decay regression (Concert Grand):
     // A6/F#7 at detune=.3 decay noticeably faster in 30-160 ms prompt than 200-550 ms
     // aftersound, while pure C7 (detune=0) loses energy monotonically.
@@ -1022,6 +1043,13 @@ int main(){
      const auto c2=measureRelease(36),c5=measureRelease(72);
      std::cout<<"Upright damper release drop: C2 (250ms/final)="<<c2.first<<"/"<<c2.second<<" dB, C5="<<c5.first<<"/"<<c5.second<<" dB\n";
      check(b.take.finite()&&c2.second>10.0&&c5.second>10.0&&c2.first<c5.first,"upright bass damps more gently than treble on release");}
+    // Upright A1: the dampers take its sideways motion too.
+    {Controls c=bare();c.body=Body::upright;c.mechanics=0;
+     b.start(c);piano.holdDamper(keyOf(33),true);piano.strike(keyOf(33),.85f);
+     b.run(1.5);piano.holdDamper(keyOf(33),false);b.run(.6);
+     const double drop=b.take.db(1.30,1.50)-b.take.db(1.80,2.10);
+     std::cout<<"Upright A1 dry release 300-600 ms drop: "<<drop<<" dB\n";
+     check(b.take.finite()&&drop>=38.,"upright A1 releases cleanly after a sustained note");}
     // 4. All 5 pianos mute cleanly across A0-C5 on sustained dry release (no hanging horizontal ring).
     {const Body bodies[]{Body::concertGrand,Body::parlorGrand,Body::babyGrand,Body::upright,Body::studioGrand};
      const int notes[]{36,48,60,66,72};
