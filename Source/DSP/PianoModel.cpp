@@ -2411,10 +2411,10 @@ struct Piano::Impl {
     // An upright's soft pedal halves hammer run; a grand shifts onto ungrooved
     // side felt with slightly more lateral compliance (shank flex). Practice
     // felt adds inelastic impact absorption before the string.
-    // Above C6 the grand's softest blows are faster (the velocity floor rises
+    // Above C6 softest blows are faster (the velocity floor rises
     // from `softest` to softest + .08 at E7), so a pp top note stays over its
     // own keybed thump; velocity 1 is unchanged.
-    const double floor=!upright?softest+.08*clamp((index-63.)/16.,0.,1.):softest;
+    const double floor=softest+.08*clamp((index-63.)/16.,0.,1.);
     double strikeSpeed=hammerSpeed(velocity,controls.dynamics,key.topRise,floor);
     if(upright){
       const double regW=clamp((index-14.)/12.,0.,1.)*clamp((64-index)/11.,0.,1.);

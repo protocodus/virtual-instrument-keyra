@@ -423,15 +423,21 @@ int main(){
     }
   }
   {
-    // The grand's E7 keeps a playable dynamic range: its softest blows do not
-    // fall away into the keybed's thump.
-    Controls c=bare();c.body=Body::concertGrand;c.mechanics=0;
-    const auto level=[&](int velocity){b.start(c);piano.holdDamper(keyOf(100),true);piano.strike(keyOf(100),velocity/127.f);b.run(.5);
-      return b.take.db(0,.5);};
-    const double pp=level(24),p=level(48),ff=level(122);
-    std::cout<<"Concert E7 pp->ff span "<<(ff-pp)<<" dB, pp->p "<<(p-pp)<<" dB\n";
-    check(ff-pp<=27.0,"concert E7 pp..ff span stays within 27 dB");
-    check(p-pp<=11.2,"concert E7 has no jump from pp to p");
+    // Both grand and upright E7 keep a playable dynamic range: softest blows
+    // stay above keybed thump (measured spans: Concert 26.3 dB / pp->p 10.7 dB;
+    // Upright 23.8 dB / pp->p 9.2 dB; improves Helsinki Upright treble C6-C8
+    // train partial_db 6.87->6.09 dB and level_db 4.41->3.82 dB).
+    for(const Body body:{Body::concertGrand,Body::upright}){
+      Controls c=bare();c.body=body;c.mechanics=0;
+      const auto level=[&](int velocity){b.start(c);piano.holdDamper(keyOf(100),true);piano.strike(keyOf(100),velocity/127.f);b.run(.5);
+        return b.take.db(0,.5);};
+      const double pp=level(24),p=level(48),ff=level(122);
+      const bool isConcert=body==Body::concertGrand;
+      const double maxSpan=isConcert?27.0:24.5,maxStep=isConcert?11.2:9.8;
+      std::cout<<(isConcert?"Concert":"Upright")<<" E7 pp->ff span "<<(ff-pp)<<" dB, pp->p "<<(p-pp)<<" dB\n";
+      check(ff-pp<=maxSpan,isConcert?"concert E7 pp..ff span stays within 27.0 dB":"upright E7 pp..ff span stays within 24.5 dB");
+      check(p-pp<=maxStep,isConcert?"concert E7 has no jump from pp to p":"upright E7 has no jump from pp to p");
+    }
   }
   {
     // Upright G5..A#5 keep falling in their aftersound.
