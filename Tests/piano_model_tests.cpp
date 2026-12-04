@@ -1364,28 +1364,6 @@ int main(){
       check(std::abs(skew5-skew0)>.05,"age>0 introduces measurable per-key brightness variance");
       check(a5c.left==a5cRep.left&&a5cs.left==a5csRep.left,"age key variance is bit-exact across deterministic resets");
     }
-    // Commit 8.2: Tack Piano — velocity-dependent brass threshold at one setting (ff bites, pp stays soft).
-    {
-      using keyra::model::Preparation;
-      Controls cNone=bare();
-      Controls cTack=bare();cTack.preparation=Preparation::tack;cTack.prepAmount=.75f;
-      b.start(cNone);piano.holdDamper(keyOf(60),true);piano.strike(keyOf(60),.92f);b.run(.15);const Take noneFf=b.take;
-      b.start(cTack);piano.holdDamper(keyOf(60),true);piano.strike(keyOf(60),.92f);b.run(.15);const Take tackFf=b.take;
-      b.start(cNone);piano.holdDamper(keyOf(60),true);piano.strike(keyOf(60),.14f);b.run(.15);const Take nonePp=b.take;
-      b.start(cTack);piano.holdDamper(keyOf(60),true);piano.strike(keyOf(60),.14f);b.run(.15);const Take tackPp=b.take;
-      const double ffBoost=tackFf.above(4000.,0.,.12)-noneFf.above(4000.,0.,.12);
-      const double ppShift=std::abs(tackPp.above(4000.,0.,.12)-nonePp.above(4000.,0.,.12));
-      std::cout<<"Tack C4 >4 kHz delta (amount=0.75): ff=+"<<ffBoost<<" dB, pp=|"<<ppShift<<"| dB\n";
-      check(tackFf.finite()&&ffBoost>3.,"tack adds strong >4 kHz brass brilliance on ff strikes");
-      check(ppShift<1.5,"tack stays soft below felt gap threshold on pp strikes at the same amount");
-      // Switching from Tack to None (after note settles to sleep, without reset()) leaves feltSlot clean.
-      b.start(cTack);piano.strike(keyOf(60),.92f);
-      for(int k=0;k<40&&!piano.silent();++k)b.run(.25);
-      piano.setControls(cNone);b.take=Take{};
-      piano.holdDamper(keyOf(60),true);piano.strike(keyOf(60),.92f);b.run(.15);
-      check(b.take.left==noneFf.left&&b.take.right==noneFf.right,
-            "switching from Tack to Preparation::none leaves subsequent strikes bit-exact");
-    }
     // Commit 8.3: Prepared Bolt — Rayleigh inharmonic shift + self-extinguishing 3.8 kHz buzz.
     {
       using keyra::model::Preparation;
@@ -1427,40 +1405,7 @@ int main(){
       check(boltEarly3k8>cleanEarly3k8+2.&&boltLate3k8<boltEarly3k8-4.5,
             "bolt 3.8 kHz thread-rattle buzz spikes during attack and self-extinguishes in sustain");
     }
-    // Commit 8.4a: Harmonic Wedge — x=0.50 odd-partial suppression & x=0.21 wide woody mute.
-    {
-      using keyra::model::Preparation;
-      Controls cNone=bare();
-      Controls cOct=bare();cOct.preparation=Preparation::wedge;cOct.prepAmount=.9f;cOct.prepPosition=.50f;
-      Controls cMute=bare();cMute.preparation=Preparation::wedge;cMute.prepAmount=1.f;cMute.prepPosition=.21f;
-      b.start(cNone);piano.holdDamper(keyOf(57),true);piano.strike(keyOf(57),.75f);b.run(.9);const Take openA3=b.take;
-      b.start(cOct);piano.holdDamper(keyOf(57),true);piano.strike(keyOf(57),.75f);b.run(.9);const Take octA3=b.take;
-      b.start(cMute);piano.holdDamper(keyOf(57),true);piano.strike(keyOf(57),.75f);b.run(.9);const Take muteA3=b.take;
-      const double cleanOctRatio=openA3.tone(440.,.15,.65)-openA3.tone(220.,.15,.65);
-      const double wedgeOctRatio=octA3.tone(440.,.15,.65)-octA3.tone(220.,.15,.65);
-      const double openLate=openA3.db(.4,.8),muteLate=muteA3.db(.4,.8);
-      std::cout<<"Wedge A3 (2f0-f0): open="<<cleanOctRatio<<" dB, x=0.50="<<wedgeOctRatio
-               <<" dB; late [0.4..0.8] open="<<openLate<<" dB, x=0.21 mute="<<muteLate<<" dB\n";
-      check(octA3.finite()&&wedgeOctRatio>cleanOctRatio+6.,"wedge at x=0.50 suppresses fundamental leaving strong octave chime");
-      check(muteA3.finite()&&muteLate<openLate-6.,"wide wedge at x=0.21 yields fast woody muted decay");
-      // Automating Wedge + Tuning together mid-note preserves voice state, shifts pitch cleanly, and has no step click.
-      Controls cAuto=bare();cAuto.tuning=440.f;
-      b.start(cAuto);piano.holdDamper(keyOf(57),true);piano.strike(keyOf(57),.75f);b.run(.15);
-      double ringStep=0.;
-      for(std::size_t s=b.take.at(.05);s<b.take.left.size();++s)
-        ringStep=std::max({ringStep,std::abs(double(b.take.left[s]-b.take.left[s-1])),std::abs(double(b.take.right[s]-b.take.right[s-1]))});
-      const std::size_t autoAt=b.take.left.size();
-      cAuto.preparation=Preparation::wedge;cAuto.prepAmount=.9f;cAuto.prepPosition=.50f;cAuto.tuning=446.f;
-      piano.setControls(cAuto);b.run(.45);
-      double maxStep=0.;
-      for(std::size_t s=autoAt;s<autoAt+256&&s<b.take.left.size();++s)
-        maxStep=std::max({maxStep,std::abs(double(b.take.left[s]-b.take.left[s-1])),std::abs(double(b.take.right[s]-b.take.right[s-1]))});
-      const double shiftedOct=b.take.pitch(446.,.25,.58,30.);
-      std::cout<<"Wedge+Tuning mid-note auto: ringStep="<<ringStep<<", autoStep="<<maxStep<<", shifted 2f0="<<shiftedOct<<" Hz\n";
-      check(b.take.finite()&&maxStep<=ringStep*1.3&&std::abs(shiftedOct-446.)<4.,
-            "automating Wedge + Tuning together mid-note keeps voice state click-free and shifts pitch");
-    }
-    // Commit 8.4b: Plucked Grand — bright plectrum transient + pre-pluck mute strictly in hold window before release.
+    // Commit 8.4: Plucked Grand — bright plectrum transient + pre-pluck mute strictly in hold window before release.
     {
       using keyra::model::Preparation;
       Controls cPluck=bare();cPluck.preparation=Preparation::plucked;cPluck.prepAmount=.85f;cPluck.prepPosition=.14f;
@@ -1509,36 +1454,38 @@ int main(){
       for(int body=0;body<5;++body){
         Controls cRef=bare();cRef.body=static_cast<Body>(body);cRef.preparation=Preparation::none;
         b.start(cRef);piano.holdDamper(keyOf(60),true);piano.strike(keyOf(60),.75f);b.run(.05);const Take ref=b.take;
-        for(auto prep:{Preparation::tack,Preparation::bolt,Preparation::wedge,Preparation::plucked}){
+        for(auto prep:{Preparation::bolt,Preparation::plucked}){
           Controls cZ=cRef;cZ.preparation=prep;cZ.prepAmount=0.f;
           b.start(cZ);piano.holdDamper(keyOf(60),true);piano.strike(keyOf(60),.75f);b.run(.05);
           zeroExact=zeroExact&&b.take.left==ref.left&&b.take.right==ref.right;
         }
       }
       check(zeroExact,"prepAmount=0 across all preparation modes matches Preparation::none bit-for-bit on bodies 0..4");
-      // Tack stress test at prepAmount=1.0, velocity=1.0 across all 6 bodies & 88 keys at 44.1 and 96 kHz.
-      bool tackStressOk=true;
-      for(double sr:{44100.,96000.}){
-        Piano stressPiano;stressPiano.prepare(sr);
-        const int batchFrames=static_cast<int>(std::lround(.025*sr));
-        std::array<float,256> sl{},srig{};
-        for(int body=0;body<keyra::model::bodyCount;++body){
-          Controls c;c.body=static_cast<Body>(body);c.preparation=Preparation::tack;c.prepAmount=1.f;
-          stressPiano.setControls(c);stressPiano.reset();
-          for(int offset=0;offset<11;++offset){
-            for(int k=offset;k<88;k+=11)stressPiano.strike(k,1.f);
-            for(int left=batchFrames;left>0;){
-              const int n=std::min(256,left);
-              stressPiano.process(sl.data(),srig.data(),n);
-              for(int s=0;s<n;++s)
-                if(!std::isfinite(sl[s])||!std::isfinite(srig[s])||std::abs(sl[s])>50.f||std::abs(srig[s])>50.f)
-                  tackStressOk=false;
-              left-=n;
+      // Stress test at prepAmount=1.0, velocity=1.0 across Bolt and Plucked, all 5 bodies & 88 keys at 44.1 and 96 kHz.
+      bool prepStressOk=true;
+      for(auto prep:{Preparation::bolt,Preparation::plucked}){
+        for(double sr:{44100.,96000.}){
+          Piano stressPiano;stressPiano.prepare(sr);
+          const int batchFrames=static_cast<int>(std::lround(.025*sr));
+          std::array<float,256> sl{},srig{};
+          for(int body=0;body<keyra::model::bodyCount;++body){
+            Controls c;c.body=static_cast<Body>(body);c.preparation=prep;c.prepAmount=1.f;
+            stressPiano.setControls(c);stressPiano.reset();
+            for(int offset=0;offset<11;++offset){
+              for(int k=offset;k<88;k+=11)stressPiano.strike(k,1.f);
+              for(int left=batchFrames;left>0;){
+                const int n=std::min(256,left);
+                stressPiano.process(sl.data(),srig.data(),n);
+                for(int s=0;s<n;++s)
+                  if(!std::isfinite(sl[s])||!std::isfinite(srig[s])||std::abs(sl[s])>50.f||std::abs(srig[s])>50.f)
+                    prepStressOk=false;
+                left-=n;
+              }
             }
           }
         }
       }
-      check(tackStressOk,"tack prepAmount=1.0, vel=1.0 remains finite and bounded across all 88 keys, 6 bodies, 44.1/96 kHz");
+      check(prepStressOk,"bolt/plucked prepAmount=1.0, vel=1.0 remains finite and bounded across all 88 keys, 5 bodies, 44.1/96 kHz");
     }
   }
   std::cout<<"piano_model_failures="<<failures<<'\n';

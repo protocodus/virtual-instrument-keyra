@@ -20,7 +20,7 @@ keyra::model::Body bodyNamed(const std::string& name){
   for(int i=0;i<keyra::model::bodyCount;++i)if(name==bodyNames[i])return static_cast<keyra::model::Body>(i);
   throw std::runtime_error("unknown body "+name);
 }
-const char* const prepSlugs[keyra::model::preparationCount]{"none","tack","bolt","wedge","plucked"};
+const char* const prepSlugs[keyra::model::preparationCount]{"none","bolt","plucked"};
 keyra::model::Preparation prepNamed(const std::string& name){
   for(int i=0;i<keyra::model::preparationCount;++i)if(name==prepSlugs[i])return static_cast<keyra::model::Preparation>(i);
   throw std::runtime_error("unknown preparation "+name);
