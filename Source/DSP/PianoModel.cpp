@@ -2729,7 +2729,7 @@ struct Piano::Impl {
     }
     return sumIm;
   }
-  __attribute__((always_inline)) static inline float longitudinalForce(const Voice& v,const float* reSrc,const float* imSrc,float* longY1,float* longY2,int longitudinal) noexcept {
+  static KEYRA_FORCE_INLINE float longitudinalForce(const Voice& v,const float* reSrc,const float* imSrc,float* longY1,float* longY2,int longitudinal) noexcept {
     if(longitudinal<=0)return 0.f;
     float stretch[maxKl],slope[maxKl];
     int k=0;
