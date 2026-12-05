@@ -1688,7 +1688,7 @@ struct Piano::Impl {
   // zones x 4 prime Hadamard FDN lines (16 lines total).
   int hfAt=0,hfDelay[hfLines]{};
   float hfB0[hfLines]{},hfB1[hfLines]{},hfA1=0,hfPowerNorm=0;
-  float hfFdnGain[outs][hfZones]{};
+  float hfFdnGain[outs][hfZones]{},hfWeightedSign[outs][hfLines]{};
   static constexpr float hfSigns[outs][hfLines]{
     { 1,-1, 1,-1,  1, 1,-1,-1,  1,-1,-1, 1, -1, 1, 1,-1}, // Close L
     { 1, 1,-1,-1,  1,-1,-1, 1, -1, 1,-1, 1,  1,-1,-1, 1}, // Close R
@@ -2896,206 +2896,160 @@ struct Piano::Impl {
   }
   template<bool hasCoupling>
   static void runComplex1(const Voice& v,StringMotion& motion,int offset,int kStart,int kEnd,float planeGain,float* out,int frames) noexcept {
-    if(kStart>=kEnd)return;
+    if(kStart>=kEnd||frames<=0)return;
     const float* trPtr=v.turnRe+offset;
     const float* tiPtr=v.turnIm+offset;
     float* rePtr=motion.re+offset;
     float* imPtr=motion.im+offset;
-    int s=0;
-    for(;s+1<frames;s+=2){
-      Four low0=Four::all(0),high0=Four::all(0),low1=Four::all(0),high1=Four::all(0);
-      int k=kStart;
-      const auto step4=[&](int idx,Four& acc0,Four& acc1){
-        const Four tr=Four::at(trPtr+idx),ti=Four::at(tiPtr+idx);
-        Four re=Four::at(rePtr+idx),im=Four::at(imPtr+idx);
-        const Four br=Four::at(v.bridge+idx);
-        acc0=Four::mulAdd(acc0,br,im);
+    alignas(16) Four acc[chunk]{};
+    float tailAcc[chunk]{};
+    int k=kStart;
+    for(;k+4<=kEnd;k+=4){
+      const Four tr=Four::at(trPtr+k),ti=Four::at(tiPtr+k);
+      const Four br=Four::at(v.bridge+k);
+      Four re=Four::at(rePtr+k),im=Four::at(imPtr+k);
+      Four cr{},ci{};
+      if constexpr(hasCoupling){cr=Four::at(v.couplingRe+k);ci=Four::at(v.couplingIm+k);}
+      for(int s=0;s<frames;++s){
+        acc[s]=Four::mulAdd(acc[s],br,im);
         Four nr=tr*re-ti*im,ni=ti*re+tr*im;
         if constexpr(hasCoupling){
-          const Four cr=Four::at(v.couplingRe+idx),ci=Four::at(v.couplingIm+idx);
           nr=nr-(cr*re-ci*im);ni=ni-(cr*im+ci*re);
-          acc1=Four::mulAdd(acc1,br,ni);
-          const Four bRe2=cr*nr-ci*ni,bIm2=cr*ni+ci*nr;
-          re=(tr*nr-ti*ni)-bRe2;im=(ti*nr+tr*ni)-bIm2;
-        }else{
-          acc1=Four::mulAdd(acc1,br,ni);
-          re=tr*nr-ti*ni;im=ti*nr+tr*ni;
         }
-        re.to(rePtr+idx);im.to(imPtr+idx);
-      };
-      for(;k+8<=kEnd;k+=8){step4(k,low0,low1);step4(k+4,high0,high1);}
-      float tail0[8],tail1[8];int tailCount=0;
-      if(k+4<=kEnd){
-        const Four tr=Four::at(trPtr+k),ti=Four::at(tiPtr+k);
-        Four re=Four::at(rePtr+k),im=Four::at(imPtr+k);
-        im.to(tail0);
-        Four nr=tr*re-ti*im,ni=ti*re+tr*im;
-        if constexpr(hasCoupling){
-          const Four cr=Four::at(v.couplingRe+k),ci=Four::at(v.couplingIm+k);
-          nr=nr-(cr*re-ci*im);ni=ni-(cr*im+ci*re);
-          ni.to(tail1);
-          re=(tr*nr-ti*ni)-(cr*nr-ci*ni);im=(ti*nr+tr*ni)-(cr*ni+ci*nr);
-        }else{
-          ni.to(tail1);
-          re=tr*nr-ti*ni;im=ti*nr+tr*ni;
-        }
-        re.to(rePtr+k);im.to(imPtr+k);
-        tailCount=4;k+=4;
+        re=nr;im=ni;
       }
-      for(;k<kEnd;++k){
-        const float tr=trPtr[k],ti=tiPtr[k];
-        float re=rePtr[k],im=imPtr[k];
-        tail0[tailCount]=im;
+      re.to(rePtr+k);im.to(imPtr+k);
+    }
+    for(;k<kEnd;++k){
+      const float tr=trPtr[k],ti=tiPtr[k],br=v.bridge[k];
+      const float cr=hasCoupling?v.couplingRe[k]:0.f,ci=hasCoupling?v.couplingIm[k]:0.f;
+      float re=rePtr[k],im=imPtr[k];
+      for(int s=0;s<frames;++s){
+        tailAcc[s]+=br*im;
         float nr=tr*re-ti*im,ni=ti*re+tr*im;
         if constexpr(hasCoupling){
-          const float cr=v.couplingRe[k],ci=v.couplingIm[k];
-          nr-=cr*re-ci*im;ni-=cr*im+ci*re;
-          tail1[tailCount]=ni;++tailCount;
-          re=(tr*nr-ti*ni)-(cr*nr-ci*ni);im=(ti*nr+tr*ni)-(cr*ni+ci*nr);
-        }else{
-          tail1[tailCount]=ni;++tailCount;
-          re=tr*nr-ti*ni;im=ti*nr+tr*ni;
-        }
-        rePtr[k]=re;imPtr[k]=im;
-      }
-      float rest0=0,rest1=0;
-      for(int j=0;j<tailCount;++j){const float b=v.bridge[kEnd-tailCount+j];rest0+=b*tail0[j];rest1+=b*tail1[j];}
-      out[s]+=planeGain*(((low0[0]+low0[1])+(low0[2]+low0[3]))+((high0[0]+high0[1])+(high0[2]+high0[3]))+rest0);
-      out[s+1]+=planeGain*(((low1[0]+low1[1])+(low1[2]+low1[3]))+((high1[0]+high1[1])+(high1[2]+high1[3]))+rest1);
-    }
-    if(s<frames){
-      Four low0=Four::all(0),high0=Four::all(0);
-      int k=kStart;
-      for(;k+8<=kEnd;k+=8){
-        const Four tr0=Four::at(trPtr+k),ti0=Four::at(tiPtr+k);
-        Four re0=Four::at(rePtr+k),im0=Four::at(imPtr+k);
-        low0=Four::mulAdd(low0,Four::at(v.bridge+k),im0);
-        Four nr0=tr0*re0-ti0*im0,ni0=ti0*re0+tr0*im0;
-        if constexpr(hasCoupling){
-          const Four cr0=Four::at(v.couplingRe+k),ci0=Four::at(v.couplingIm+k);
-          nr0=nr0-(cr0*re0-ci0*im0);ni0=ni0-(cr0*im0+ci0*re0);
-        }
-        nr0.to(rePtr+k);ni0.to(imPtr+k);
-        const Four tr1=Four::at(trPtr+k+4),ti1=Four::at(tiPtr+k+4);
-        Four re1=Four::at(rePtr+k+4),im1=Four::at(imPtr+k+4);
-        high0=Four::mulAdd(high0,Four::at(v.bridge+k+4),im1);
-        Four nr1=tr1*re1-ti1*im1,ni1=ti1*re1+tr1*im1;
-        if constexpr(hasCoupling){
-          const Four cr1=Four::at(v.couplingRe+k+4),ci1=Four::at(v.couplingIm+k+4);
-          nr1=nr1-(cr1*re1-ci1*im1);ni1=ni1-(cr1*im1+ci1*re1);
-        }
-        nr1.to(rePtr+k+4);ni1.to(imPtr+k+4);
-      }
-      float tail0[8];int tailCount=0;
-      if(k+4<=kEnd){
-        const Four tr=Four::at(trPtr+k),ti=Four::at(tiPtr+k);
-        Four re=Four::at(rePtr+k),im=Four::at(imPtr+k);
-        im.to(tail0);
-        Four nr=tr*re-ti*im,ni=ti*re+tr*im;
-        if constexpr(hasCoupling){
-          const Four cr=Four::at(v.couplingRe+k),ci=Four::at(v.couplingIm+k);
-          nr=nr-(cr*re-ci*im);ni=ni-(cr*im+ci*re);
-        }
-        nr.to(rePtr+k);ni.to(imPtr+k);
-        tailCount=4;k+=4;
-      }
-      for(;k<kEnd;++k){
-        const float tr=trPtr[k],ti=tiPtr[k];
-        float re=rePtr[k],im=imPtr[k];
-        tail0[tailCount++]=im;
-        float nr=tr*re-ti*im,ni=ti*re+tr*im;
-        if constexpr(hasCoupling){
-          const float cr=v.couplingRe[k],ci=v.couplingIm[k];
           nr-=cr*re-ci*im;ni-=cr*im+ci*re;
         }
-        rePtr[k]=nr;imPtr[k]=ni;
+        re=nr;im=ni;
       }
-      float rest0=0;for(int j=0;j<tailCount;++j)rest0+=v.bridge[kEnd-tailCount+j]*tail0[j];
-      out[s]+=planeGain*(((low0[0]+low0[1])+(low0[2]+low0[3]))+((high0[0]+high0[1])+(high0[2]+high0[3]))+rest0);
+      rePtr[k]=re;imPtr[k]=im;
     }
+    for(int s=0;s<frames;++s)
+      out[s]+=planeGain*(((acc[s][0]+acc[s][1])+(acc[s][2]+acc[s][3]))+tailAcc[s]);
   }
-  template<int size>
-  static void runUnisonComplex2(const Voice& v,StringMotion& motion,int kEnd,float* out,int frames) noexcept {
-    if(kEnd<=0){std::fill_n(out,frames,0.f);return;}
-    int s=0;
-    for(;s+1<frames;s+=2){
-      Four low0=Four::all(0),high0=Four::all(0),low1=Four::all(0),high1=Four::all(0);
-      int k=0;
-      const auto step4=[&](int idx,Four& acc0,Four& acc1){
-        Four re[size],im[size],tr[size],ti[size];
+  template<int size,bool hasLong,bool hasLongModes>
+  static void runUnisonComplex2Impl(const Voice& v,StringMotion& motion,int kEnd,int longitudinal,float* out,int frames) noexcept {
+    if(kEnd<=0&&(!hasLong||longitudinal<=0)){std::fill_n(out,frames,0.f);return;}
+    alignas(16) Four acc[chunk]{};
+    float tailAcc[chunk]{},tenAcc[chunk]{};
+    struct Empty{};
+    typename std::conditional<hasLongModes,float[chunk][maxKl],Empty>::type slopeBuf;
+    int k=0;
+    for(;k+4<=kEnd;k+=4){
+      Four re[size],im[size],tr[size],ti[size];
 #if defined(__clang__)
 #pragma unroll
 #endif
-        for(int j=0;j<size;++j){
-          const int at=planeStart[j]+idx;
-          re[j]=Four::at(motion.re+at);im[j]=Four::at(motion.im+at);
-          tr[j]=Four::at(v.turnRe+at);ti[j]=Four::at(v.turnIm+at);
+      for(int j=0;j<size;++j){
+        const int at=planeStart[j]+k;
+        re[j]=Four::at(motion.re+at);im[j]=Four::at(motion.im+at);
+        tr[j]=Four::at(v.turnRe+at);ti[j]=Four::at(v.turnIm+at);
+      }
+      const Four br=Four::at(v.bridge+k);
+      const Four cr=Four::at(v.couplingRe+k),ci=Four::at(v.couplingIm+k);
+      const bool doTen=hasLong&&k<longitudinal;
+      const int longLim=doTen?std::min(4,longitudinal-k):0;
+      const Four tenW=doTen?Four::at(v.tension+k):Four::all(0);
+      const Four slpW=(hasLongModes&&doTen)?Four::at(v.slope+k):Four::all(0);
+      for(int s=0;s<frames;++s){
+        if constexpr(hasLong){
+          if(doTen){
+            const Four st=tenW*(re[0]*re[0]-im[0]*im[0]);
+            if(longLim==4)tenAcc[s]+=(st[0]+st[1])+(st[2]+st[3]);
+            else for(int l=0;l<longLim;++l)tenAcc[s]+=st[l];
+            if constexpr(hasLongModes)(slpW*im[0]).to(slopeBuf[s]+k);
+          }
         }
         Four sumRe=re[0],sumIm=im[0];
 #if defined(__clang__)
 #pragma unroll
 #endif
         for(int j=1;j<size;++j){sumRe+=re[j];sumIm+=im[j];}
-        const Four br=Four::at(v.bridge+idx);
-        acc0=Four::mulAdd(acc0,br,sumIm);
-        const Four cr=Four::at(v.couplingRe+idx),ci=Four::at(v.couplingIm+idx);
-        const Four bRe0=cr*sumRe-ci*sumIm,bIm0=cr*sumIm+ci*sumRe;
-        Four sumRe1=Four::all(0),sumIm1=Four::all(0);
+        acc[s]=Four::mulAdd(acc[s],br,sumIm);
+        const Four bRe=cr*sumRe-ci*sumIm,bIm=cr*sumIm+ci*sumRe;
 #if defined(__clang__)
 #pragma unroll
 #endif
         for(int j=0;j<size;++j){
-          const Four nr=(tr[j]*re[j]-ti[j]*im[j])-bRe0;
-          const Four ni=(ti[j]*re[j]+tr[j]*im[j])-bIm0;
+          const Four nr=(tr[j]*re[j]-ti[j]*im[j])-bRe;
+          const Four ni=(ti[j]*re[j]+tr[j]*im[j])-bIm;
           re[j]=nr;im[j]=ni;
-          if(j==0){sumRe1=nr;sumIm1=ni;}else{sumRe1+=nr;sumIm1+=ni;}
         }
-        acc1=Four::mulAdd(acc1,br,sumIm1);
-        const Four bRe1=cr*sumRe1-ci*sumIm1,bIm1=cr*sumIm1+ci*sumRe1;
+      }
 #if defined(__clang__)
 #pragma unroll
 #endif
-        for(int j=0;j<size;++j){
-          const int at=planeStart[j]+idx;
-          const Four nr=(tr[j]*re[j]-ti[j]*im[j])-bRe1;
-          const Four ni=(ti[j]*re[j]+tr[j]*im[j])-bIm1;
-          nr.to(motion.re+at);ni.to(motion.im+at);
+      for(int j=0;j<size;++j){
+        const int at=planeStart[j]+k;
+        re[j].to(motion.re+at);im[j].to(motion.im+at);
+      }
+    }
+    for(;k<kEnd;++k){
+      float re[size],im[size],tr[size],ti[size];
+      for(int j=0;j<size;++j){
+        const int at=planeStart[j]+k;
+        re[j]=motion.re[at];im[j]=motion.im[at];
+        tr[j]=v.turnRe[at];ti[j]=v.turnIm[at];
+      }
+      const float br=v.bridge[k],cr=v.couplingRe[k],ci=v.couplingIm[k];
+      const bool doTen=hasLong&&k<longitudinal;
+      const float tenW=doTen?v.tension[k]:0.f,slpW=(hasLongModes&&doTen)?v.slope[k]:0.f;
+      for(int s=0;s<frames;++s){
+        if constexpr(hasLong){
+          if(doTen){
+            tenAcc[s]+=tenW*(re[0]*re[0]-im[0]*im[0]);
+            if constexpr(hasLongModes)slopeBuf[s][k]=slpW*im[0];
+          }
         }
-      };
-      for(;k+8<=kEnd;k+=8){step4(k,low0,low1);step4(k+4,high0,high1);}
-      float tail0[8],tail1[8];int tailCount=0;
-      if(k+4<=kEnd){
-        const Four a=advanceModes<size,true,false>(v,motion,0,k,static_cast<const Four*>(nullptr));
-        const Four b=advanceModes<size,true,false>(v,motion,0,k,static_cast<const Four*>(nullptr));
-        a.to(tail0);b.to(tail1);tailCount=4;k+=4;
+        float sumRe=re[0],sumIm=im[0];
+        for(int j=1;j<size;++j){sumRe+=re[j];sumIm+=im[j];}
+        tailAcc[s]+=br*sumIm;
+        const float bRe=cr*sumRe-ci*sumIm,bIm=cr*sumIm+ci*sumRe;
+        for(int j=0;j<size;++j){
+          const float nr=(tr[j]*re[j]-ti[j]*im[j])-bRe;
+          const float ni=(ti[j]*re[j]+tr[j]*im[j])-bIm;
+          re[j]=nr;im[j]=ni;
+        }
       }
-      for(;k<kEnd;++k){
-        tail0[tailCount]=advanceModes<size,true,false>(v,motion,0,k,static_cast<const float*>(nullptr));
-        tail1[tailCount]=advanceModes<size,true,false>(v,motion,0,k,static_cast<const float*>(nullptr));
-        ++tailCount;
+      for(int j=0;j<size;++j){
+        const int at=planeStart[j]+k;
+        motion.re[at]=re[j];motion.im[at]=im[j];
       }
-      float rest0=0,rest1=0;
-      for(int j=0;j<tailCount;++j){const float b=v.bridge[kEnd-tailCount+j];rest0+=b*tail0[j];rest1+=b*tail1[j];}
-      out[s]=((low0[0]+low0[1])+(low0[2]+low0[3]))+((high0[0]+high0[1])+(high0[2]+high0[3]))+rest0;
-      out[s+1]=((low1[0]+low1[1])+(low1[2]+low1[3]))+((high1[0]+high1[1])+(high1[2]+high1[3]))+rest1;
     }
-    if(s<frames){
-      Four low=Four::all(0),high=Four::all(0);
-      float tail[8];int tailCount=0,k=0;
-      for(;k+8<=kEnd;k+=8){
-        const Four a=advanceModes<size,true,false>(v,motion,0,k,static_cast<const Four*>(nullptr));
-        const Four b=advanceModes<size,true,false>(v,motion,0,k+4,static_cast<const Four*>(nullptr));
-        low=Four::mulAdd(low,Four::at(v.bridge+k),a);
-        high=Four::mulAdd(high,Four::at(v.bridge+k+4),b);
+    if constexpr(hasLongModes){
+      for(int s=0;s<frames;++s){
+        float extra=0.f;
+        const float* sl=slopeBuf[s];
+        for(int m=1;m<=v.longModes;++m){
+          float a=.5f*dot(sl,sl+m,longitudinal-m);
+          for(int j=std::max(0,m-1-longitudinal),last=std::min(m-2,longitudinal-1);j<=last;++j)a+=.25f*sl[j]*sl[m-2-j];
+          const float y=v.longA1[m-1]*motion.longY1[m-1]+v.longA2[m-1]*motion.longY2[m-1]+v.longGain[m-1]*a;
+          motion.longY2[m-1]=motion.longY1[m-1];motion.longY1[m-1]=y;
+          extra+=v.longForce*((m&1)?y-a:a-y);
+        }
+        tenAcc[s]+=extra;
       }
-      if(k+4<=kEnd){
-        const Four a=advanceModes<size,true,false>(v,motion,0,k,static_cast<const Four*>(nullptr));
-        a.to(tail+tailCount);tailCount+=4;k+=4;
-      }
-      for(;k<kEnd;++k)tail[tailCount++]=advanceModes<size,true,false>(v,motion,0,k,static_cast<const float*>(nullptr));
-      float rest=0;for(int j=0;j<tailCount;++j)rest+=v.bridge[kEnd-tailCount+j]*tail[j];
-      out[s]=((low[0]+low[1])+(low[2]+low[3]))+((high[0]+high[1])+(high[2]+high[3]))+rest;
     }
+    if constexpr(hasLong)for(int s=0;s<frames;++s)
+      out[s]=(((acc[s][0]+acc[s][1])+(acc[s][2]+acc[s][3]))+tailAcc[s])+v.longScale*tenAcc[s];
+    else for(int s=0;s<frames;++s)
+      out[s]=((acc[s][0]+acc[s][1])+(acc[s][2]+acc[s][3]))+tailAcc[s];
+  }
+  template<int size>
+  static void runUnisonComplex2(const Voice& v,StringMotion& motion,int kEnd,int longitudinal,float* out,int frames) noexcept {
+    if(longitudinal<=0)runUnisonComplex2Impl<size,false,false>(v,motion,kEnd,0,out,frames);
+    else if(v.longModes<=0)runUnisonComplex2Impl<size,true,false>(v,motion,kEnd,longitudinal,out,frames);
+    else runUnisonComplex2Impl<size,true,true>(v,motion,kEnd,longitudinal,out,frames);
   }
   template<bool forcing,int strings> void play(const Voice& v,StringMotion& motion,const float (*forceIn)[chunk],float* out,int frames) noexcept {
     const int n=v.sounding,apart=std::min(n,v.apart),across=std::min(n,v.across);
@@ -3106,27 +3060,7 @@ struct Piano::Impl {
         const int start0=twoPoleStart0(v),startA=twoPoleStartAcross(v,across);
         const int cplxEnd=strings>1?apart:std::min(start0,longitudinal);
         constexpr int size=strings>1?strings:1;
-        if(longitudinal<=0)runUnisonComplex2<size>(v,motion,cplxEnd,out,frames);
-        else for(int s=0;s<frames;++s){
-          const float along=longitudinalForce(v,motion.re,motion.im,motion.longY1,motion.longY2,longitudinal);
-          Four low=Four::all(0),high=Four::all(0);
-          float tail[8];int tailCount=0,k=0;
-          if(cplxEnd>0){
-            for(;k+8<=cplxEnd;k+=8){
-              const Four a=advanceModes<size,true,false>(v,motion,0,k,static_cast<const Four*>(nullptr));
-              const Four b=advanceModes<size,true,false>(v,motion,0,k+4,static_cast<const Four*>(nullptr));
-              low+=Four::at(v.bridge+k)*a;high+=Four::at(v.bridge+k+4)*b;
-            }
-            if(k+4<=cplxEnd){
-              const Four a=advanceModes<size,true,false>(v,motion,0,k,static_cast<const Four*>(nullptr));
-              a.to(tail+tailCount);tailCount+=4;k+=4;
-            }
-            for(;k<cplxEnd;++k)tail[tailCount++]=advanceModes<size,true,false>(v,motion,0,k,static_cast<const float*>(nullptr));
-          }
-          float rest=0;for(int j=0;j<tailCount;++j)rest+=v.bridge[cplxEnd-tailCount+j]*tail[j];
-          const float pull=((low[0]+low[1])+(low[2]+low[3]))+((high[0]+high[1])+(high[2]+high[3]))+rest;
-          out[s]=pull+v.longScale*along;
-        }
+        runUnisonComplex2<size>(v,motion,cplxEnd,longitudinal,out,frames);
         runComplex1<true>(v,motion,0,cplxEnd,start0,1.f,out,frames);
         runTwoPole(v,motion,0,start0,n,1.f,out,frames);
         for(int plane=3;plane<3+strings;++plane){
@@ -3618,7 +3552,8 @@ struct Piano::Impl {
     const double lid=clamp(controls.lid,0,1);
     const double at=lid*(lidStops-1);const int stop=std::min(lidStops-2,static_cast<int>(at));const double between=at-stop;
     for(int out=0;out<outs;++out){std::memset(outGoal[out],0,sizeof(outGoal[out]));tapCount[out]=tapBesideCount[out]=0;
-      for(int z=0;z<hfZones;++z)hfFdnGain[out][z]=0;}
+      for(int z=0;z<hfZones;++z)hfFdnGain[out][z]=0;
+      std::memset(hfWeightedSign[out],0,sizeof(hfWeightedSign[out]));}
     for(int mic=0;mic<micCount;++mic){
       const MicSpec& spec=t.mic[mic];
       // Every microphone hears the piano as loud as the close pair at the
@@ -3681,8 +3616,14 @@ struct Piano::Impl {
             setAir(2,t.airLid[stop][mic][cIn][p],gain*spec.lid*(1-between));
             setAir(3,t.airLid[stop+1][mic][cIn][p],gain*spec.lid*between);
           }
-          for(int z=0;z<hfZones;++z)
-            hfFdnGain[out][z]=static_cast<float>(zoneWeightSq[z]>0?std::sqrt(zoneDirectSq[z]/zoneWeightSq[z]):0.);
+          for(int z=0;z<hfZones;++z){
+            const float zg=static_cast<float>(zoneWeightSq[z]>0?std::sqrt(zoneDirectSq[z]/zoneWeightSq[z]):0.);
+            hfFdnGain[out][z]=zg;
+            for(int k=0;k<hfLinesPerZone;++k){
+              const int lk=z*hfLinesPerZone+k;
+              hfWeightedSign[out][lk]=zg*hfSigns[out][lk];
+            }
+          }
         }
       }
     }
@@ -4870,19 +4811,14 @@ struct Piano::Impl {
       }
       for(int oi=0;oi<outCount;++oi){
         const int out=activeOuts[oi];
+        const float* ws=hfWeightedSign[out];
         float total=0;
-        #pragma unroll
-        for(int z=0;z<hfZones;++z){
-          float zSum=0;const int o=z*hfLinesPerZone;
-          #pragma unroll
-          for(int k=0;k<hfLinesPerZone;++k)zSum+=hfSigns[out][o+k]*hfBack[o+k];
-          total+=hfFdnGain[out][z]*zSum;
-        }
+        for(int k=0;k<hfLines;++k)total+=ws[k]*hfBack[k];
         path.pressure[out][s]=hfPowerNorm*total;
       }
     }
-    // Stage 2 (mode-outer SIMD): keep mode state and weights register-resident
-    // across all `frames` samples of the chunk, then sum horizontal lanes once.
+    // Stage 2 (mode-outer SIMD): pre-accumulate modal excitations per chunk
+    // group so inner mode recurrence has zero branches or pointer chases.
     Four acc[outs][chunk]{};
     float tailAcc[outs][chunk]{};
     int k=0;
@@ -4891,10 +4827,26 @@ struct Piano::Impl {
       Four re1=Four::at(path.boardRe+k+4),im1=Four::at(path.boardIm+k+4);
       const Four tr0=Four::at(boardTurnRe+k),ti0=Four::at(boardTurnIm+k);
       const Four tr1=Four::at(boardTurnRe+k+4),ti1=Four::at(boardTurnIm+k+4);
-      Four inW0[2*points+1]{},inW1[2*points+1]{};
-      for(int j=0;j<pushCount;++j){
-        inW0[j]=Four::at(pushIn[j]+k);
-        inW1[j]=Four::at(pushIn[j]+k+4);
+      Four in0Buf[chunk]{},in1Buf[chunk]{};
+      int j=0;
+      for(;j+1<pushCount;j+=2){
+        const Four w0a=Four::at(pushIn[j]+k),w1a=Four::at(pushIn[j]+k+4);
+        const Four w0b=Four::at(pushIn[j+1]+k),w1b=Four::at(pushIn[j+1]+k+4);
+        const float* va=pushVal[j],*vb=pushVal[j+1];
+        for(int s=0;s<frames;++s){
+          const Four fva=Four::all(va[s]),fvb=Four::all(vb[s]);
+          in0Buf[s]=Four::mulAdd(Four::mulAdd(in0Buf[s],w0a,fva),w0b,fvb);
+          in1Buf[s]=Four::mulAdd(Four::mulAdd(in1Buf[s],w1a,fva),w1b,fvb);
+        }
+      }
+      if(j<pushCount){
+        const Four w0=Four::at(pushIn[j]+k),w1=Four::at(pushIn[j]+k+4);
+        const float* va=pushVal[j];
+        for(int s=0;s<frames;++s){
+          const Four fva=Four::all(va[s]);
+          in0Buf[s]=Four::mulAdd(in0Buf[s],w0,fva);
+          in1Buf[s]=Four::mulAdd(in1Buf[s],w1,fva);
+        }
       }
       Four oRe0[outs]{},oIm0[outs]{},oRe1[outs]{},oIm1[outs]{};
       for(int oi=0;oi<outCount;++oi){
@@ -4905,17 +4857,8 @@ struct Piano::Impl {
         oIm1[oi]=Four::at(outNow[out][1]+k+4);
       }
       for(int s=0;s<frames;++s){
-        Four in0=Four::all(0),in1=Four::all(0);
-        for(int j=0;j<pushCount;++j){
-          const float fval=pushVal[j][s];
-          if(fval!=0.f){
-            const Four fv=Four::all(fval);
-            in0=Four::mulAdd(in0,inW0[j],fv);
-            in1=Four::mulAdd(in1,inW1[j],fv);
-          }
-        }
-        const Four nRe0=tr0*re0-ti0*im0+in0;im0=ti0*re0+tr0*im0;re0=nRe0;
-        const Four nRe1=tr1*re1-ti1*im1+in1;im1=ti1*re1+tr1*im1;re1=nRe1;
+        const Four nRe0=tr0*re0-ti0*im0+in0Buf[s];im0=ti0*re0+tr0*im0;re0=nRe0;
+        const Four nRe1=tr1*re1-ti1*im1+in1Buf[s];im1=ti1*re1+tr1*im1;re1=nRe1;
         for(int oi=0;oi<outCount;++oi){
           Four a=Four::mulAdd(acc[oi][s],oRe0[oi],re0);
           a=Four::mulAdd(a,oIm0[oi],im0);
@@ -4929,8 +4872,12 @@ struct Piano::Impl {
     if(k+4<=modes){
       Four re0=Four::at(path.boardRe+k),im0=Four::at(path.boardIm+k);
       const Four tr0=Four::at(boardTurnRe+k),ti0=Four::at(boardTurnIm+k);
-      Four inW0[2*points+1]{};
-      for(int j=0;j<pushCount;++j)inW0[j]=Four::at(pushIn[j]+k);
+      Four in0Buf[chunk]{};
+      for(int j=0;j<pushCount;++j){
+        const Four w0=Four::at(pushIn[j]+k);
+        const float* va=pushVal[j];
+        for(int s=0;s<frames;++s)in0Buf[s]=Four::mulAdd(in0Buf[s],w0,Four::all(va[s]));
+      }
       Four oRe0[outs]{},oIm0[outs]{};
       for(int oi=0;oi<outCount;++oi){
         const int out=activeOuts[oi];
@@ -4938,12 +4885,7 @@ struct Piano::Impl {
         oIm0[oi]=Four::at(outNow[out][1]+k);
       }
       for(int s=0;s<frames;++s){
-        Four in0=Four::all(0);
-        for(int j=0;j<pushCount;++j){
-          const float fval=pushVal[j][s];
-          if(fval!=0.f)in0=Four::mulAdd(in0,inW0[j],Four::all(fval));
-        }
-        const Four nRe0=tr0*re0-ti0*im0+in0;im0=ti0*re0+tr0*im0;re0=nRe0;
+        const Four nRe0=tr0*re0-ti0*im0+in0Buf[s];im0=ti0*re0+tr0*im0;re0=nRe0;
         for(int oi=0;oi<outCount;++oi){
           Four a=Four::mulAdd(acc[oi][s],oRe0[oi],re0);
           acc[oi][s]=Four::mulAdd(a,oIm0[oi],im0);
@@ -4988,6 +4930,12 @@ struct Piano::Impl {
   }
   void addAirArrivals(Radiation& path,int out,int frames) const noexcept {
     float* pressure=path.pressure[out];
+    const auto mulAddSlice=[](float* dst,const float* src,float g,int count) noexcept {
+      const Four gv=Four::all(g);
+      int s=0;
+      for(;s+4<=count;s+=4)Four::mulAdd(Four::at(dst+s),gv,Four::at(src+s)).to(dst+s);
+      for(;s<count;++s)dst[s]+=g*src[s];
+    };
     for(int p=0;p<points;++p){
       for(const AirTap& tap:airTaps[out][p]){
         if(tap.gain==0)continue;
@@ -4995,18 +4943,25 @@ struct Piano::Impl {
         if(read<0)read+=airSpan;
         const float* line=airRing[p];
         const int first=std::min(frames,airSpan-read);
-        for(int s=0;s<first;++s)pressure[s]+=tap.gain*line[read+s];
-        for(int s=first;s<frames;++s)pressure[s]+=tap.gain*line[s-first];
+        mulAddSlice(pressure,line+read,tap.gain,first);
+        if(first<frames)mulAddSlice(pressure+first,line,tap.gain,frames-first);
       }
     }
   }
   template<bool roomPickup>
   void addArrivals(Radiation& path,int out,int frames) noexcept {
+    (void)sizeof(roomPickup);
     float* pressure=path.pressure[out];
     float lfBuf[chunk]{};
     const int count=tapCount[out];
     const Tap* arrivals=taps[out];
     const float* lfPt=lfPointNow[out];
+    const auto mulAddSlice=[](float* dst,const float* src,float g,int n) noexcept {
+      const Four gv=Four::all(g);
+      int s=0;
+      for(;s+4<=n;s+=4)Four::mulAdd(Four::at(dst+s),gv,Four::at(src+s)).to(dst+s);
+      for(;s<n;++s)dst[s]+=g*src[s];
+    };
     for(int k=0;k<count;++k){
       const Tap& tap=arrivals[k];
       int read=lineAt-tap.delay;
@@ -5015,15 +4970,12 @@ struct Piano::Impl {
       const float* struckLine=path.lineStruck[tap.point];
       const float g=tap.gain,lg=g*lfPt[tap.point];
       const int first=std::min(frames,lineSpan-read);
-      const auto accumulate=[&](int off,int srcOff,int size){
-        for(int s=0;s<size;++s){
-          if constexpr(roomPickup){const float arrival=g*line[srcOff+s];pressure[off+s]+=arrival;}
-          else pressure[off+s]+=g*line[srcOff+s];
-        }
-        if(lg!=0.f)for(int s=0;s<size;++s)lfBuf[off+s]+=lg*struckLine[srcOff+s];
-      };
-      accumulate(0,read,first);
-      if(first<frames)accumulate(first,0,frames-first);
+      mulAddSlice(pressure,line+read,g,first);
+      if(first<frames)mulAddSlice(pressure+first,line,g,frames-first);
+      if(lg!=0.f){
+        mulAddSlice(lfBuf,struckLine+read,lg,first);
+        if(first<frames)mulAddSlice(lfBuf+first,struckLine,lg,frames-first);
+      }
     }
     const int besideCount=tapBesideCount[out];
     const Tap* beside=tapsBeside[out];
@@ -5033,14 +4985,8 @@ struct Piano::Impl {
       if(read<0)read+=lineSpan;
       const float* line=path.lineBeside[tap.point];
       const int first=std::min(frames,lineSpan-read);
-      for(int s=0;s<first;++s){
-        if constexpr(roomPickup){const float arrival=tap.gain*line[read+s];pressure[s]+=arrival;}
-        else pressure[s]+=tap.gain*line[read+s];
-      }
-      for(int s=first;s<frames;++s){
-        if constexpr(roomPickup){const float arrival=tap.gain*line[s-first];pressure[s]+=arrival;}
-        else pressure[s]+=tap.gain*line[s-first];
-      }
+      mulAddSlice(pressure,line+read,tap.gain,first);
+      if(first<frames)mulAddSlice(pressure+first,line,tap.gain,frames-first);
     }
     Biquad& lHp=path.lfHp[out],&lLp=path.lfLp[out];
     bool hasLf=(lHp.z1!=0||lHp.z2!=0||lLp.z1!=0||lLp.z2!=0);
