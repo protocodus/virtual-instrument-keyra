@@ -308,7 +308,7 @@ constexpr double hfLoss=.017;           // HF FDN loss factor at Soundboard = .5
 // middle of the keyboard held 5 to 9 dB less in the 4 kHz octave than the
 // Salamander grand's forte notes; at 12 kHz the bass held more between its
 // partials than they do.
-constexpr double radiationCorner=6000;
+constexpr double radiationCorner=7200;
 constexpr double patchRadius=.5;        // m: what radiates about the bridge above the modes
 // A note holds two knocks under its fundamental, read on the Salamander
 // grand where the fundamental leaves room for them.
@@ -748,9 +748,9 @@ void designStrings(Tables& t,int body) noexcept {
     // grand's), because the long memory also makes the felt act stiffer,
     // which its soft blows need. Set against those recordings.
     const double belowMiddle=std::max(fromMiddle,-24.);
-    // Upper-mid relaxation hump around C#5 softens 2-8 kHz attack glare while preserving C3-B3 and tapering out past C5 toward the 6 us grand treble floor.
+    // Upper-mid relaxation hump around C#5 softens 2-8 kHz attack glare while preserving attack bite and tapering out past C5 toward the 6 us grand treble floor.
     const double midWarm=1.+(d.upright?.28*std::exp(-.5*std::pow((i-52.)/9.,2.))
-                                    :.30*std::exp(-.5*std::pow((i-50.)/10.,2.))*clamp((62.-i)/12.,0.,1.));
+                                    :.14*std::exp(-.5*std::pow((i-50.)/10.,2.))*clamp((62.-i)/12.,0.,1.));
     const double aboveC5=std::max(0.,i-51.);
     const double uprightBassTau=d.upright?1.-.03*clamp((12-i)/12.,0.,1.):1.;
     k.hammerTau=d.hammerTauScale*uprightBassTau*(d.upright?2.6e-4*std::exp((fromMiddle>0?-.045:-.020)*fromMiddle)
@@ -760,14 +760,10 @@ void designStrings(Tables& t,int body) noexcept {
     // The compression at which the felt begins to stiffen onto its wooden
     // core: thinner felt up the scale, so sooner. 2.28.0's, which the
     // upright and the practice felt keep, is 0.68 mm at middle C and 0.75 mm
-    // at C7, which a loud blow passes (0.8 to 0.9 mm). The grand's is 1.0 mm
-    // at middle C and 0.85 mm at C7, and 2.28.0's 1.45 mm at C2: with the
-    // memory above and 2.28.0's core the Salamander's C4 to F#6 stood 5.2
-    // and 4.2 dB over the recordings from 4 to 8 and 8 to 16 kHz, and a
-    // 1.3 mm core at middle C (1.7 mm at C2) cost C3 to B3 1.4 dB of partial
-    // level at the middle layers. Set against those recordings.
+    // at C7, which a loud blow passes (0.8 to 0.9 mm). The grand's is 0.96 mm
+    // at middle C and 0.88 mm at C7, and 2.28.0's 1.45 mm at C2.
     k.feltCore=throughThree(i,1.45e-3,.68e-3,.75e-3);
-    k.hammerCore=d.upright?k.feltCore:throughThree(i,1.45e-3,1.0e-3,.95e-3);
+    k.hammerCore=d.upright?k.feltCore:throughThree(i,1.45e-3,.96e-3,.88e-3);
     k.strike=clamp(throughThree(i,d.strike,d.strike,.0625),.05,.125);
     // Nor does the top keep it: from A6 the rise fades to none at C8 (2.24.0,
     // the owner's choice by ear against the recording). With the whole rise
@@ -780,7 +776,7 @@ void designStrings(Tables& t,int body) noexcept {
     // fundamental adds, hardly anything in the long bass strings; and a
     // term with the square of frequency, which only the top partials feel.
     // The first two were fitted, with the bridge as it was to 2.9.0, to how
-    // twelve Steinway notes die away over six seconds, whole and at their
+    // twelve grand notes die away over six seconds, whole and at their
     // fundamental (Tools/compare_model_notes.py).
     // The top strings lose more: 0.75 a second more from D7 up, faded in
     // from E6, fitted on that bridge to how the Salamander's C7, F#7 and C8
@@ -788,9 +784,9 @@ void designStrings(Tables& t,int body) noexcept {
     // bridge and board below.
     const double trebleCurve=clamp((i-64)/23.,0,1);
     const double acrossWeight=d.upright?0.:clamp((d.acrossScale-.88)/.20,0.,1.);
-    const double altoTrebleLoss=d.upright?0.:(.06*acrossWeight*std::exp(-.5*std::pow((i-53.)/6.0,2.))+.035*std::exp(-.5*std::pow((i-67.)/4.5,2.)));
+    const double altoTrebleLoss=d.upright?0.:(.03*acrossWeight*std::exp(-.5*std::pow((i-53.)/6.0,2.))+.015*std::exp(-.5*std::pow((i-67.)/4.5,2.)));
     const double uprightMid=d.upright?clamp((i-26)/10.,0.,1.)*clamp((62-i)/10.,0.,1.):0.;
-    k.loss1=d.stringLossScale*(1.+.06*uprightMid)*(.12*std::exp(.013*i)+1.55*std::pow(trebleCurve,1.35)+altoTrebleLoss);
+    k.loss1=d.stringLossScale*(1.+.06*uprightMid)*(.12*std::exp(.013*i)+1.55*std::pow(trebleCurve,1.50)+altoTrebleLoss);
     k.loss2=d.stringLossScale*.72*(1.+.06*uprightMid)*(.08+.42*clamp((i-12)/40.,0,1));
     // Gentle top-octave quadratic HF loss (C6-C8 on grands, independent of stringLossScale) lets H2 decay into a clean crystalline fundamental bell (measured on Salamander C6-C8).
     k.loss3=1.2e-9*(d.upright?1.:mix(1.,2.2,clamp((i-63.)/24.,0.,1.)));
@@ -1605,6 +1601,7 @@ struct Piano::Impl {
   float bankUpEnd[keyCount*bankUpperSlots]{};
   bool bankUpperActive[keyCount]{};
   float damperOn[keyCount]{};   // each damper's own weight on its strings, 0 off to 1
+  float seatStepKey[keyCount]{},liftStepVal=0.f;
   bool bankAwake[keyCount]{};float bankEnergy[keyCount]{};
   bool pedalKnown=false;     // setPedal() has said where the pedal stands since reset()
   // This strike's share of the hammer's play (strikeTiltSpread).
@@ -3505,10 +3502,11 @@ struct Piano::Impl {
       // and gently broaden the 420-1050 Hz transition band while tapering above
       // 1.05 kHz, conserving per-mode impulse energy.
       const double f2=hertz*hertz,f4=f2*f2,bodyScale=t.design.upright?0.:1.;
+      const double qScale=t.design.upright?0.:(t.modeLoss[0]<.0285?1.:.55);
       const double lfBoost=bodyScale*.23*(f4/(f4+60.*60.*60.*60.))/(1.+f4/(135.*135.*135.*135.));
-      const double sparseFill=bodyScale*.06*(f4/(f4+100.*100.*100.*100.))/(1.+f4/(210.*210.*210.*210.));
-      const double midSmooth=bodyScale*.14*(f4/(f4+420.*420.*420.*420.))/(1.+f4/(1050.*1050.*1050.*1050.));
-      const double g=std::exp(-pi*hertz*t.modeLoss[k]*lossScale*(1.+lfBoost+sparseFill+midSmooth)/sampleRate);
+      const double lowMidSmooth=qScale*.48*(f4/(f4+135.*135.*135.*135.))/(1.+f4/(450.*450.*450.*450.));
+      const double midSmooth=qScale*.18*(f4/(f4+420.*420.*420.*420.))/(1.+f4/(950.*950.*950.*950.));
+      const double g=std::exp(-pi*hertz*t.modeLoss[k]*lossScale*(1.+lfBoost+lowMidSmooth+midSmooth)/sampleRate);
       const double denom=1.-gOrig*gOrig;
       const double energyNorm=denom>1e-12?std::sqrt((1.-g*g)/denom):1.;
       boardTurnRe[k]=static_cast<float>(std::cos(w)*g);boardTurnIm[k]=static_cast<float>(std::sin(w)*g);
@@ -3972,6 +3970,12 @@ struct Piano::Impl {
     for(Radiation& path:radiation)for(int m=0;m<micCount;++m)for(auto& c:path.circuit[m])
       designCircuit(c,m,table->micDistance[m],table->mic[m].cardioid,std::sqrt(table->micLevel[micClose]/table->micLevel[m]),sampleRate);
     tuneBoard();tuneBank();mixMics();snapMix();
+    liftStepVal=static_cast<float>(std::min(1.,chunk/(.015*sampleRate)));
+    for(int i=0;i<keyCount;++i){
+      const double seatU=clamp(i/static_cast<double>(std::max(1,table->design.undamped)),0.,1.);
+      const double seatSec=table->design.upright?mix(.044,.014,seatU):mix(.036,.010,seatU);
+      seatStepKey[i]=static_cast<float>(std::min(1.,chunk/(seatSec*sampleRate)));
+    }
     // Each piano stands with its microphones in its own place in the room.
     roomSized=-1;sizeRoom(false);
   }
@@ -4006,13 +4010,11 @@ struct Piano::Impl {
     }
     // Dampers lift briskly (~15 ms), while heavy bass strings settle under
     // falling felt slower than the treble.
-    const float liftStep=static_cast<float>(std::min(1.,chunk/(.015*sampleRate)));
+    const float liftStep=liftStepVal;
     constexpr float still=1e-18f;
     bool sounding=false;
     for(int i=0;i<keyCount;++i){
-      const double seatU=clamp(i/static_cast<double>(std::max(1,table->design.undamped)),0.,1.);
-      const double seatSec=table->design.upright?mix(.040,.015,seatU):mix(.032,.012,seatU);
-      const float seatStep=static_cast<float>(std::min(1.,chunk/(seatSec*sampleRate)));
+      const float seatStep=seatStepKey[i];
       const float goal=damperGoal(i);
       Voice& v=voices[i];
       if(v.active){
@@ -4224,7 +4226,7 @@ struct Piano::Impl {
         if(!leaned){std::memset(leans,0,sizeof(leans));std::memset(agraffeLeans,0,sizeof(agraffeLeans));leaned=true;}
         int place;float share;placeOf(i,place,share);
         const double capoW=clamp((i-capoFrom+3)/6.,0,1),agraffeW=1-capoW;
-        const float capoArm=static_cast<float>(knockArm*capoW),agraffeArm=static_cast<float>(clamp((i-4)/24.,.25,1.)*.18*knockArm*agraffeW);
+        const float capoArm=static_cast<float>(knockArm*capoW),agraffeArm=static_cast<float>(clamp((i-4)/24.,.25,1.)*.13*knockArm*agraffeW);
         for(int s=0;s<frames;++s){const float lean=near*v.force[3][s];
           const double s64=share,lean64=lean;
           blowAt[place][s]+=(1.-s64)*lean64;blowAt[place+1][s]+=s64*lean64;
@@ -4483,7 +4485,8 @@ struct Piano::Impl {
         else if(catchIn[i]>=0){lands=catchIn[i];catchIn[i]=-1;}
         if(lands==frames&&state[0]==0&&state[1]==0&&state[2]==0&&state[3]==0)continue;
         const double pole=casePole;int place;float share;placeOf(i,place,share);
-        const float whole=static_cast<float>(keybedShare*table->design.caseArm),own=static_cast<float>(table->design.caseArm)-whole;
+        const float trebleCatch=static_cast<float>(mix(1.,.62,clamp((i-48.)/36.,0.,1.)));
+        const float whole=trebleCatch*static_cast<float>(keybedShare*table->design.caseArm),own=static_cast<float>(table->design.caseArm)-whole;
         const float b=share*own,a=own-b;
         for(int s=0;s<frames;++s){
           state[0]+=pole*((s==lands?catchPush[i]:0)-state[0]);

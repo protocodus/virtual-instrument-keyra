@@ -1643,6 +1643,24 @@ int main(){
       }
     }
   }
+  {
+    // Phase 1 sound-making refinements: smoothed Concert Grand low-mid board
+    // response, crisp treble air, tapered treble keybed thump, and register-ordered dampers.
+    Controls c=bare();c.body=Body::concertGrand;c.mechanics=0;
+    b.start(c);piano.holdDamper(keyOf(89),true);piano.strike(keyOf(89),.75f);b.run(.25);
+    const double hiAir=b.take.above(6400,0,.08);
+    check(b.take.finite()&&hiAir>-55.,"Concert Grand F6 keeps clean >6.4 kHz air on attack");
+    b.start(c);piano.strike(keyOf(96),.8f);b.run(.15);
+    const double c7Low=b.take.db(0,.08)-b.take.above(280,0,.08);
+    check(b.take.finite()&&c7Low<25.,"Concert Grand C7 keeps low-mid keybed rim thump bounded");
+    const auto dampDrop=[&](int midi){
+      b.start(c);piano.holdDamper(keyOf(midi),true);piano.strike(keyOf(midi),.7f);b.run(.25);
+      piano.holdDamper(keyOf(midi),false);b.run(.15);
+      return b.take.db(.05,.20)-b.take.db(.28,.38);
+    };
+    const double a1Drop=dampDrop(33),f5Drop=dampDrop(77);
+    check(f5Drop>a1Drop,"treble dampers seat more briskly than bass dampers");
+  }
   std::cout<<"piano_model_failures="<<failures<<'\n';
   return failures?1:0;
 }
