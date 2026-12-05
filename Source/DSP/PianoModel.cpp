@@ -4170,8 +4170,14 @@ struct Piano::Impl {
     }
     while(contactSpan>0&&!contacts[contactSpan-1].active&&!contacts[contactSpan-1].attackLeft)--contactSpan;
     for(int p=0;p<points;++p){struck[p][0]=bridged[p][0]=struckHf[p][0]=knocks[p];knocks[p]=0;}
-    for(int j=0;j<stemCount;++j){std::memcpy(stemStruck[activeStems[j]],struck,sizeof(struck));
-      std::memcpy(stemStruckHf[activeStems[j]],struckHf,sizeof(struckHf));}
+    bool stemDiverged[micCount]{};
+    for(int j=0;j<stemCount;++j){const int m=activeStems[j];
+      stemDiverged[m]=!sameBoard[m]||!mixHeard[m];
+      if(stemDiverged[m]){
+        std::memcpy(stemStruck[m],struck,sizeof(struck));
+        std::memcpy(stemStruckHf[m],struckHf,sizeof(struckHf));
+      }
+    }
     double blowAt[points][chunk]{};
     // What reaches the board's edge at each of its places, and last at all
     // of them alike: the blows' lean on the capo bar and the caught hammers.
@@ -4267,15 +4273,22 @@ struct Piano::Impl {
       }
       const float hfMix=i>=bridgeSnapFrom?(v.pointMix<.5f?0.f:1.f):v.pointMix;
       const float pulled=pull[i]<0?voicing[i]:pull[i],b=hfMix*pulled,a=pulled-b;
-      for(int s=0;s<frames;++s){struck[v.point][s]+=a*each[s];struck[v.point+1][s]+=b*each[s];
-        struckHf[v.point][s]+=a*each[s];struckHf[v.point+1][s]+=b*each[s];}
       for(int j=0;j<stemCount;++j){
         const int mic=activeStems[j];
-        const float fixed=pull[i]<0?stemVoicing[mic][i]:pull[i],high=hfMix*fixed,low=fixed-high;
+        const float fixed=pull[i]<0?stemVoicing[mic][i]:pull[i];
+        if(!stemDiverged[mic]&&fixed==pulled)continue;
+        if(!stemDiverged[mic]){
+          std::memcpy(stemStruck[mic],struck,sizeof(struck));
+          std::memcpy(stemStruckHf[mic],struckHf,sizeof(struckHf));
+          stemDiverged[mic]=true;
+        }
+        const float high=hfMix*fixed,low=fixed-high;
         auto& force=stemStruck[mic];auto& forceHf=stemStruckHf[mic];
         for(int s=0;s<frames;++s){force[v.point][s]+=low*each[s];force[v.point+1][s]+=high*each[s];
           forceHf[v.point][s]+=low*each[s];forceHf[v.point+1][s]+=high*each[s];}
       }
+      for(int s=0;s<frames;++s){struck[v.point][s]+=a*each[s];struck[v.point+1][s]+=b*each[s];
+        struckHf[v.point][s]+=a*each[s];struckHf[v.point+1][s]+=b*each[s];}
       const float standing=pull[i]<0?standardVoicing[i]:pull[i],bs=v.pointMix*standing,as=standing-bs;
       const double give=bridgeGive(v.pointMix);
       const double crossed=crossGive(v.point,v.pointMix),plate=give-crossed*crossOut,lows=crossed*crossIn;
@@ -4312,10 +4325,18 @@ struct Piano::Impl {
         for(int s=0;s<count;++s){force[v.point][s]+=low*each[s];force[v.point+1][s]+=high*each[s];
           forceHf[v.point][s]+=low*each[s];forceHf[v.point+1][s]+=high*each[s];}
       };
-      add(struck,struckHf,measured?pullAttackChange[c.key]:voicing[c.key]*mixAttackChange[c.key]);
+      const float mixChange=measured?pullAttackChange[c.key]:voicing[c.key]*mixAttackChange[c.key];
       for(int j=0;j<stemCount;++j){const int mic=activeStems[j];
-        add(stemStruck[mic],stemStruckHf[mic],measured?pullAttackChange[c.key]:stemVoicing[mic][c.key]*attackVoicing[mic][c.key].change);
+        const float stemChange=measured?pullAttackChange[c.key]:stemVoicing[mic][c.key]*attackVoicing[mic][c.key].change;
+        if(!stemDiverged[mic]&&stemChange==mixChange)continue;
+        if(!stemDiverged[mic]){
+          std::memcpy(stemStruck[mic],struck,sizeof(struck));
+          std::memcpy(stemStruckHf[mic],struckHf,sizeof(struckHf));
+          stemDiverged[mic]=true;
+        }
+        add(stemStruck[mic],stemStruckHf[mic],stemChange);
       }
+      add(struck,struckHf,mixChange);
     }
     if(frameRings){std::memset(rim,0,sizeof(rim));rimmed=true;
       if(!leaned){std::memset(leans,0,sizeof(leans));std::memset(agraffeLeans,0,sizeof(agraffeLeans));}
@@ -4656,9 +4677,7 @@ struct Piano::Impl {
     }
     boardPressure(mixRadiation,0,micCount,struck,struckHf,answered,answeredHf,rim,rimmed,mixHeard,frames);
     for(int m=0;m<micCount;++m){
-      sameBoard[m]=sameBoard[m]&&stemHeard[m]&&mixHeard[m]
-          &&std::memcmp(stemStruck[m],struck,sizeof(struck))==0
-          &&std::memcmp(stemStruckHf[m],struckHf,sizeof(struckHf))==0;
+      sameBoard[m]=sameBoard[m]&&stemHeard[m]&&mixHeard[m]&&!stemDiverged[m];
       if(stemHeard[m]&&!sameBoard[m])boardPressure(radiation[m],m,m+1,stemStruck[m],stemStruckHf[m],answered,answeredHf,rim,rimmed,stemHeard,frames);
     }
     float spreadKnock[chunk];
@@ -4684,19 +4703,28 @@ struct Piano::Impl {
       for(int s=0;s<frames;++s){const float nr=re*sr-im*si;im=re*si+im*sr;re=nr;}
       roomLfoRe[i]=re;roomLfoIm[i]=im;
     }
-    for(int s=0;s<frames;++s){
-      const bool gliding=roomGliding>0;
-      if(gliding){
-        for(int k=0;k<roomLines;++k)roomGlideAt[k]+=roomGlideStep[k];
-        for(int c=0;c<2*micCount;++c)for(int w=0;w<earlyWalls;++w){
-          earlyDelay[c][w]+=earlyStep[c][w];earlyGain[c][w]+=earlyGainStep[c][w];}}
-      radiate(mixRadiation,mixEarly,0,micCount,mixHeard,left,right,nullptr,s);
+    if(roomGliding>0){
+      for(int s=0;s<frames;++s){
+        const bool gliding=roomGliding>0;
+        if(gliding){
+          for(int k=0;k<roomLines;++k)roomGlideAt[k]+=roomGlideStep[k];
+          for(int c=0;c<2*micCount;++c)for(int w=0;w<earlyWalls;++w){
+            earlyDelay[c][w]+=earlyStep[c][w];earlyGain[c][w]+=earlyGainStep[c][w];}}
+        radiate(mixRadiation,mixEarly,0,micCount,mixHeard,left,right,nullptr,s);
+        for(int j=0;j<stemCount;++j){
+          const int m=activeStems[j];
+          radiate(radiation[m],stemEarly,m,m+1,stemHeard,nullptr,nullptr,mics,s);
+        }
+        roomAt=(roomAt+1)&(roomRingLongest-1);earlyAt=(earlyAt+1)&(earlySize-1);
+        if(gliding&&--roomGliding==0)settleRoom();
+      }
+    }else{
+      radiateBlock(mixRadiation,mixEarly,0,micCount,mixHeard,left,right,nullptr,frames);
       for(int j=0;j<stemCount;++j){
         const int m=activeStems[j];
-        radiate(radiation[m],stemEarly,m,m+1,stemHeard,nullptr,nullptr,mics,s);
+        radiateBlock(radiation[m],stemEarly,m,m+1,stemHeard,nullptr,nullptr,mics,frames);
       }
-      roomAt=(roomAt+1)&(roomRingLongest-1);earlyAt=(earlyAt+1)&(earlySize-1);
-      if(gliding&&--roomGliding==0)settleRoom();
+      roomAt=(roomAt+frames)&(roomRingLongest-1);earlyAt=(earlyAt+frames)&(earlySize-1);
     }
     bool busExceeded=maxChunkMagBits(left,frames)>maxBusPressureBits||maxChunkMagBits(right,frames)>maxBusPressureBits;
     if(!busExceeded&&mics){
@@ -5088,7 +5116,23 @@ struct Piano::Impl {
           const float a=ring[index&mask],b=ring[(index-1)&mask];
           filter(s,a+(b-a)*part);
         }
-        for(int s=gliding;s<frames;++s)filter(s,ring[(read+s)&mask]);
+        if(gliding==0){
+          const float b0=roomB0[k],b1=roomB1[k],a1=roomA1,lb0=roomLoB0[k],lb1=roomLoB1[k],la1=roomLoA1;
+          float* dst=back[k];
+          const auto stepRead=[&](const float* src,int start,int count){
+            for(int s=0;s<count;++s){
+              const float x=src[s];
+              state=b0*x+b1*in-a1*state;in=x;
+              loState=lb0*state+lb1*loIn-la1*loState;loIn=state;
+              dst[start+s]=loState;
+            }
+          };
+          const int r0=read&mask,first=std::min(frames,mask+1-r0);
+          stepRead(ring+r0,0,first);
+          if(first<frames)stepRead(ring,first,frames-first);
+        }else{
+          for(int s=gliding;s<frames;++s)filter(s,ring[(read+s)&mask]);
+        }
       }
       path.roomIn[k]=in;path.roomState[k]=state;
       path.roomLoIn[k]=loIn;path.roomLoState[k]=loState;
@@ -5121,6 +5165,149 @@ struct Piano::Impl {
       writeSlice(writeAt,0,first);
       if(first<frames)writeSlice(0,first,frames-first);
     }
+  }
+  void radiateBlock(Radiation& path,EarlyHistory& earlyHistory,int firstMic,int endMic,const bool (&heard)[micCount],
+                    float* left,float* right,float* const* mics,int frames) noexcept {
+    const auto& o=path.pressure;
+    const int earlyMask=earlySize-1;
+    const float ceilingShade=table->design.upright?1.f:static_cast<float>(mix(.35,1.,clamp(controls.lid,0.,1.)));
+    const bool doEarly=controls.roomHeard;
+    const int e0=earlyAt&earlyMask,eFirst=std::min(frames,earlySize-e0);
+    double sumL[chunk]{},sumR[chunk]{};
+    float localLoud=loud;
+    for(int m=firstMic;m<endMic;++m){
+      const int c0Idx=2*m,c1Idx=2*m+1;
+      if(!heard[m]){
+        std::fill_n(earlyHistory[c0Idx]+e0,eFirst,0.f);
+        if(eFirst<frames)std::fill_n(earlyHistory[c0Idx],frames-eFirst,0.f);
+        std::fill_n(earlyHistory[c1Idx]+e0,eFirst,0.f);
+        if(eFirst<frames)std::fill_n(earlyHistory[c1Idx],frames-eFirst,0.f);
+        if(!doEarly){
+          path.earlyShelfIn[c0Idx]=path.earlyShelfState[c0Idx]=0;
+          path.earlyShelfIn[c1Idx]=path.earlyShelfState[c1Idx]=0;
+        }
+        if(!left&&mics){
+          if(mics[c0Idx])std::fill_n(mics[c0Idx],frames,0.f);
+          if(mics[c1Idx])std::fill_n(mics[c1Idx],frames,0.f);
+        }
+        continue;
+      }
+      float roomL[chunk]{},roomR[chunk]{};
+      if(roomShare[m]!=0){
+        const float* rp0=path.roomPressure[c0Idx];
+        const float* rp1=path.roomPressure[c1Idx];
+        const float rLvl=roomLevel;
+        const float rcCross=roomCross[m],rcOwn=roomOwn[m],gb=roomBond[m],gt=roomTop[m];
+        float bz0=path.roomBondState[m][0],bz1=path.roomBondState[m][1],bz2=path.roomBondState[m][2];
+        float tz0=path.roomTopState[m][0],tz1=path.roomTopState[m][1];
+        for(int s=0;s<frames;++s){
+          float l=rp0[s]*rLvl,r=rp1[s]*rLvl;
+          if(m==micTube)l=(l+r)*.70710678f;
+          if(rcCross!=0){const float x=l,y=r;l=rcOwn*x+rcCross*y;r=rcCross*x+rcOwn*y;}
+          if(gb!=0){
+            bz0+=gb*(l-bz0);bz1+=gb*(r-bz1);bz2+=gb*((l+r)*.70710678f-bz2);
+            l+=bz2-bz0;r+=bz2-bz1;
+          }
+          if(gt!=0){tz0+=gt*(l-tz0);tz1+=gt*(r-tz1);l=tz0;r=tz1;}
+          roomL[s]=l;roomR[s]=r;
+        }
+        if(gb!=0){path.roomBondState[m][0]=bz0;path.roomBondState[m][1]=bz1;path.roomBondState[m][2]=bz2;}
+        if(gt!=0){path.roomTopState[m][0]=tz0;path.roomTopState[m][1]=tz1;}
+      }
+      const float* o0=o[c0Idx];
+      const float* o1=o[c1Idx];
+      float* eh0=earlyHistory[c0Idx];
+      float* eh1=earlyHistory[c1Idx];
+      float earlyCh[2][chunk]{};
+      if(doEarly){
+        const int chs=m==micTube?1:2;
+        const bool blendSides=m!=micTube&&m!=micXY;
+        int wWhole[2][earlyWalls];
+        float wPart[2][earlyWalls],wGain[2][earlyWalls];
+        for(int ch=0;ch<chs;++ch){const int c=2*m+ch;
+          for(int w=0;w<earlyWalls;++w){
+            const float at=earlyDelay[c][w];
+            wWhole[ch][w]=static_cast<int>(at);wPart[ch][w]=at-wWhole[ch][w];
+            wGain[ch][w]=w==4?earlyGain[c][w]*ceilingShade:earlyGain[c][w];
+          }
+        }
+        const float eb0=earlyB0,eb1=earlyB1,ea1=earlyA1;
+        float shIn0=path.earlyShelfIn[c0Idx],shSt0=path.earlyShelfState[c0Idx];
+        float shIn1=path.earlyShelfIn[c1Idx],shSt1=path.earlyShelfState[c1Idx];
+        for(int s=0;s<frames;++s){
+          const int ea=earlyAt+s;
+          eh0[ea&earlyMask]=o0[s];eh1[ea&earlyMask]=o1[s];
+          {
+            float sum=0;
+            for(int w=0;w<earlyWalls;++w){
+              const int wh=wWhole[0][w];const float pt=wPart[0][w];
+              const float a=eh0[(ea-wh)&earlyMask],b=eh0[(ea-wh-1)&earlyMask];
+              float tap=a+(b-a)*pt;
+              if(blendSides&&(w==2||w==3)){
+                const float oa=eh1[(ea-wh)&earlyMask],ob=eh1[(ea-wh-1)&earlyMask];
+                tap=.85f*tap+.15f*(oa+(ob-oa)*pt);
+              }
+              sum+=wGain[0][w]*tap;
+            }
+            const float y=eb0*sum+eb1*shIn0-ea1*shSt0;
+            shIn0=sum;shSt0=y;earlyCh[0][s]=y;
+          }
+          if(chs==2){
+            float sum=0;
+            for(int w=0;w<earlyWalls;++w){
+              const int wh=wWhole[1][w];const float pt=wPart[1][w];
+              const float a=eh1[(ea-wh)&earlyMask],b=eh1[(ea-wh-1)&earlyMask];
+              float tap=a+(b-a)*pt;
+              if(blendSides&&(w==2||w==3)){
+                const float oa=eh0[(ea-wh)&earlyMask],ob=eh0[(ea-wh-1)&earlyMask];
+                tap=.85f*tap+.15f*(oa+(ob-oa)*pt);
+              }
+              sum+=wGain[1][w]*tap;
+            }
+            const float y=eb0*sum+eb1*shIn1-ea1*shSt1;
+            shIn1=sum;shSt1=y;earlyCh[1][s]=y;
+          }
+        }
+        path.earlyShelfIn[c0Idx]=shIn0;path.earlyShelfState[c0Idx]=shSt0;
+        if(chs==2){path.earlyShelfIn[c1Idx]=shIn1;path.earlyShelfState[c1Idx]=shSt1;}
+      }else{
+        std::copy_n(o0,eFirst,eh0+e0);if(eFirst<frames)std::copy_n(o0+eFirst,frames-eFirst,eh0);
+        std::copy_n(o1,eFirst,eh1+e0);if(eFirst<frames)std::copy_n(o1+eFirst,frames-eFirst,eh1);
+        path.earlyShelfIn[c0Idx]=path.earlyShelfState[c0Idx]=0;
+        path.earlyShelfIn[c1Idx]=path.earlyShelfState[c1Idx]=0;
+      }
+      MicCircuit c0=path.circuit[m][0],c1=path.circuit[m][1];
+      const float rShare=roomShare[m];
+      if(left){
+        const double lvl=levelNow[m];
+        for(int s=0;s<frames;++s){
+          const double a=c0.run(o0[s]+earlyCh[0][s]+rShare*roomL[s],dcPole);
+          const double b=m==micTube?a:c1.run(o1[s]+earlyCh[1][s]+rShare*roomR[s],dcPole);
+          sumL[s]+=lvl*a;sumR[s]+=lvl*b;
+        }
+      }else{
+        const float sign=polarity[m];
+        float* m0=mics?mics[c0Idx]:nullptr;
+        float* m1=mics?mics[c1Idx]:nullptr;
+        for(int s=0;s<frames;++s){
+          const double a=c0.run(o0[s]+earlyCh[0][s]+rShare*roomL[s],dcPole);
+          const double b=m==micTube?a:c1.run(o1[s]+earlyCh[1][s]+rShare*roomR[s],dcPole);
+          const float directL=static_cast<float>(a),directR=static_cast<float>(b);
+          localLoud=std::max(localLoud,std::max(fastAbsf(directL),fastAbsf(directR)));
+          if(m0)m0[s]=sign*directL;
+          if(m1)m1[s]=sign*directR;
+        }
+      }
+      path.circuit[m][0]=c0;path.circuit[m][1]=c1;
+    }
+    if(left){
+      for(int s=0;s<frames;++s){
+        const float outL=static_cast<float>(sumL[s]),outR=static_cast<float>(sumR[s]);
+        left[s]=outL;right[s]=outR;
+        localLoud=std::max(localLoud,std::max(fastAbsf(outL),fastAbsf(outR)));
+      }
+    }
+    loud=localLoud;
   }
   void radiate(Radiation& path,EarlyHistory& earlyHistory,int firstMic,int endMic,const bool (&heard)[micCount],
                float* left,float* right,float* const* mics,int s) noexcept {
