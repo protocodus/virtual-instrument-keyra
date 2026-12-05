@@ -119,7 +119,7 @@ void checkDamperBrush(Bench& b){
 
 void checkPedalWooshChord(Bench& b){
   const auto lift=[&](bool chord,float mechanics,bool splitBlocks=false,float sympathetic=.5f){
-    Controls c=bare();c.sympathetic=sympathetic;c.mechanics=mechanics;b.start(c);
+    Controls c=bare();c.sympathetic=sympathetic;c.mechanics=0.f;b.start(c);
     // Wake every take above the woosh band so the silent control also renders the lift.
     b.piano.setPedal(.69f);b.piano.setPedal(.70f);
     if(chord)for(int midi:{48,52,55,60}){
@@ -127,6 +127,7 @@ void checkPedalWooshChord(Bench& b){
       b.piano.strike(keyOf(midi),1.f);
     }
     b.run(.08);b.take={};
+    c.mechanics=mechanics;b.piano.setControls(c);
     if(chord)for(int midi:{48,52,55,60})b.piano.holdDamper(keyOf(midi),false);
     for(int step=1;step<=6;++step){
       b.piano.setPedal(.70f-.60f*step/6);
@@ -481,7 +482,7 @@ int main(){
       return 10*std::log10(std::max(1e-30,abv(1500)-abv(5000)));
     };
     for(const auto& [body,label]:{std::pair{Body::concertGrand,"Concert"},std::pair{Body::upright,"Upright"}}){
-      Controls cfg=bare();cfg.body=body;cfg.mechanics=0;
+      Controls cfg=bare();cfg.body=body;cfg.mechanics=keyra::defaultMechanicsGain;
       b.start(cfg);piano.holdDamper(keyOf(66),true);piano.strike(keyOf(66),.35f,1.f);b.run(.2);
       const double catchBand=band1500_5000(.015,.045),bodyBand=band1500_5000(.060,.150);
       std::cout<<label<<" pp+soft F#4 1.5-5 kHz catch (15-45 ms) vs body (60-150 ms): "<<(catchBand-bodyBand)<<" dB\n";
@@ -493,7 +494,7 @@ int main(){
     // 26 us treble felt-memory floor eliminates the -12 dB/oct unloading corner
     // at pp while keeping ff noticeably brighter.
     for(const auto& [midi,ppMax,label]:{std::tuple{96,-52.,"C7"},std::tuple{102,-47.5,"F#7"}}){
-      Controls cg=bare();cg.body=Body::concertGrand;cg.mechanics=0;
+      Controls cg=bare();cg.body=Body::concertGrand;cg.mechanics=keyra::defaultMechanicsGain;
       const auto hi10=[&](float vel){b.start(cg);piano.holdDamper(keyOf(midi),true);piano.strike(keyOf(midi),vel);b.run(.08);
         return b.take.above(10000,0,.08);};
       const double ppHi=hi10(.35f),ffHi=hi10(.95f);
@@ -508,7 +509,7 @@ int main(){
     // Upright 23.8 dB / pp->p 9.2 dB; improves Helsinki Upright treble C6-C8
     // train partial_db 6.87->6.09 dB and level_db 4.41->3.82 dB).
     for(const Body body:{Body::concertGrand,Body::upright}){
-      Controls c=bare();c.body=body;c.mechanics=0;
+      Controls c=bare();c.body=body;c.mechanics=keyra::defaultMechanicsGain;
       const auto level=[&](int velocity){b.start(c);piano.holdDamper(keyOf(100),true);piano.strike(keyOf(100),velocity/127.f);b.run(.5);
         return b.take.db(0,.5);};
       const double pp=level(24),p=level(48),ff=level(122);
@@ -1567,6 +1568,28 @@ int main(){
         }
       }
       check(zeroExact,"prepAmount=0 across all preparation modes matches Preparation::none bit-for-bit on bodies 0..4");
+      // Full 8%-50% prepPosition range produces distinct timbres in both Plucked and Bolt (no dead zones).
+      {
+        const auto renderPos=[&](Preparation prep,float pos){
+          Controls c=bare();c.preparation=prep;c.prepAmount=.85f;c.prepPosition=pos;
+          b.start(c);piano.holdDamper(keyOf(60),true);piano.strike(keyOf(60),.75f);b.run(.15);
+          return b.take;
+        };
+        const Take p08=renderPos(Preparation::plucked,.08f),p25=renderPos(Preparation::plucked,.25f),
+                   p38=renderPos(Preparation::plucked,.38f),p50=renderPos(Preparation::plucked,.50f);
+        check(p08.left!=p25.left&&p25.left!=p38.left&&p38.left!=p50.left,
+              "Plucked prepPosition sweeps continuously across 8%-50% without dead zones");
+        const auto h2MinusH1=[&](const Take& t){
+          const double f1=261.63;
+          return t.tone(2*f1,.01,.14)-t.tone(f1,.01,.14);
+        };
+        check(h2MinusH1(p50)<h2MinusH1(renderPos(Preparation::plucked,.14f))-4.,
+              "Plucked at 50% midpoint suppresses even-harmonic H2 relative to H1");
+        const Take b08=renderPos(Preparation::bolt,.08f),b16=renderPos(Preparation::bolt,.16f),
+                   b44=renderPos(Preparation::bolt,.44f),b50=renderPos(Preparation::bolt,.50f);
+        check(b08.left!=b16.left&&b44.left!=b50.left,
+              "Bolt prepPosition remains active at the 8%-16% and 44%-50% edges");
+      }
       // Stress test at prepAmount=1.0, velocity=1.0 across Bolt and Plucked, all 5 bodies & 88 keys at 44.1 and 96 kHz.
       bool prepStressOk=true;
       for(auto prep:{Preparation::bolt,Preparation::plucked}){
@@ -1740,6 +1763,31 @@ int main(){
     };
     const double a1Drop=dampDrop(33),f5Drop=dampDrop(77);
     check(f5Drop>a1Drop,"treble dampers seat more briskly than bass dampers");
+  }
+  {
+    // Strike-time mechanics (hammer felt impact, shank knock, catch, capo knock)
+    // scale cleanly from 0% (0) through 40% default (1.0x) to 100% max (3.0x).
+    const auto isolatedStrike=[&](float mech,int midi){
+      const auto runOne=[&](float m){
+        Controls c=bare();c.body=Body::concertGrand;c.mechanics=m;
+        b.start(c);piano.holdDamper(keyOf(midi),true);piano.strike(keyOf(midi),.85f);b.run(.10);
+        return b.take;
+      };
+      Take on=runOne(mech),off=runOne(0.f);
+      for(std::size_t i=0;i<on.left.size();++i){on.left[i]-=off.left[i];on.right[i]-=off.right[i];}
+      return on;
+    };
+    const Take c4Def=isolatedStrike(keyra::defaultMechanicsGain,60);
+    const Take c4Max=isolatedStrike(keyra::maximumMechanicsGain,60);
+    const Take e7Def=isolatedStrike(keyra::defaultMechanicsGain,100);
+    const Take e7Max=isolatedStrike(keyra::maximumMechanicsGain,100);
+    const double c4DefDb=c4Def.db(0,.05),c4MaxDb=c4Max.db(0,.05);
+    const double e7DefDb=e7Def.db(0,.05),e7MaxDb=e7Max.db(0,.05);
+    std::cout<<"Strike mechanics vs 0%: C4 default "<<c4DefDb<<" dB, max "<<c4MaxDb<<" dB; E7 default "<<e7DefDb<<" dB, max "<<e7MaxDb<<" dB\n";
+    check(c4Def.finite()&&c4Max.finite()&&e7Def.finite()&&e7Max.finite(),"strike mechanics renders stay finite");
+    check(c4DefDb>-80.&&e7DefDb>-80.,"default Mechanics adds measurable hammer felt/shank/catch/capo attack");
+    check(std::abs((c4MaxDb-c4DefDb)-9.54)<1.5&&std::abs((e7MaxDb-e7DefDb)-9.54)<1.5,
+          "maximum Mechanics scales strike mechanics +6 dB to +9.5 dB over default");
   }
   std::cout<<"piano_model_failures="<<failures<<'\n';
   return failures?1:0;

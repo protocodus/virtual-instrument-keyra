@@ -9,11 +9,13 @@ namespace {
 // The parameters, the engine's Parameters in the order processBlock reads
 // them: the eight a 1.x session saved too, then the piano's, then 2.15's
 // tube and the microphones' polarities.
-constexpr std::array<const char*, 30> ids {{ "gain", "width", "tuning", "mute", "sustain", "sostenuto", "soft", "mechanics",
+constexpr std::array<const char*, 34> ids {{ "gain", "width", "tuning", "mute", "sustain", "sostenuto", "soft", "mechanics",
     "body", "hammer", "age", "detune", "stretch", "dynamics", "lid", "soundboard", "sympathetic", "duplex",
     "micClose", "micXY", "micLive", "micDistant", "room", "felt",
-    "micTube", "invertClose", "invertXY", "invertLive", "invertDistant", "invertTube" }};
-constexpr size_t savedBefore = 8, bodyIndex = 8, micIndex = 18, tubeIndex = 24, invertIndex = 25;
+    "micTube", "invertClose", "invertXY", "invertLive", "invertDistant", "invertTube",
+    "temperament", "preparation", "prepAmount", "prepPosition" }};
+constexpr size_t savedBefore = 8, bodyIndex = 8, micIndex = 18, tubeIndex = 24, invertIndex = 25,
+    temperamentIndex = 30, preparationIndex = 31, prepAmountIndex = 32, prepPositionIndex = 33;
 // Each microphone's level, by keyra::model::Mic.
 constexpr size_t micId(size_t mic) { return mic == keyra::model::micTube ? tubeIndex : micIndex + mic; }
 constexpr auto& programs = keyra::factoryPresets;
@@ -67,6 +69,9 @@ void KeyraAudioProcessor::setCurrentProgram(int index)
     set("room", preset.room);
     set("width", preset.width);
     set("felt", preset.felt);
+    set("preparation", static_cast<float>(preset.preparation));
+    set("prepAmount", preset.prepAmount);
+    set("prepPosition", preset.prepPosition);
     currentProgram.store(index, std::memory_order_relaxed);
 }
 
@@ -79,7 +84,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout KeyraAudioProcessor::createL
     // rounds (clap-validator's param-conversions).
     const auto add = [&layout](const char* id, const char* name, float lo, float hi, float initial, int version = 2) {
         juce::AudioParameterFloatAttributes attributes;
-        if (version == 2)
+        if (version >= 2)
             attributes = attributes.withStringFromValueFunction([](float x, int length) {
                 // Adding zero keeps a value that rounds to nothing from reading "-0.00".
                 const auto text = juce::String(std::round(x * 100.0f) / 100.0f + 0.0f, 2);
@@ -128,6 +133,13 @@ juce::AudioProcessorValueTreeState::ParameterLayout KeyraAudioProcessor::createL
     for (size_t i = 0; i < keyra::model::micCount; ++i)
         layout.add(std::make_unique<juce::AudioParameterBool>(juce::ParameterID { ids[invertIndex + i], 3 },
             invertNames[i], false, juce::AudioParameterBoolAttributes().withLabel("inverted")));
+    layout.add(std::make_unique<juce::AudioParameterChoice>(juce::ParameterID { "temperament", 4 }, "Temperament",
+        juce::StringArray(keyra::temperamentNames.data(), static_cast<int>(keyra::temperamentNames.size())), 0,
+        juce::AudioParameterChoiceAttributes().withAutomatable(false)));
+    layout.add(std::make_unique<juce::AudioParameterChoice>(juce::ParameterID { "preparation", 4 }, "Preparation",
+        juce::StringArray(keyra::preparationNames.data(), static_cast<int>(keyra::preparationNames.size())), 0));
+    add("prepAmount", "Preparation amount", 0.0f, 1.0f, initial.prepAmount, 4);
+    add("prepPosition", "Preparation position", 0.08f, 0.50f, initial.prepPosition, 4);
     return layout;
 }
 
@@ -234,6 +246,10 @@ void KeyraAudioProcessor::processBlock(juce::AudioBuffer<float>& audio, juce::Mi
     }
     p.room = value(22);
     p.felt = value(23);
+    p.temperament = static_cast<keyra::model::Temperament>(juce::jlimit(0, keyra::model::temperamentCount - 1, juce::roundToInt(value(temperamentIndex))));
+    p.preparation = static_cast<keyra::model::Preparation>(juce::jlimit(0, keyra::model::preparationCount - 1, juce::roundToInt(value(preparationIndex))));
+    p.prepAmount = value(prepAmountIndex);
+    p.prepPosition = value(prepPositionIndex);
     engine.setParameters(p);
     auto read = keyboardRead.load(std::memory_order_relaxed);
     auto write = keyboardWrite.load(std::memory_order_acquire);

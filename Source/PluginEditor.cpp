@@ -5,17 +5,17 @@
 namespace {
 const juce::Colour ink(0xff302c26), ivory(0xffeee8dc), brass(0xffa48448), muted(0xff7c766b), footer(0xffc6ad89);
 constexpr size_t tuningIndex = 2, sustainIndex = 4, softIndex = 6, mechanicsIndex = 7;
-constexpr std::array<const char*, 24> ids {{ "gain", "width", "tuning", "mute", "sustain", "sostenuto", "soft", "mechanics",
+constexpr std::array<const char*, 26> ids {{ "gain", "width", "tuning", "mute", "sustain", "sostenuto", "soft", "mechanics",
     "hammer", "age", "detune", "stretch", "dynamics", "lid", "soundboard", "sympathetic", "duplex",
-    "micClose", "micXY", "micLive", "micDistant", "room", "felt", "micTube" }};
-constexpr std::array<const char*, 24> captions {{ "OUTPUT", "WIDTH", "A4 TUNING", "FELT MUTE", "SUSTAIN", "SOSTENUTO", "SOFT", "MECHANICS",
+    "micClose", "micXY", "micLive", "micDistant", "room", "felt", "micTube", "prepAmount", "prepPosition" }};
+constexpr std::array<const char*, 26> captions {{ "OUTPUT", "WIDTH", "A4 TUNING", "FELT MUTE", "SUSTAIN", "SOSTENUTO", "SOFT", "MECHANICS",
     "HAMMER", "STRING AGE", "DETUNE", "STRETCH", "DYNAMICS", "LID", "SOUNDBOARD", "SYMPATHETIC", "DUPLEX",
-    "CLOSE", "XY", "LIVE", "DISTANT", "ROOM", "PRACTICE FELT", "TUBE" }};
+    "CLOSE", "XY", "LIVE", "DISTANT", "ROOM", "PRACTICE FELT", "TUBE", "AMOUNT", "POSITION" }};
 // Each microphone's level knob, by keyra::model::Mic.
 constexpr std::array<size_t, keyra::model::micCount> micKnobs {{ 17, 18, 19, 20, 23 }};
 constexpr std::array<const char*, keyra::model::micCount> polarityIds {{
     "invertClose", "invertXY", "invertLive", "invertDistant", "invertTube" }};
-constexpr std::array<const char*, 24> hints {{
+constexpr std::array<const char*, 26> hints {{
     "Output level.",
     "The stereo image: 75% as the microphone pairs hear it, 0% mono.",
     "A4 in Hz.",
@@ -43,16 +43,19 @@ constexpr std::array<const char*, 24> hints {{
     "A wide pair of omnis across the room, lifted for the diffuse field.",
     "The size of the room every microphone hears, from a small room (0.3 s) to a hall (2.2 s).",
     "A practice felt between the hammers and the strings. Applies from the next note.",
-    "One valve cardioid over the strings, mono: a broad presence and a rounded top."
+    "One valve cardioid over the strings, mono: a broad presence and a rounded top.",
+    "How deeply the prepared piano object couples to the strings (Bolt mass or Plucked plectrum pull).",
+    "Where along the speaking length the preparation sits (8% near the bridge to 50% at the string midpoint)."
 }};
 // Each view's knobs, left to right.
-constexpr std::array<const char*, 3> viewHints {{
+constexpr std::array<const char*, 4> viewHints {{
     "The hammers and strings: hardness, age, unison detune, stretch, dynamics, practice felt and felt mute.",
     "The case: lid, soundboard, sympathetic and duplex resonance, mechanics and output.",
     "Where the piano is heard from: four microphone pairs, a tube microphone, the room and the stereo width. "
-    "\u00d8 inverts a microphone's polarity."
+    "\u00d8 inverts a microphone's polarity.",
+    "Prepared piano: choose Off, Bolt or Plucked, set amount and placement along the string."
 }};
-const std::array<std::vector<size_t>, 3> views {{ { 8, 9, 10, 11, 12, 22, 3 }, { 13, 14, 15, 16, 7, 0 }, { 17, 18, 19, 20, 23, 21, 1 } }};
+const std::array<std::vector<size_t>, 4> views {{ { 8, 9, 10, 11, 12, 22, 3 }, { 13, 14, 15, 16, 7, 0 }, { 17, 18, 19, 20, 23, 21, 1 }, { 24, 25 } }};
 void text(juce::Graphics& g, const juce::String& value, juce::Rectangle<int> bounds,
     float size, juce::Colour colour, int justification = juce::Justification::centredLeft, bool bold = false)
 {
@@ -229,6 +232,28 @@ KeyraAudioProcessorEditor::KeyraAudioProcessorEditor(KeyraAudioProcessor& p)
         [this](float value) { body.setSelectedId(juce::roundToInt(value) + 1, juce::dontSendNotification); });
     body.onChange = [this] { bodyAttachment->setValueAsCompleteGesture(static_cast<float>(body.getSelectedId() - 1)); };
     bodyAttachment->sendInitialUpdate();
+    for (size_t i = 0; i < keyra::temperamentNames.size(); ++i) temperament.addItem(keyra::temperamentNames[i], static_cast<int>(i) + 1);
+    temperament.setColour(juce::ComboBox::backgroundColourId, ivory.withAlpha(.55f));
+    temperament.setColour(juce::ComboBox::textColourId, ink);
+    temperament.setColour(juce::ComboBox::outlineColourId, brass.withAlpha(.35f));
+    temperament.setColour(juce::ComboBox::arrowColourId, brass);
+    temperament.setTooltip("Tuning temperament anchored at A4.");
+    addAndMakeVisible(temperament);
+    temperamentAttachment = std::make_unique<juce::ParameterAttachment>(*processor.parameters.getParameter("temperament"),
+        [this](float value) { temperament.setSelectedId(juce::roundToInt(value) + 1, juce::dontSendNotification); });
+    temperament.onChange = [this] { temperamentAttachment->setValueAsCompleteGesture(static_cast<float>(temperament.getSelectedId() - 1)); };
+    temperamentAttachment->sendInitialUpdate();
+    for (size_t i = 0; i < keyra::preparationNames.size(); ++i) preparation.addItem(keyra::preparationNames[i], static_cast<int>(i) + 1);
+    preparation.setColour(juce::ComboBox::backgroundColourId, ivory.withAlpha(.55f));
+    preparation.setColour(juce::ComboBox::textColourId, ink);
+    preparation.setColour(juce::ComboBox::outlineColourId, brass.withAlpha(.35f));
+    preparation.setColour(juce::ComboBox::arrowColourId, brass);
+    preparation.setTooltip("Prepared piano modification: Off, Bolt between strings, or Plucked.");
+    addAndMakeVisible(preparation);
+    preparationAttachment = std::make_unique<juce::ParameterAttachment>(*processor.parameters.getParameter("preparation"),
+        [this](float value) { preparation.setSelectedId(juce::roundToInt(value) + 1, juce::dontSendNotification); });
+    preparation.onChange = [this] { preparationAttachment->setValueAsCompleteGesture(static_cast<float>(preparation.getSelectedId() - 1)); };
+    preparationAttachment->sendInitialUpdate();
     for (size_t i = 0; i < controls.size(); ++i) {
         auto& slider = controls[i];
         slider.setName(captions[i]);
@@ -358,22 +383,32 @@ void KeyraAudioProcessorEditor::showView(int view)
             controls[knob].setVisible(static_cast<int>(i) == view);
     }
     for (auto& button : polarity) button.setVisible(view == 2);
+    preparation.setVisible(view == 3);
     repaint();
 }
 
 void KeyraAudioProcessorEditor::resized()
 {
-    for (const auto& view : views)
-        for (size_t i = 0; i < view.size(); ++i)
-            controls[view[i]].setBounds(74 + static_cast<int>(i) * 120 + static_cast<int>(7 - view.size()) * 60, 170, 112, 126);
+    for (size_t v = 0; v < views.size(); ++v) {
+        const auto& view = views[v];
+        if (v == 3) {
+            preparation.setBounds(254, 218, 150, 28);
+            for (size_t i = 0; i < view.size(); ++i)
+                controls[view[i]].setBounds(434 + static_cast<int>(i) * 120, 170, 112, 126);
+        } else {
+            for (size_t i = 0; i < view.size(); ++i)
+                controls[view[i]].setBounds(74 + static_cast<int>(i) * 120 + static_cast<int>(7 - view.size()) * 60, 170, 112, 126);
+        }
+    }
     // A polarity switch at the right of each microphone's caption.
     for (size_t m = 0; m < polarity.size(); ++m)
         polarity[m].setBounds(controls[micKnobs[m]].getRight() - 22, 303, 20, 20);
     for (size_t i = 0; i < tabs.size(); ++i)
-        tabs[i].setBounds(370 + static_cast<int>(i) * 80, 138, 80, 21);
+        tabs[i].setBounds(330 + static_cast<int>(i) * 80, 138, 80, 21);
     controls[tuningIndex].setBounds(794, 100, 112, 28);
-    body.setBounds(74, 100, 190, 28);
-    program.setBounds(520, 99, 184, 30);
+    body.setBounds(74, 100, 166, 28);
+    temperament.setBounds(252, 100, 156, 28);
+    program.setBounds(490, 99, 214, 30);
     for (int i = 0; i < 3; ++i) {
         const auto x = 90 + i * 282;
         pedals[static_cast<size_t>(i)].setBounds(x, 341, 70, 83);
@@ -407,15 +442,17 @@ void KeyraAudioProcessorEditor::paint(juce::Graphics& g)
     g.setColour(juce::Colours::white.withAlpha(.65f));
     g.drawRoundedRectangle(39, 29, 902, 502, 4, 1);
     text(g, "KEYRA", { 70, 52, 300, 50 }, 43, ink, juce::Justification::centredLeft, true);
-    text(g, "PRESET", { 440, 102, 72, 25 }, 12, muted, juce::Justification::centredRight);
+    text(g, "PRESET", { 420, 102, 62, 25 }, 12, muted, juce::Justification::centredRight);
     text(g, "PROTOCODUS", { 718, 54, 188, 24 }, 15, ink, juce::Justification::centredRight, true);
-    text(g, "A4", { 750, 101, 36, 25 }, 12, muted, juce::Justification::centredRight);
+    text(g, "A4", { 740, 101, 46, 25 }, 12, muted, juce::Justification::centredRight);
     // The rule under the header parts around the views' tabs.
     g.setColour(brass.withAlpha(.4f));
-    g.drawLine(74, 148, 362, 148, 1);
-    g.drawLine(618, 148, 906, 148, 1);
+    g.drawLine(74, 148, 322, 148, 1);
+    g.drawLine(658, 148, 906, 148, 1);
     for (const auto i : views[static_cast<size_t>(processor.editorView)])
         text(g, captions[i], controls[i].getBounds().withY(301).withHeight(24), 12, ink, juce::Justification::centred, true);
+    if (processor.editorView == 3)
+        text(g, "PREPARATION", { 254, 301, 150, 24 }, 12, ink, juce::Justification::centred, true);
     g.setColour(brass.withAlpha(.25f));
     g.drawLine(74, 332, 906, 332, 1);
     for (int i = 0; i < 3; ++i) {

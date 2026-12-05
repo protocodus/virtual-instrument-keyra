@@ -387,7 +387,9 @@ int main()
                     { "lid", preset.lid }, { "soundboard", preset.soundboard }, { "sympathetic", preset.sympathetic },
                     { "duplex", preset.duplex }, { "micClose", preset.mic[0] }, { "micXY", preset.mic[1] },
                     { "micLive", preset.mic[2] }, { "micDistant", preset.mic[3] }, { "micTube", preset.mic[4] }, { "room", preset.room },
-                    { "width", preset.width }, { "felt", preset.felt } };
+                    { "width", preset.width }, { "felt", preset.felt },
+                    { "preparation", static_cast<float>(preset.preparation) },
+                    { "prepAmount", preset.prepAmount }, { "prepPosition", preset.prepPosition } };
                 for (const auto& [id, value] : expected)
                     require(std::abs(raw(chosen, id) - value) < 1e-6f, "a preset did not set one of its controls");
                 require(chosen.getProgramName(program) == preset.name, "a program is not named as its preset");
@@ -443,6 +445,35 @@ int main()
             require(std::abs(raw(reopened, "micLive") - .7f) < 1e-6f, "a 2.14 session was refused");
             require(raw(reopened, "micTube") == keyra::Parameters{}.mic[keyra::model::micTube] && raw(reopened, "invertClose") == 0.0f,
                 "a 2.14 session left the tube or a polarity where the instance had it");
+        }
+        {
+            // Temperament and prepared-piano controls round-trip through state and older
+            // sessions without them fall back to their defaults.
+            KeyraAudioProcessor prepped, reopened, older;
+            set(prepped, "temperament", 3.0f);
+            set(prepped, "preparation", 2.0f);
+            set(prepped, "prepAmount", .75f);
+            set(prepped, "prepPosition", .38f);
+            juce::MemoryBlock saved;
+            prepped.getStateInformation(saved);
+            reopened.setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
+            require(raw(reopened, "temperament") == 3.0f && raw(reopened, "preparation") == 2.0f
+                && std::abs(raw(reopened, "prepAmount") - .75f) < 1e-6f
+                && std::abs(raw(reopened, "prepPosition") - .38f) < 1e-6f,
+                "temperament or preparation state was not restored");
+            auto xml = juce::AudioProcessor::getXmlFromBinary(saved.getData(), static_cast<int>(saved.getSize()));
+            for (const char* id : { "temperament", "preparation", "prepAmount", "prepPosition" })
+                if (auto* child = xml->getChildByAttribute("id", id)) xml->removeChildElement(child, true);
+            juce::MemoryBlock trimmed;
+            juce::AudioProcessor::copyXmlToBinary(*xml, trimmed);
+            set(older, "temperament", 5.0f);
+            set(older, "preparation", 1.0f);
+            set(older, "prepAmount", .6f);
+            set(older, "prepPosition", .14f);
+            older.setStateInformation(trimmed.getData(), static_cast<int>(trimmed.getSize()));
+            require(raw(older, "temperament") == 0.0f && raw(older, "preparation") == 0.0f
+                && raw(older, "prepAmount") == 0.0f && std::abs(raw(older, "prepPosition") - .30f) < 1e-6f,
+                "pre-3.0 session left temperament or preparation where the instance had it");
         }
         {
             // Each microphone's own output, when the host turns it on: the

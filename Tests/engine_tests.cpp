@@ -458,11 +458,15 @@ int main(){
       return withMech;
     };
     for(const auto body:{keyra::model::Body::concertGrand,keyra::model::Body::upright}){
+      const Take def=isolate(keyra::defaultMechanicsGain,body,60,.8f,.5,.5,true);
       const Take one=isolate(1,body,60,.8f,.5,.5,true),two=isolate(2,body,60,.8f,.5,.5,true);
+      const double defLand=def.db(0,.3),defBack=def.db(.5,.8);
       const double landing=one.db(0,.3),back=one.db(.5,.8);
-      std::cout<<keyra::bodyNames[static_cast<int>(body)]<<" action at C4: landing "<<landing<<" dB, return "<<back<<" dB\n";
-      check(landing>-100&&back>-100,"a key lands and returns");
-      check(std::abs(two.db(0,.3)-landing-6.02)<.25&&std::abs(two.db(.5,.8)-back-6.02)<.25,"Mechanics is the action's amplitude");
+      std::cout<<keyra::bodyNames[static_cast<int>(body)]<<" action at C4: default landing "<<defLand<<" dB, return "<<defBack
+               <<" dB; mech=1 landing "<<landing<<" dB, return "<<back<<" dB; mech=2 landing "<<two.db(0,.3)<<" dB, return "<<two.db(.5,.8)<<" dB\n";
+      check(defLand>-85&&defBack>-90,"default Mechanics yields calibrated audible key landing and return");
+      check(landing>defLand+4.&&two.db(0,.3)>landing+2.5,"strike mechanics and keybed landing increase monotonically with Mechanics");
+      check(std::abs(two.db(.5,.8)-back-6.02)<.25,"Mechanics is the key-return action amplitude");
     }
     // Every piano now synthesizes its mechanics through its own 2D FEM board,
     // keybed rim geometry, and mic layout (no shared 1.0.0 grand recording).
@@ -712,6 +716,12 @@ int main(){
      const double liveHiShut=liveShut.db(.02,.4)+liveShut.above(2000,.02,.4);
      std::cout<<"Lid open to shut (Live): total >2 kHz "<<liveHiOpen<<" to "<<liveHiShut<<" dB\n";
      check(liveHiShut<liveHiOpen-4,"a closed lid strongly attenuates >2 kHz on external mics");}
+    {auto u=strings();u.body=keyra::model::Body::upright;
+     const Take uOpen=note(u,72,.8f,.5);u.lid=0;const Take uShut=note(u,72,.8f,.5);
+     const double hiOpen=uOpen.db(.02,.4)+uOpen.above(2000,.02,.4);
+     const double hiShut=uShut.db(.02,.4)+uShut.above(2000,.02,.4);
+     std::cout<<"Upright lid open to shut (Close): total >2 kHz "<<hiOpen<<" to "<<hiShut<<" dB\n";
+     check(hiShut<hiOpen-2,"Upright lid clearly darkens default Close mic when shut");}
     {// A staccato note leaves the board ringing.
      const auto ring=[&](float soundboard){auto p=strings();p.soundboard=soundboard;p.sympathetic=0;p.duplex=0;p.roomHeard=false;
        b.start(p);e.noteOn(48,.9f);b.run(.15);e.noteOff(48);b.run(.5);return b.take.db(.35,.55)-b.take.db(.02,.15);};

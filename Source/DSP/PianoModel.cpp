@@ -188,6 +188,16 @@ void turnOf(double angle,float& cosine,float& sine) noexcept {
 double throughThree(int key,double c2,double c4,double c7) noexcept {
   return key<39?mix(c2,c4,(key-15)/24.):mix(c4,c7,(key-39)/36.);
 }
+// Strike-time mechanical gain (hammer felt impact, shank knock, backcheck
+// catch, capo/agraffe knock): 0 at Mechanics 0%, 1.0 (exact calibrated real
+// piano) at defaultMechanicsGain (40% knob), rising smoothly to 3.0x
+// (+9.5 dB) at maximumMechanicsGain (100% knob).
+inline float strikeMechanicsGain(float mechanics) noexcept {
+  if(!(mechanics>0.f))return 0.f;
+  if(mechanics==defaultMechanicsGain)return 1.f;
+  const double pos=mechanicsPositionFromGain(mechanics);
+  return static_cast<float>(std::pow(pos/static_cast<double>(defaultMechanicsPosition),1.19897785));
+}
 
 struct Vec {double x,y,z;};
 Vec operator-(Vec a,Vec b) noexcept {return {a.x-b.x,a.y-b.y,a.z-b.z};}
@@ -548,7 +558,7 @@ MicSpec micSpec(const Design& d,int mic) noexcept {
   // the bass partials stand 0.9 dB further from the recording's than without
   // it. (2.4.0 also read 47 dB at 600 ms, which is that recording's floor.)
   if(!d.upright)switch(mic){
-    case micClose: return {{{.30*X,.22,.20},{.72*X,.20,.20}},{{0,0,-1},{0,0,-1}},0,1,0,0,.5,.45,.35};
+    case micClose: return {{{.30*X,.22,.20},{.72*X,.20,.20}},{{0,0,-1},{0,0,-1}},0,1,.25,0,.5,.45,.35};
     case micXY: {const Vec at{X+.8,.45*Y,1.3},aim{.5*X,.4*Y,0};
       return {{at,at},{toward(at,aim,-pi/4),toward(at,aim,pi/4)},1,1,.8,-.3,.6,.18,.7};}
     case micLive: return {{{X+2.3,.5*Y-.6,1.6},{X+2.3,.5*Y+.6,1.6}},{{-1,0,0},{-1,0,0}},0,1,.85,-.3,.6,.45,1.2};
@@ -562,9 +572,9 @@ MicSpec micSpec(const Design& d,int mic) noexcept {
   }
   // An upright: x across, y up, the open back on the z > 0 side.
   switch(mic){
-    case micClose: return {{{.30*X,.55*Y,.30},{.70*X,.55*Y,.30}},{{0,0,-1},{0,0,-1}},0,1,0,.3,0,.45,.35};
+    case micClose: return {{{.30*X,.55*Y,.30},{.70*X,.55*Y,.30}},{{0,0,-1},{0,0,-1}},0,1,.45,.3,0,.45,.35};
     case micXY: {const Vec at{.5*X,.6*Y,1.};
-      return {{at,at},{unit(Vec{-1,0,-1}),unit(Vec{1,0,-1})},1,1,0,.4,0,.18,.7};}
+      return {{at,at},{unit(Vec{-1,0,-1}),unit(Vec{1,0,-1})},1,1,.55,.4,0,.18,.7};}
     case micLive: return {{{.25*X,Y+.45,-.45},{.75*X,Y+.45,-.45}},{{0,-1,0},{0,-1,0}},0,-1,.9,0,0,.4,1.};
     case micDistant: return {{{.5*X-1.5,1.3,-4.},{.5*X+1.5,1.3,-4.}},{{0,0,1},{0,0,1}},0,-1,.6,.4,0,1.,2.};
     // One cardioid 0.3 m over the open top, at the middle, aimed down at the
@@ -2098,8 +2108,8 @@ struct Piano::Impl {
   }
   double boltScale(int string,int partialNumber) const noexcept {
     if(controls.preparation!=Preparation::bolt||controls.prepAmount<=0.f)return 1.;
-    const double xb0=clamp(static_cast<double>(controls.prepPosition),.16,.44);
-    const double xb1=clamp(xb0+.015,.16,.44);
+    const double xb0=clamp(static_cast<double>(controls.prepPosition),.08,.50);
+    const double xb1=clamp(xb0+.015,.08,.50);
     const double mu=mix(.05,1.8,static_cast<double>(controls.prepAmount));
     const double muS=string==2?0.:(string<0?.65*mu:mu);
     if(muS<=0.)return 1.;
@@ -2466,9 +2476,10 @@ struct Piano::Impl {
     const int kPlace=std::min(points-2,static_cast<int>(placeAt));
     const float kShare=static_cast<float>(placeAt-kPlace);
     const double u=index/87.;
+    const float mStrike=strikeMechanicsGain(controls.mechanics);
     // Allocate per-key flexural hammer-shank voice (220->520 Hz & 1.05->2.1 kHz).
-    c.shankSlot=index;
-    {
+    if(mStrike>0.f){
+      c.shankSlot=index;
       ShankVoice& sv=shankPool[c.shankSlot];
       sv=ShankVoice{};
       sv.active=true;sv.key=index;sv.place=kPlace;sv.share=kShare;
@@ -2480,12 +2491,12 @@ struct Piano::Impl {
       sv.in2=static_cast<float>(.45/(sampleRate*f2));
       sv.out1=static_cast<float>(w1);sv.out2=static_cast<float>(w2);
       const double bassRamp=.12+.88*clamp((index-18)/36.,0.,1.);
-      sv.rimScale=static_cast<float>(3.5e-4*bassRamp);
-      sv.airScale=static_cast<float>(7.0e-5*bassRamp);
-    }
+      sv.rimScale=static_cast<float>(mStrike*3.5e-4*bassRamp);
+      sv.airScale=static_cast<float>(mStrike*7.0e-5*bassRamp);
+    }else c.shankSlot=-1;
     // Allocate per-key deterministic felt-on-wire impact noise burst.
-    c.feltSlot=index;
-    {
+    if(c.pluckMode||mStrike>0.f){
+      c.feltSlot=index;
       FeltBurst& fb=feltPool[c.feltSlot];
       fb=FeltBurst{};
       fb.active=true;fb.key=index;fb.place=kPlace;fb.share=kShare;
@@ -2523,11 +2534,12 @@ struct Piano::Impl {
         fb.airScale=static_cast<float>(mix(9.0e-5,6.0e-4,topW));
         fb.envDecay=static_cast<float>(std::exp(-1./(mix(.003,.0042,topW)*sampleRate)));
       }
+      if(!c.pluckMode){fb.rimScale*=mStrike;fb.airScale*=mStrike;}
       std::uint32_t seed=chance^(static_cast<std::uint32_t>(index+1)*2654435761u);
       if(!seed)seed=0x9e3779b9u;
       seed^=seed<<13;seed^=seed>>17;seed^=seed<<5;
       fb.rng=seed;
-    }
+    }else c.feltSlot=-1;
   }
   // One step of the hammer and all 1..3 strings of the unison together using
   // Sherman-Morrison on the rank-1 hammer-coupling system (D + a 1 dF^T) dx = r.
@@ -2747,12 +2759,13 @@ struct Piano::Impl {
       if(departed||c.age>sampleRate*.08){
         c.active=false;
         if(departed){
+          const float mCatch=strikeMechanicsGain(controls.mechanics);
           const Design& d=table->design;const double back=-c.velocity;
           const double delay=sampleRate*(d.catchSeconds+d.catchRun/back)*c.late;
-          if(delay<=std::numeric_limits<int>::max()-s){
+          if(mCatch>0.f&&delay<=std::numeric_limits<int>::max()-s){
             if(catchIn[c.key]<0&&catchAt[c.key][0]==0&&catchAt[c.key][1]==0&&catchAt[c.key][2]==0&&catchAt[c.key][3]==0)++catches;
             catchIn[c.key]=s+static_cast<int>(delay);
-            catchPush[c.key]=static_cast<float>(c.catchMass*back*c.strength*sampleRate);
+            catchPush[c.key]=static_cast<float>(mCatch*c.catchMass*back*c.strength*sampleRate);
           }
         }
         break;
@@ -3620,7 +3633,7 @@ struct Piano::Impl {
       // level 2.15.0 gave it at its default Room; the room's size sets how
       // much and how long it rings (sizeRoom). Closing a grand's lid shields
       // inside microphones (Close and Tube) from the room.
-      const double lidIsolation=!t.design.upright&&(mic==micClose||mic==micTube)?mix(.58,1.,std::pow(lid,.7)):1.;
+      const double lidIsolation=(mic==micClose||mic==micTube)?mix(t.design.upright?.72:.58,1.,std::pow(lid,.7)):1.;
       roomShare[mic]=static_cast<float>(controls.roomHeard?even*spec.room*lidIsolation:0);
       // The room hears the piano as the distant pair does.
       for(int feed=0;feed<2;++feed){
@@ -5518,7 +5531,7 @@ void Piano::prepare(double sampleRate){
   p.wooshHi=bandpassBiquad(2200.,1.5,p.sampleRate);
   p.wooshAttack=static_cast<float>(1.-std::exp(-1./(.012*p.sampleRate)));
   p.wooshRelease=static_cast<float>(1.-std::exp(-1./(.055*p.sampleRate)));
-  p.wooshGain=static_cast<float>(.036*std::sqrt(p.sampleRate/48000.));
+  p.wooshGain=static_cast<float>(.108*std::sqrt(p.sampleRate/48000.));
   p.prepareRoom();
   p.select();
   reset();
@@ -5614,7 +5627,7 @@ void Piano::strike(int key,float velocity,float soft,std::uint32_t chance) noexc
     p.strikeTilt=strikeTiltSpread*draw();shift=strikeShiftSpread*draw();p.strikeFelt=strikeFeltSpread*draw();}
   const KeyData& made=p.table->keys[key];
   if(p.controls.preparation==Preparation::plucked&&p.controls.prepAmount>0.f){
-    const double xp=clamp(static_cast<double>(p.controls.prepPosition),.10,.25)+shift/made.length;
+    const double xp=clamp(static_cast<double>(p.controls.prepPosition)+shift/made.length,.05,.50);
     const double dA=pi*xp,dB=pi*.0012/(2*made.length);
     const double ca=std::cos(dA),sa=std::sin(dA),cb=std::cos(dB),sb=std::sin(dB);
     double sinA=0.,cosA=1.,sinB=0.,cosB=1.;
@@ -5690,8 +5703,8 @@ void Piano::triggerKeyDown(int key,float velocity,std::uint32_t chance) noexcept
   const double m=p.controls.mechanics*actionSpread(chance);
   int place;float share;Impl::placeOfKey(key,place,share);
   const int delay=static_cast<int>(std::lround(mix(.010,.002,v)*p.sampleRate));
-  const double rimImp=m*mix(1.,.55,u)*(.00022+.00055*v*v)*p.sampleRate;
-  const double airAmp=m*(.0024+.0058*v*v)*(p.table->design.upright?1.1:1.);
+  const double rimImp=m*mix(1.,.55,u)*(.0022+.0055*v*v)*p.sampleRate;
+  const double airAmp=m*(.024+.058*v*v)*(p.table->design.upright?1.1:1.);
   const std::uint32_t seed=chance^(static_cast<std::uint32_t>(key+1)*2654435761u)^0x1234567u;
   p.spawnAction(place,share,.25f,delay,rimImp,mix(135.,185.,u),mix(360.,620.,u),1.6,1.0,mix(1600.,2800.,u),1.1,.85,airAmp,.006,seed);
 }
@@ -5711,10 +5724,10 @@ void Piano::triggerKeyUp(int key,float strikeVelocity,float heldSeconds,float da
   int place;float share;Impl::placeOfKey(key,place,share);
   const double releaseGain=mix(.65,1.35,rv);
   const double velTrack=.20+.80*v*v;
-  const double rimImp=damped?-m*releaseGain*.00035*dc*velTrack*fade*p.sampleRate:0.;
+  const double rimImp=damped?-m*releaseGain*.0049*dc*velTrack*fade*p.sampleRate:0.;
   const double keyRet=(.15+.85*v*v)*fade;
   const double damperWeight=damped?dc*(1.-.45*clamp(key/66.,0.,1.))*velTrack*fade:0.;
-  const double airAmp=m*releaseGain*(.0024*keyRet+.0028*damperWeight)*(p.table->design.upright?1.1:1.);
+  const double airAmp=m*releaseGain*(.0336*keyRet+.0392*damperWeight)*(p.table->design.upright?1.1:1.);
   const double thumpHz=damped?mix(95.,155.,clamp(key/66.,0.,1.)):220.;
   const double woodHz=damped?mix(240.,480.,key/(keyCount-1.)):mix(460.,680.,key/(keyCount-1.));
   const double feltHz=damped?1200.:2500.;
@@ -5724,7 +5737,7 @@ void Piano::triggerKeyUp(int key,float strikeVelocity,float heldSeconds,float da
     const double liveRms=Impl::liveStringRms(p.voices[key]);
     if(liveRms>1e-2){
       const double u=key/(keyCount-1.);
-      const double brush=m*dc*mix(.75,1.25,rv)*clamp(liveRms/25.,0.,1.)*.0045*(p.table->design.upright?1.1:1.);
+      const double brush=m*dc*mix(.75,1.25,rv)*clamp(liveRms/25.,0.,1.)*.063*(p.table->design.upright?1.1:1.);
       p.spawnAction(place,share,.20f,0,0.,thumpHz,woodHz,1.5,.25,mix(650.,2200.,u),1.6,1.,brush,mix(.030,.012,u),seed^0x632be5abu);
     }
   }
@@ -5734,8 +5747,8 @@ void Piano::triggerPedal(bool down,std::uint32_t chance) noexcept {
   if(!(p.controls.mechanics>0.f))return;
   const double m=p.controls.mechanics*p.pedalSpeedScale*actionSpread(chance);
   const double bodyScale=p.table->design.upright?.75:1.;
-  const double rimImp=m*bodyScale*(down?.0022:-.0014)*p.sampleRate;
-  const double airAmp=m*bodyScale*(down?.0045:.0035);
+  const double rimImp=m*bodyScale*(down?.0066:-.0042)*p.sampleRate;
+  const double airAmp=m*bodyScale*(down?.0135:.0105);
   const std::uint32_t seed=chance^(down?0x517cc1b7u:0x85ebca6bu);
   p.spawnAction(down?4:6,.35f,.85f,0,rimImp,down?120.:150.,down?260.:480.,1.4,1.0,down?1150.:2100.,1.1,.85,airAmp,down?.012:.008,seed);
   if(down&&p.controls.sympathetic>0.f)p.railIm+=m*bodyScale*7.0;
