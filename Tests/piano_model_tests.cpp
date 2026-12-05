@@ -546,6 +546,29 @@ int main(){
     check(off<with-20&&more>with+3,"Sympathetic sets how strongly");
   }
   {
+    // Pinblock mass roll-off prevents broadband frame impacts on rapid treble
+    // octaves under full sustain from exciting unplayed non-chord neighbors.
+    Controls c;c.body=Body::concertGrand;c.room=0;c.sympathetic=.5f;c.duplex=.5f;
+    b.start(c);piano.setPedal(1.f);
+    for(int midi:{46,53,62,74}){piano.strike(keyOf(midi),.55f);b.run(.08);}
+    for(int n=0;n<8;++n){piano.strike(keyOf(n&1?94:82),.6f);b.run(.12);}
+    const double from=.55,to=b.now();
+    const double bb5=b.take.tone(b.take.pitch(932.33,from,to,20),from,to);
+    const double d4=b.take.tone(b.take.pitch(293.66,from,to,15),from,to);
+    const double f4=b.take.tone(b.take.pitch(349.23,from,to,15),from,to);
+    const double bb4=b.take.tone(b.take.pitch(466.16,from,to,15),from,to);
+    const double d5=b.take.tone(b.take.pitch(587.33,from,to,15),from,to);
+    double maxNonChord=-200;
+    for(const double f:{622.25,659.25,739.99,1108.73}){
+      const double nonChord=b.take.tone(b.take.pitch(f,from,to,20),from,to);
+      maxNonChord=std::max(maxNonChord,nonChord);
+      check(nonChord<=bb5-28.,"unplayed chromatic neighbors stay >=28 dB below A#5 under rapid octave strikes");
+    }
+    std::cout<<"Etude Bb octaves: A#5="<<bb5<<" dB, D4="<<d4<<" F4="<<f4<<" A#4="<<bb4<<" D5="<<d5
+             <<" maxNonChord="<<maxNonChord<<" (diff="<<(maxNonChord-bb5)<<" dB)\n";
+    check(d4>bb5-12&&f4>bb5-12&&bb4>maxNonChord+6&&d5>maxNonChord+5,"harmonic Bb chord partials remain strong under sustain");
+  }
+  {
     // The speaking length is damped at the key. The duplex length lies
     // beyond the bridge, where lifting all the dampers cannot affect it.
     Controls c=bare();c.roomHeard=false;c.duplex=1;

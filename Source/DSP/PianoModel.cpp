@@ -494,8 +494,10 @@ constexpr double keyboardWidth=1.23;    // m, centred on the board's edge
 // pitch 72 to 89 dB under the peak of a forte note struck from C6 to F#7.
 // The bridge's own travel left the first 25 dB short in the median and the
 // second 40. The two disagree by a few dB: at this give the first is still
-// 6 to 8 dB short and the second within 3 dB.
-constexpr double frameGive=1.35e-7,frameCorner=700;
+// 6 to 8 dB short and the second within 3 dB. frameCorner and frameEndCorner
+// model cast-iron pinblock mass loading so low-mid pedalled bloom stays warm
+// without broadband hammer impulses plucking unrelated midrange chromatic strings.
+constexpr double frameGive=1.20e-7,frameCorner=300,frameEndCorner=260;
 constexpr double bankBridgeShare=.87;
 // Low-band cross-bridge sympathetic coupling: FEM real transfer mobility from
 // mode 0 up to lowCrossTop, beam-loaded by lowCrossShare, combined in a two-band
@@ -834,9 +836,9 @@ void designStrings(Tables& t,int body) noexcept {
     if(k.strings>1){float mean=0;for(int j=0;j<k.strings;++j)mean+=k.detune[j];
       for(int j=0;j<k.strings;++j)k.detune[j]-=mean/k.strings;}
     else k.detune[0]=0;
-    // The length behind the bridge, tuned near the octave and the twelfth.
-    k.duplexRatio[0]=static_cast<float>(2*(1+.012*r.symmetric()));
-    k.duplexRatio[1]=static_cast<float>(3*(1+.012*r.symmetric()));
+    // The length behind the bridge, regulated tightly near the octave and the twelfth.
+    k.duplexRatio[0]=static_cast<float>(2*(1+.0025*r.symmetric()));
+    k.duplexRatio[1]=static_cast<float>(3*(1+.0025*r.symmetric()));
     int count=0;
     for(int n=1;n<=maxK;++n){
       const double ratio=n*std::sqrt(1+k.inharmonicity*n*n);
@@ -3450,7 +3452,8 @@ struct Piano::Impl {
         nap=static_cast<float>(1.-std::exp(-hertz/damperNapCornerHz));
         in=static_cast<float>(driven);
         out=static_cast<float>(pull);
-        end=static_cast<float>(std::abs(driven)); // the frame's drive is not the bridge's
+        const double endMass=1./(1.+(hertz/frameEndCorner)*(hertz/frameEndCorner));
+        end=static_cast<float>(std::abs(driven)*endMass); // pinblock mass rolls off high-frequency near-end plucking
       };
       for(int slot=0;slot<bankSlots;++slot){const int at=i*bankSlots+slot;
         bankEnd[at]=bankBack[at]=0;bankHeld[at]=0;
