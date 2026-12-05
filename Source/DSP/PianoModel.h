@@ -129,12 +129,13 @@ public:
   // a fitted damper (0 lifted, 1 resting), excluding the independent mute.
   int firstUndampedKey() const noexcept;
   float damperWeight(int key) const noexcept;
-  // The sustain pedal's travel, 0 up to 1 down.
-  void setPedal(float travel) noexcept;
+  // Full pedal travel sets the speed of contact at the stops. maxLift limits
+  // the travel transmitted to the dampers once the linkage is fully raised.
+  void setPedal(float travel,float maxLift=1.f) noexcept;
   // The pedal's mechanical noise / keybed / key-up triggers, routed through the
   // soundboard rim and spatial near-field air projection into all 5 mics and room.
   void triggerKeyDown(int key,float velocity,std::uint32_t chance=0) noexcept;
-  void triggerKeyUp(int key,float strikeVelocity,float heldSeconds,float damperContact,std::uint32_t chance=0) noexcept;
+  void triggerKeyUp(int key,float strikeVelocity,float heldSeconds,float damperContact,std::uint32_t chance=0,float releaseVelocity=.5f) noexcept;
   void triggerPedal(bool down,std::uint32_t chance=0) noexcept;
   // Pitch bend of everything sounding, in semitones.
   void setBend(float semitones) noexcept;

@@ -51,6 +51,16 @@ committed; `Docs/decisions.md` records the verdicts. The
 
 ## Version history
 
+### 3.0.0 — 2026-12-05 — treble composure, expressive releases, and pedal realism
+
+Refines high-frequency radiation, treble dynamic balance, key release realism, and continuous sustain/una corda pedal behavior across all five pianos, confirmed by ear against 3.0.0 (`A`) and Arturia Piano V3 (`P`):
+
+- **Radiation, bloom, and bass balance:** switched the bridge-radiation high roll-off to a critically damped two-pole lowpass (`5600 Hz`, `Q = 0.54`) with Soundboard-scaled diffuse HF weighting, lowered the grand odd-order harmonic bloom focus to `1800 Hz` (`gain = 0.50`), velocity-scaled below-C6 `FeltBurst` high-band energy (`0.30–0.80`), and trimmed bass `lfBypassGain` from `0.30` to `0.18`.
+- **Treble composure & keybed mass:** smoothed the `C5–E7` treble velocity floor lift and `F#5–E7` top-rise taper, and tapered keybed rim impulse mass up the compass (`1.0x` at `A0` to `0.55x` at `C8`).
+- **Release velocity & string-coupled damper brush:** added `Engine::noteOff(note, releaseVelocity01, channel)` (keeping `noteOff(note, channel)` backward-compatible), wired MIDI Note-Off velocity in the plug-in and `keyra_render`, modulated damper seating speed (`0.55x–1.45x`), expanded `actionSlots` (`16 -> 24`), and added a live-string-energy-coupled felt-on-string contact brush (`650–2200 Hz`) on damped releases.
+- **Pedal nuance:** scaled continuous sustain pedal end-stop mechanics by ramp speed (`0.55x–1.30x`), added chord-string-energy coupling to upward pedal release `woosh`, and extended grand `una corda` felt relaxation time by `+22%` on ungrooved edge felt.
+- **Calibration & tests:** regenerated `Source/DSP/KeyVoicing.h`, re-pinned `pascalScale` (`-9.00 VU` exact on all five bodies), passed `KeyraLevels --check`, `KeyraDSPCxx17` (0 warnings), and `13/13` CTest suites.
+
 ### 2.29.1 — 2026-12-01 — a gentler grand treble
 
 The grand's hammer felt forgets its compression sooner: 90 microseconds at

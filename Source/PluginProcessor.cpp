@@ -187,7 +187,8 @@ void KeyraAudioProcessor::dispatch(const juce::MidiMessage& message) noexcept
         if (message.getNoteNumber() >= 21 && message.getNoteNumber() <= 108)
             noteActivity.store(true, std::memory_order_relaxed);
     } else if (message.isNoteOff()) {
-        engine.noteOff(message.getNoteNumber(), channel);
+        const float rel = message.getFloatVelocity() > 0.0f ? message.getFloatVelocity() : 0.5f;
+        engine.noteOff(message.getNoteNumber(), rel, channel);
     } else if (message.isController()) {
         const auto controller = message.getControllerNumber();
         // Channel-wide release also cancels the GUI presses owned on channel 1.

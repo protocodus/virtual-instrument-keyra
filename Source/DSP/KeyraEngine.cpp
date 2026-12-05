@@ -52,7 +52,7 @@ struct Engine::Impl {
   model::Piano piano;
   // Pascals at the microphones to the output's units, for each piano: what
   // puts its typical playing at -9 VU on Reason's meter (Tools/KeyraLevels.cpp).
-  static constexpr double pascalScale[]{.213177,.224190,.215433,.228814,.231560};
+  static constexpr double pascalScale[]{.211184,.228789,.220175,.229327,.227042};
   static_assert(std::size(pascalScale)==model::bodyCount,"pascalScale must have one entry per Body");
   std::array<float,chunk> pianoLeft{},pianoRight{};
   // Each microphone's own output through a chunk, held back by the output
@@ -118,7 +118,7 @@ struct Engine::Impl {
     for(int key=0;key<88;++key){bool held=false;
       for(const auto& channel:channels)held=held||channel.presses[key]>0||channel.captured[key];
       piano.holdDamper(key,held);}
-    piano.setPedal(std::min(pedalLift,sharedSustain()));
+    piano.setPedal(sharedSustain(),pedalLift);
     if(!piano.silent())wake();
   }
   void applyControls() noexcept {
@@ -132,12 +132,12 @@ struct Engine::Impl {
     c.preparation=set.preparation;c.prepAmount=set.prepAmount;c.prepPosition=set.prepPosition;
     piano.setControls(c);
   }
-  void release(int note) noexcept {
+  void release(int note,float releaseVelocity) noexcept {
     const int key=note-21;
     for(const auto& owner:channels)if(owner.presses[key])return;
     const double held=static_cast<double>(clock-lastStrikeFrame[key])/sampleRate;
     const float contact=key>=piano.firstUndampedKey()?0.f:piano.damperWeight(key);
-    piano.triggerKeyUp(key,lastStrikeVelocity[key],static_cast<float>(held),contact,nextChance());
+    piano.triggerKeyUp(key,lastStrikeVelocity[key],static_cast<float>(held),contact,nextChance(),releaseVelocity);
     if(!piano.silent())wake();
   }
   void soundPedal(bool down) noexcept {
@@ -146,6 +146,7 @@ struct Engine::Impl {
   }
   void pedalEdge(bool audible=true) noexcept {
     const float level=sharedSustain();
+    piano.setPedal(level,pedalLift);
     const bool held=level>=pedalClear||(pedalHeld&&level>pedalRest);
     if(audible&&held!=pedalHeld)soundPedal(held);
     pedalHeld=held;
@@ -251,7 +252,8 @@ void Engine::noteOn(int note,float velocity,int channel) noexcept {
   if(note<21||note>108)return;
   impl->strike(note,bounded(velocity),ch);
 }
-void Engine::noteOff(int note,int channel) noexcept {
+void Engine::noteOff(int note,int channel) noexcept {noteOff(note,.5f,channel);}
+void Engine::noteOff(int note,float releaseVelocity01,int channel) noexcept {
   const int ch=channelIndex(channel);if(ch<0)return;
   const int sw=switchIndex(note);
   if(sw>=0){
@@ -263,7 +265,7 @@ void Engine::noteOff(int note,int channel) noexcept {
   }
   if(note<21||note>108)return;
   auto& count=impl->channels[ch].presses[note-21];
-  if(count>0&&--count==0){impl->syncPiano();impl->release(note);}
+  if(count>0&&--count==0){impl->syncPiano();impl->release(note,bounded(releaseVelocity01));}
 }
 void Engine::controlChange(int cc,int value,int channel) noexcept {
   const int ch=channelIndex(channel);if(ch<0)return;
@@ -276,7 +278,7 @@ void Engine::controlChange(int cc,int value,int channel) noexcept {
     const auto released=state.presses;
     state.presses.fill(0);state.keySwitches.fill(0);p.capture(ch);p.pedalEdge(false);
     p.syncPiano();
-    for(int key=0;key<model::keyCount;++key)if(released[key])p.release(key+21);
+    for(int key=0;key<model::keyCount;++key)if(released[key])p.release(key+21,.5f);
     return;
   }
   else if(cc==120){
@@ -320,8 +322,8 @@ void Engine::process(float* left,float* right,float* const* mics,int frames) noe
   auto& p=*impl;
   p.clock+=static_cast<std::uint64_t>(frames);
   if(p.sleeping){
-    std::fill_n(left,frames,0.f);std::fill_n(right,frames,0.f);
-    if(mics)for(int c=0;c<2*model::micCount;++c)if(mics[c])std::fill_n(mics[c],frames,0.f);
+    // The silent piano also times continuous pedal travel between events.
+    p.piano.process(left,right,mics,frames);
     p.gain=p.set.gain;p.width=p.set.width;
     return;
   }

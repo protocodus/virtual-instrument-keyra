@@ -77,10 +77,90 @@ struct Bench {
 // The strings alone: no room, no open strings or duplex scales to answer.
 Controls bare(){Controls c;c.roomHeard=false;c.room=0;c.sympathetic=0;c.duplex=0;return c;}
 int keyOf(int midi){return midi-21;}
+
+void checkDamperBrush(Bench& b){
+  // Identical key-return velocity, hold time and seed on every take. Subtract
+  // a matching string-only take to measure the action while the note rings.
+  const auto releaseAction=[&](int key,float strike,float mechanics,bool fire){
+    Controls c=bare();c.mechanics=mechanics;b.start(c);
+    b.piano.holdDamper(key,true);
+    b.piano.strike(key,strike);
+    b.run(.12);b.take={};
+    b.piano.holdDamper(key,false);
+    if(fire)b.piano.triggerKeyUp(key,.1f,.12f,1.f,17);
+    b.run(.10);
+    return b.take;
+  };
+  const auto isolated=[&](int key,float strike,float mechanics){
+    Take on=releaseAction(key,strike,mechanics,true);
+    const Take off=releaseAction(key,strike,mechanics,false);
+    for(std::size_t i=0;i<on.left.size();++i){
+      on.left[i]-=off.left[i];on.right[i]-=off.right[i];
+    }
+    return on;
+  };
+  // The key return also excites a low rim thump. Measure the upper band
+  // where the register-tuned felt brush contributes after the initial impact.
+  const auto brushBand=[](const Take& t){return t.db(.02,.08)+t.above(1000,.02,.08);};
+  const int c4=keyOf(60);
+  const double quiet=brushBand(isolated(c4,.06f,1.f));
+  const double ringing=brushBand(isolated(c4,1.f,1.f));
+  std::cout<<"Damper release above 1 kHz on quiet/ringing string "<<quiet<<" / "<<ringing<<" dB\n";
+  check(ringing>quiet+6.,"vibrating strings give a louder damper contact brush");
+  const auto silent=isolated(c4,1.f,0.f);
+  const auto zero=[](float sample){return sample==0.f;};
+  check(std::all_of(silent.left.begin(),silent.left.end(),zero)&&std::all_of(silent.right.begin(),silent.right.end(),zero),
+        "zero Mechanics gives exactly zero added release action");
+  const int undamped=b.piano.firstUndampedKey();
+  const double trebleQuiet=brushBand(isolated(undamped,.06f,1.f));
+  const double trebleLoud=brushBand(isolated(undamped,1.f,1.f));
+  check(std::abs(trebleLoud-trebleQuiet)<.05,"an undamped key has only the ordinary key return");
+}
+
+void checkPedalWooshChord(Bench& b){
+  const auto lift=[&](bool chord,float mechanics,bool splitBlocks=false,float sympathetic=.5f){
+    Controls c=bare();c.sympathetic=sympathetic;c.mechanics=mechanics;b.start(c);
+    // Wake every take above the woosh band so the silent control also renders the lift.
+    b.piano.setPedal(.69f);b.piano.setPedal(.70f);
+    if(chord)for(int midi:{48,52,55,60}){
+      b.piano.holdDamper(keyOf(midi),true);
+      b.piano.strike(keyOf(midi),1.f);
+    }
+    b.run(.08);b.take={};
+    if(chord)for(int midi:{48,52,55,60})b.piano.holdDamper(keyOf(midi),false);
+    for(int step=1;step<=6;++step){
+      b.piano.setPedal(.70f-.60f*step/6);
+      if(splitBlocks){b.run(.003);b.run(.007);}else b.run(.010);
+    }
+    b.run(.04);
+    return b.take;
+  };
+  const auto brushDb=[](Take on,const Take& off){
+    for(std::size_t i=0;i<on.left.size();++i){
+      on.left[i]-=off.left[i];on.right[i]-=off.right[i];
+    }
+    return on.db(0,.10)+on.above(1000,0,.10);
+  };
+  const Take silentOff=lift(false,0.f);
+  const auto zero=[](float sample){return sample==0.f;};
+  check(std::all_of(silentOff.left.begin(),silentOff.left.end(),zero)&&std::all_of(silentOff.right.begin(),silentOff.right.end(),zero),
+        "pedal lift with zero Mechanics produces exactly zero samples on silent strings");
+  const double silent=brushDb(lift(false,.5f),silentOff);
+  const Take chordOff=lift(true,0.f),chordOn=lift(true,.5f);
+  const double ringing=brushDb(chordOn,chordOff);
+  std::cout<<"Pedal lift above 1 kHz on silent/ringing strings "<<silent<<" / "<<ringing<<" dB\n";
+  check(silent>-100.&&ringing>silent+1.,"a ringing C-major chord increases pedal damper woosh above 1 kHz");
+  const Take split=lift(true,.5f,true);
+  check(chordOn.left==split.left&&chordOn.right==split.right,"chord pedal lift repeats across reset and host block sizes");
+  const Take noSymp=lift(true,.5f,false,0.f),stringsOnly=lift(true,0.f,false,0.f);
+  check(noSymp.left==stringsOnly.left&&noSymp.right==stringsOnly.right,"zero Sympathetic gives exactly zero added chord pedal woosh");
+}
 }
 
 int main(){
   auto bench=std::make_unique<Bench>();auto& b=*bench;auto& piano=b.piano;
+  checkDamperBrush(b);
+  checkPedalWooshChord(b);
   {
     // A room glide crosses a board-history wrap and a cable is connected
     // during the tail. Only the host's choice of buffer sizes changes.

@@ -105,8 +105,52 @@ void* operator new[](std::size_t size){return ::operator new(size);}
 void operator delete(void* p) noexcept {std::free(p);}void operator delete[](void* p) noexcept {std::free(p);}
 void operator delete(void* p,std::size_t) noexcept {std::free(p);}void operator delete[](void* p,std::size_t) noexcept {std::free(p);}
 
+namespace {
+void checkReleaseVelocity(Bench& b){
+  const auto release=[&](float velocity,float mechanics){
+    auto p=strings();p.roomHeard=false;p.sympathetic=0;p.gain=.1f;
+    b.start(p);b.engine.noteOn(60,.85f,3);b.run(.12);
+    p.mechanics=mechanics;b.engine.setParameters(p);
+    if(velocity<0)b.engine.noteOff(60,3);
+    else b.engine.noteOff(60,velocity,3);
+    b.take={};b.run(.25);return b.take;
+  };
+  check(release(-1,1).audio==release(.5f,1).audio,"legacy noteOff matches explicit neutral release on the same channel");
+  const Take slow=release(.1f,0),fast=release(.95f,0);
+  check(fast.db(.06,.18)<slow.db(.06,.18)-.2,"faster release seats the damper sooner with Mechanics off");
+  const auto actionDb=[&](float velocity,const Take& stringsOnly){
+    Take t=release(velocity,1);
+    for(std::size_t i=0;i<t.audio.size();++i)t.audio[i]-=stringsOnly.audio[i];
+    return t.db(.005,.08);
+  };
+  check(actionDb(.95f,fast)>actionDb(.1f,slow)+2.,"faster release makes a louder key return");
+}
+
+void checkPedalSpeed(Bench& b){
+  // Disable sympathetic motion so the first audible event is the end stop.
+  const auto contact=[&](double interval,int stepsBeforeEdge){
+    auto p=action();p.sympathetic=0;p.roomHeard=false;p.gain=.07f;b.start(p);
+    for(int i=1;i<=stepsBeforeEdge;++i){
+      b.run(interval);b.engine.controlChange(64,6*i);
+    }
+    b.run(interval);b.take={};
+    b.engine.controlChange(64,stepsBeforeEdge==19?120:127);
+    b.run(.1);return b.take;
+  };
+  const Take binary=contact(.02,0);
+  check(binary.peak(0,.1)>0,"a binary pedal press sounds its end stop");
+  check(contact(.025,9).audio==binary.audio,"a switch-sized jump restores neutral pedal speed on that same edge");
+  const double neutral=binary.db(0,.1);
+  const double slow=contact(.025,19).db(0,.1)-neutral;
+  const double fast=contact(.002,19).db(0,.1)-neutral;
+  check(std::abs(slow-20*std::log10(.55))<.05&&std::abs(fast-20*std::log10(1.30))<.05,
+        "slow and fast continuous pedal stops follow their speed gains relative to a binary press");
+}
+}
+
 int main(){
   auto bench=std::make_unique<Bench>();auto& b=*bench;auto& e=b.engine;
+  checkReleaseVelocity(b);checkPedalSpeed(b);
   {
     check(keyra::Parameters{}.mechanics==keyra::defaultMechanicsGain,
           "a new instrument uses the chosen Mechanics gain");

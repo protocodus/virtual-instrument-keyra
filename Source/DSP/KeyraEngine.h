@@ -66,6 +66,7 @@ public:
   // Piano notes are21..108; other note numbers are ignored.
   void noteOn(int note,float velocity01,int channel=1) noexcept;
   void noteOff(int note,int channel=1) noexcept;
+  void noteOff(int note,float releaseVelocity01,int channel=1) noexcept;
   void controlChange(int cc,int value,int channel=1) noexcept;
   void pitchBend(float semitones,int channel=1) noexcept;
   // Audio-thread query for front ends to publish through their own UI bridge.
