@@ -67,9 +67,8 @@ struct Controls {
   bool invert[micCount]{};
   // The size of the room every microphone hears, each at its own share by
   // where it stands (the owner, 2026-11-16: "one knob to impact size of the
-  // room"): 0 a small room ringing 0.29 s, 0.5 0.8 s, 1 a hall's 2.2 s, its
-  // lengths growing with it. 0.6 by default, a recital room's 1 s, which
-  // the close pair hears as a small hint (PianoModel.cpp, roomScaleSpan).
+  // room"): scaled in golden-ratio powers (phi^2 span): 0.34 s at 0, 0.89 s
+  // at 0.5, 1.08 s at 0.6 (default), 2.33 s concert hall at 1.
   float room=.6f;
   // Whether the microphones hear the room at all: for the tools' and tests'
   // dry measures; no front end turns it off.
@@ -92,8 +91,8 @@ struct Controls {
 // The technician's voicing trim at each end of the scale, in dB.
 double scaleTrimDb(int key,bool upright) noexcept;
 
-// How much longer the room's paths and decay time are at this Room than at
-// 0.5: 0.364 at 0, 2.75 at 1 (PianoModel.cpp, roomScaleSpan).
+// How much longer the room's decay time is at this Room than at 0.5:
+// phi^-2 = 0.382 at 0, phi^2 = 2.618 at 1 (PianoModel.cpp, roomScaleSpan).
 double roomScale(float room) noexcept;
 
 // Pitch offset in cents from equal temperament for `key` (0 = A0..87 = C8),

@@ -45,6 +45,10 @@
 namespace keyra { namespace model {
 namespace {
 constexpr double pi=3.14159265358979323846;
+constexpr double phi=1.6180339887498948482;
+constexpr double invPhi=0.6180339887498948482;
+constexpr double invPhi2=0.3819660112501051518;
+constexpr double invPhi3=0.2360679774997896964;
 constexpr double soundSpeed=343;
 constexpr double steelYoung=2.0e11,steelDensity=7850;
 
@@ -395,25 +399,17 @@ constexpr float roomLevel=.556f;
 // whatever the lines.
 constexpr float roomMix=.17677670f,roomFeed=.35355339f;
 // Room is the room's size (2.18.0, the owner: "one knob to impact size of
-// the room"). In rooms of one shape and one kind of surface the reverberation
-// time grows as the size does (W. C. Sabine: T60 = 0.161 V / (a S), and V / S
-// grows with the length), and so does every path between the walls; so a
-// size scales the lines' lengths and the decay time together, by
-// roomScaleSpan^(2 Room - 1): 0.29 s at Room 0, a small furnished room; 0.8 s
-// at 0.5, the room of 2.17.0; 2.2 s at 1, a concert hall's (L. Beranek's
-// halls stand at 1.8 to 2.2 s occupied). Each line then loses the same over
-// one pass at every size, so a size only moves the lines: a larger room plays
-// the same echoes further apart, longer and sparser, with the same energy. A
-// real room's diffuse level also falls with its volume (Sabine), which this
-// leaves out: Room sizes the room, it does not set its level.
-constexpr double roomMiddleT60=.8,roomScaleSpan=2.75;
-// The lines at the middle size: spread evenly on a log scale over 19 to
-// 97 ms (2.17.0, the owner's D).
+// the room"). Its decay time scales by phi^(4 Room - 2) = (phi^2)^(2 Room - 1)
+// around Fibonacci 0.89 s at 0.5 (0.340 s at 0, 1.079 s at 0.6, 2.330 s at 1),
+// while the FDN delay lengths span phi^-1.5 .. sqrt(phi) around 0.5 (total span
+// phi^2) so small rooms avoid modal clustering and halls build silky density.
+constexpr double roomMiddleT60=.89,roomScaleSpan=phi*phi,roomLenSpan=1.272019649514069;
+// The 32 FDN lines at the middle size: Fibonacci 21 to 89 ms (F_8..F_11) with
+// golden-ratio low-discrepancy log spacing so no modes coincide.
 constexpr double roomLineSeconds[roomLines]{
-  .019000,.020026,.021107,.022247,.023448,.024714,.026049,.027455,.028938,.030501,.032147,.033883,.035713,.037641,.039674,.041816,
-  .044074,.046454,.048962,.051606,.054393,.057330,.060425,.063688,.067127,.070752,.074572,.078599,.082843,.087316,.092031,.097000};
-// The FDN uses odd prime delays. Size each ring for the longest prime it
-// will read at this sample rate, including interpolation headroom.
+  .021000,.022205,.023887,.024562,.025257,.027170,.027939,.030055,.030905,.031779,.034187,.035154,.036148,.038886,.039986,.043015,
+  .044232,.045483,.048928,.050312,.054123,.055654,.057228,.061563,.063304,.065095,.070026,.072006,.077461,.079652,.081905,.089000};
+// The FDN uses odd prime delays at 48 kHz and scales them linearly by sampleRate / 48000.
 constexpr bool isPrime(int n){
   for(int d=2;d*d<=n;++d)if(n%d==0)return false;
   return n>1;
@@ -425,7 +421,8 @@ constexpr int roomLineLength(int line,double samplesPerSecond){
 }
 constexpr int roomRingOf(int line,double sampleRate){
   int size=1;
-  const int need=roomLineLength(line,roomScaleSpan*sampleRate)+static_cast<int>(.0001*sampleRate)+4;
+  const int refPrime=roomLineLength(line,roomLenSpan*48000.);
+  const int need=static_cast<int>(refPrime*(sampleRate/48000.)+.5+.001*sampleRate)+16;
   while(size<need)size<<=1;
   return size;
 }
@@ -461,14 +458,11 @@ static_assert([]{for(int r:roomRow)if(r==1||r==3)return false;return true;}(),"n
 //  - a darker room inside the case: the close pair under the lid and the tube
 //    over the strings hear the room through the case's opening, taken as a
 //    one-pole at 2 and 4 kHz (an estimate, not a measurement).
-// The room at the middle size: walls 3 m behind the keyboard (a grand) or
-// across from the open back (an upright), 9 m beyond the far end, 4.5 m to
-// either side, the ceiling 5 m over the floor. Sabine's absorption for it at
-// 0.8 s is 0.27, so a wall gives back sqrt(0.73) of the sound; the walls grow
-// with Room's size, and stand at least 1.5 m beyond every microphone: a
-// pair set 6 m off needs a room that holds it, and half a metre from three
-// surfaces it heard them 1 to 3 ms late at 0.8 (a comb every 300 Hz).
-constexpr int earlyWalls=5;
+// The room at the middle size follows golden-ratio proportions (1 : phi : phi^2
+// = 5.5 m height : 8.9 m width : 14.4 m length) with 5 primary walls, an
+// overhead stage canopy, and 7 second-order lateral/corner/balcony bounces
+// (13 reflections total, F_7).
+constexpr int earlyWalls=13;
 constexpr double wallReflection=.854;
 constexpr float roomSignOf(int row,int line){int bits=row&(line>>1),odd=0;while(bits){odd^=bits&1;bits>>=1;}return odd?-1.f:1.f;}
 struct RoomSigns{float of[micCount][roomLines];};
@@ -1742,27 +1736,48 @@ struct Piano::Impl {
   // Each line's length in samples, and while a size glides (roomGliding
   // samples more), where it is between samples and its step.
   int roomDelay[roomLines]{},roomGliding=0;
-  float roomGlideAt[roomLines]{},roomGlideStep[roomLines]{};
+  double roomGlideAt[roomLines]{},roomGlideStep[roomLines]{};
   float roomSized=-1;   // the Room the lines are set for
   // Each microphone channel's first reflections off the walls (sizeRoom): what
   // it heard directly, and each wall's delay and gain, each gliding to its
   // target with the lines.
   static constexpr int earlySize=32768;
-  float earlyDelay[2*micCount][earlyWalls]{},earlyStep[2*micCount][earlyWalls]{},earlyGain[2*micCount][earlyWalls]{};
-  float earlyTarget[2*micCount][earlyWalls]{},earlyGainStep[2*micCount][earlyWalls]{},earlyGainTarget[2*micCount][earlyWalls]{};
+  double earlyDelay[2*micCount][earlyWalls]{},earlyStep[2*micCount][earlyWalls]{},earlyGain[2*micCount][earlyWalls]{};
+  double earlyTarget[2*micCount][earlyWalls]{},earlyGainStep[2*micCount][earlyWalls]{},earlyGainTarget[2*micCount][earlyWalls]{};
   int earlyAt=0;
+  static constexpr int earlyDiffSize=1024;
+  int earlyDiffDelay[2]{},earlyDiffAt=0;
+  double earlyDiffGNow=0,earlyDiffGTarget=0,earlyDiffGStep=0;
+  double earlyCrossNow=0,earlyCrossTarget=0,earlyCrossStep=0;
   // Each microphone's room as it stands: a coincident pair's mix of its two
   // sides, a spaced pair's pole under which its sides are alike, the case's
   // pole over its room, and their states.
-  float roomOwn[micCount]{},roomCross[micCount]{},roomBond[micCount]{},roomTop[micCount]{};
-  float roomB0[roomLines]{},roomB1[roomLines]{},roomA1=0;
-  float roomLoB0[roomLines]{},roomLoB1[roomLines]{},roomLoA1=0;
+  float roomOwn[micCount]{},roomCross[micCount]{},roomBond[micCount]{};
+  double roomTop[micCount]{},roomTopTarget[micCount]{},roomTopStep[micCount]{};
+  int roomTopGliding=0;
+  double roomB0[roomLines]{},roomB1[roomLines]{};
+  float roomA1=0;
+  double roomB0Target[roomLines]{},roomB0Step[roomLines]{},roomB1Target[roomLines]{},roomB1Step[roomLines]{};
+  double roomLoB0[roomLines]{},roomLoB1[roomLines]{};
+  float roomLoA1=0;
+  double roomLoB0Target[roomLines]{},roomLoB0Step[roomLines]{},roomLoB1Target[roomLines]{},roomLoB1Step[roomLines]{};
+  float roomSubB0=1,roomSubB1=0,roomSubA1=0;
+  static constexpr int roomPreSize=8192;
+  int roomPreAt=0;
+  double roomPreDelay=0,roomPreTarget=0,roomPreStep=0;
   static constexpr int roomDiffStages=4,roomDiffSize=4096;
-  static constexpr float roomDiffCoeff[roomDiffStages]{.50f,.50f,-.50f,-.50f};
+  static constexpr float roomDiffSign[roomDiffStages]{1.f,-1.f,1.f,-1.f};
   int roomDiffDelay[2][roomDiffStages]{},roomDiffAt=0;
-  static constexpr int roomModLines=8,roomModStart=roomLines-roomModLines;
-  float roomLfoRe[roomModLines]{},roomLfoIm[roomModLines]{};
-  float roomLfoStepRe[roomModLines]{},roomLfoStepIm[roomModLines]{},roomModDepth=0;
+  double roomDiffGNow=0,roomDiffGTarget=0,roomDiffGStep=0;
+  double roomDiffRotNow=0,roomDiffRotTarget=0,roomDiffRotStep=0;
+  static constexpr int roomInnerDiffLines=8,roomInnerDiffSize=2048;
+  int roomInnerDiffDelay[roomInnerDiffLines]{},roomInnerDiff48[roomInnerDiffLines]{},roomInnerDiffAt=0;
+  double roomInnerGNow=0,roomInnerGTarget=0,roomInnerGStep=0;
+  static constexpr int roomModLines=16,roomModStart=roomLines-roomModLines;
+  double roomLfoRe[roomModLines]{},roomLfoIm[roomModLines]{};
+  double roomLfoStepRe[roomModLines]{},roomLfoStepIm[roomModLines]{};
+  double roomModDepthNow=0,roomModDepthTarget=0,roomModDepthStep=0;
+  double roomFeedScaleNow=1,roomFeedScaleTarget=1,roomFeedScaleStep=0;
   enum class FadeState{idle,fadeOut};
   FadeState fadeState=FadeState::idle;
   int fadeAt=0,fadeLength=0;
@@ -1794,7 +1809,11 @@ struct Piano::Impl {
     std::unique_ptr<float[]> roomRing;
     float roomIn[roomLines]{},roomState[roomLines]{};
     float roomLoIn[roomLines]{},roomLoState[roomLines]{};
+    float roomSubIn[2]{},roomSubState[2]{};
+    float roomPreBuf[2][roomPreSize]{};
     float roomDiffBuf[2][roomDiffStages][roomDiffSize]{};
+    float roomInnerDiffBuf[roomInnerDiffLines][roomInnerDiffSize]{};
+    float earlyDiffBuf[2*micCount][earlyDiffSize]{};
     float roomBondState[micCount][3]{},roomTopState[micCount][2]{};
     float earlyShelfIn[2*micCount]{},earlyShelfState[2*micCount]{};
     float hfRing[hfLines][hfRingSize]{},hfIn[hfLines]{},hfState[hfLines]{};
@@ -1809,10 +1828,14 @@ struct Piano::Impl {
       std::fill_n(roomRing.get(),ringSize,0.f);
       std::memset(roomBondState,0,sizeof(roomBondState));std::memset(roomTopState,0,sizeof(roomTopState));
       std::memset(earlyShelfIn,0,sizeof(earlyShelfIn));std::memset(earlyShelfState,0,sizeof(earlyShelfState));
+      std::memset(earlyDiffBuf,0,sizeof(earlyDiffBuf));
       std::memset(hfRing,0,sizeof(hfRing));std::memset(hfIn,0,sizeof(hfIn));std::memset(hfState,0,sizeof(hfState));
       std::memset(roomIn,0,sizeof(roomIn));std::memset(roomState,0,sizeof(roomState));
       std::memset(roomLoIn,0,sizeof(roomLoIn));std::memset(roomLoState,0,sizeof(roomLoState));
+      std::memset(roomSubIn,0,sizeof(roomSubIn));std::memset(roomSubState,0,sizeof(roomSubState));
+      std::memset(roomPreBuf,0,sizeof(roomPreBuf));
       std::memset(roomDiffBuf,0,sizeof(roomDiffBuf));
+      std::memset(roomInnerDiffBuf,0,sizeof(roomInnerDiffBuf));
       for(auto& point:highpass)for(auto& stage:point)stage.z1=stage.z2=0;
       for(auto& zone:hfInputHp)for(auto& stage:zone)stage.z1=stage.z2=0;
       for(auto& point:besideFilter)for(auto& stage:point)stage.z1=stage.z2=0;
@@ -1832,6 +1855,8 @@ struct Piano::Impl {
       for(float& x:roomIn)if(fastAbsf(x)<still)x=0;
       for(float& x:roomLoState)if(fastAbsf(x)<still)x=0;
       for(float& x:roomLoIn)if(fastAbsf(x)<still)x=0;
+      for(float& x:roomSubIn)if(fastAbsf(x)<still)x=0;
+      for(float& x:roomSubState)if(fastAbsf(x)<still)x=0;
       for(float& x:earlyShelfIn)if(fastAbsf(x)<still)x=0;
       for(float& x:earlyShelfState)if(fastAbsf(x)<still)x=0;
       for(float& x:hfIn)if(fastAbsf(x)<still)x=0;
@@ -3621,7 +3646,6 @@ struct Piano::Impl {
       // already. The room each one hears comes on top of that. Its level
       // and polarity apply after its circuit, in the mix.
       const double even=std::sqrt(t.micLevel[micClose]/t.micLevel[mic]);
-      const double shut=spec.shade*std::pow(1-lid,1.5);
       // A microphone that hears the board through the case hears it in the
       // opposite polarity (MicSpec::side), and on an upright the pairs
       // behind the board and those in front would cancel each other's bass.
@@ -3635,7 +3659,13 @@ struct Piano::Impl {
       // inside microphones (Close and Tube) from the room.
       const double lidIsolation=(mic==micClose||mic==micTube)?mix(t.design.upright?.72:.58,1.,std::pow(lid,.7)):1.;
       roomShare[mic]=static_cast<float>(controls.roomHeard?even*spec.room*lidIsolation:0);
-      // The room hears the piano as the distant pair does.
+    }
+    updateRoomTop(!quiet);
+    // The room hears the piano as the distant pair does.
+    for(int mic=0;mic<micCount;++mic){
+      const MicSpec& spec=t.mic[mic];
+      const double even=std::sqrt(t.micLevel[micClose]/t.micLevel[mic]);
+      const double shut=spec.shade*std::pow(1-lid,1.5);
       for(int feed=0;feed<2;++feed){
         if(feed==1&&mic!=micDistant)continue;
         const double gain=feed?1:even;
@@ -3744,42 +3774,111 @@ struct Piano::Impl {
     outMoving=!quiet;
     if(quiet)snapMix();
   }
+  void settleRoomTop() noexcept {
+    roomTopGliding=0;
+    std::memcpy(roomTop,roomTopTarget,sizeof(roomTop));
+    std::memset(roomTopStep,0,sizeof(roomTopStep));
+  }
+  void updateRoomTop(bool glide) noexcept {
+    if(!table)return;
+    const double lid=clamp(controls.lid,0,1);
+    const double lidOpen=std::pow(lid,.7);
+    const double roomAir=clamp(static_cast<double>(controls.room),0.,1.);
+    const double closeTopHz=table->design.upright?mix(2000.,4200.,lidOpen*roomAir):mix(2000.,5500.,lidOpen*roomAir);
+    const double tubeTopHz=mix(3200.,6000.,lidOpen);
+    std::memset(roomTopTarget,0,sizeof(roomTopTarget));
+    roomTopTarget[micClose]=1-std::exp(-2*pi*std::min(closeTopHz,.45*sampleRate)/sampleRate);
+    roomTopTarget[micTube]=1-std::exp(-2*pi*std::min(tubeTopHz,.45*sampleRate)/sampleRate);
+    if(!glide){
+      settleRoomTop();
+      return;
+    }
+    const int samples=roomGliding>0?roomGliding:std::max(1,static_cast<int>(std::lround(.025*sampleRate)));
+    const double invN=1./static_cast<double>(samples);
+    for(int m=0;m<micCount;++m)roomTopStep[m]=(roomTopTarget[m]-roomTop[m])*invN;
+    roomTopGliding=samples;
+  }
+  template<typename Pred>
+  static int nearestPrime(int approx,int lo,int hi,Pred&& used) noexcept {
+    const int base=std::max(lo|1,std::min(hi-((hi&1)==0?1:0),approx|1));
+    for(int off=0;;off+=2){
+      const int up=base+off,dn=base-off;
+      bool any=false;
+      if(up<=hi){any=true;if(isPrime(up)&&!used(up))return up;}
+      if(off>0&&dn>=lo){any=true;if(isPrime(dn)&&!used(dn))return dn;}
+      if(!any)break;
+    }
+    return base;
+  }
   void resetRoomLfo() noexcept {
     for(int i=0;i<roomModLines;++i){
-      const double ph=2*pi*i/roomModLines;
-      roomLfoRe[i]=static_cast<float>(std::cos(ph));
-      roomLfoIm[i]=static_cast<float>(std::sin(ph));
+      const double ph=2*pi*i*invPhi2;
+      roomLfoRe[i]=std::cos(ph);
+      roomLfoIm[i]=std::sin(ph);
     }
   }
   void prepareRoom() {
-    // The lines' lengths spread evenly on a log scale over 19 to 97 ms, each
-    // the first odd prime at or above it in samples at the rate, so that no
-    // two lines' echoes fall together. Each line loses over one pass what
-    // the room loses in that time (Jot and Chaigne 1991): a first-order
-    // shelf from 75 dB/s at DC (60 dB in 0.8 s) to 284 dB/s at Nyquist,
-    // crossing at 4.5 kHz. Through 2.16 every line took the same 5.2 kHz
-    // one-pole loss a pass, so a short line's top died twice as fast as a
-    // long one's (at 5 kHz in 0.28 s on the 19 ms line, 0.58 s on the 97 ms
-    // one, on these lines). The shelf is set so the network's mean decay
-    // keeps that loss's, within 2 dB/s to 20 kHz (0.79 s at 500 Hz, 0.45 s at
-    // 5 kHz, 0.22 s at 20 kHz), now the same in every line.
-    // That is the middle size; a size scales the lengths and the decay time
-    // together (roomScaleSpan).
-    constexpr double spreads[roomSpreads]{.0047,.0073,.0113};
-    for(int k=0;k<roomSpreads;++k)spreadDelay[k]=std::min(spreadSize-1,static_cast<int>(spreads[k]*sampleRate)|1);
-    constexpr double diffSec[roomDiffStages]{.0031,.0057,.0093,.0137};
-    for(int ch=0;ch<2;++ch)for(int st=0;st<roomDiffStages;++st){
-      int d=static_cast<int>(diffSec[st]*(ch==0?1.:1.03)*sampleRate)|1;
-      while(!isPrime(d))d+=2;
-      roomDiffDelay[ch][st]=std::min(roomDiffSize-1,d);
+    // Fibonacci spreads and diffusers scaled by golden ratio powers across L/R,
+    // computed as distinct odd primes at canonical 48 kHz then scaled linearly to
+    // sampleRate so echoes fall at invariant physical times across 44.1..192 kHz.
+    const double rateScale=sampleRate/48000.;
+    constexpr double spreads[roomSpreads]{.0034,.0055,.0089};
+    for(int k=0;k<roomSpreads;++k){
+      const int p48=nearestPrime(static_cast<int>(spreads[k]*48000.),3,spreadSize-4,[&](int){return false;});
+      spreadDelay[k]=std::max(3,std::min(spreadSize-3,static_cast<int>(std::lround(p48*rateScale))));
     }
-    constexpr double lfoHz[roomModLines]{.17,.19,.21,.23,.25,.27,.29,.31};
+    constexpr double diffSec[roomDiffStages]{.0021,.0034,.0055,.0089};
+    const double rDiffScale=std::cbrt(phi);
+    int diff48[2][roomDiffStages]{};
+    for(int ch=0;ch<2;++ch)for(int st=0;st<roomDiffStages;++st){
+      const int approx=static_cast<int>(diffSec[st]*(ch==0?1.:rDiffScale)*48000.);
+      const int p48=nearestPrime(approx,3,1021,[&](int cand){
+        for(int c0=0;c0<=ch;++c0){
+          const int lim=c0==ch?st:roomDiffStages;
+          for(int s0=0;s0<lim;++s0)if(diff48[c0][s0]==cand)return true;
+        }
+        return false;
+      });
+      diff48[ch][st]=p48;
+      roomDiffDelay[ch][st]=std::max(3,std::min(roomDiffSize-3,static_cast<int>(std::lround(p48*rateScale))));
+    }
+    constexpr double innerDiffSec[roomInnerDiffLines]{.00089,.00144,.00183,.00233,.00297,.00377,.00481,.00610};
+    int inner48[roomInnerDiffLines]{};
+    for(int idx=0;idx<roomInnerDiffLines;++idx){
+      const int approx=static_cast<int>(innerDiffSec[idx]*48000.);
+      const int p48=nearestPrime(approx,3,509,[&](int cand){
+        for(int j=0;j<idx;++j)if(inner48[j]==cand)return true;
+        return false;
+      });
+      inner48[idx]=p48;
+      roomInnerDiff48[idx]=p48;
+      roomInnerDiffDelay[idx]=std::max(3,std::min(roomInnerDiffSize-3,static_cast<int>(std::lround(p48*rateScale))));
+    }
+    const double earlyRScale=std::sqrt(phi);
+    int early48[2]{};
+    for(int ch=0;ch<2;++ch){
+      const int approx=static_cast<int>(.0021*(ch==0?1.:earlyRScale)*48000.);
+      const int p48=nearestPrime(approx,3,253,[&](int cand){return ch==1&&cand==early48[0];});
+      early48[ch]=p48;
+      earlyDiffDelay[ch]=std::max(3,std::min(earlyDiffSize-3,static_cast<int>(std::lround(p48*rateScale))));
+    }
+    // Fixed golden-ratio sub-bass clarity shelf (42 Hz, 1/sqrt(phi) = -2.1 dB)
+    // and fixed air crossover (3913 Hz) so Room glides never jump filter poles.
+    constexpr double subHz=42.;
+    const double subGain=1./roomLenSpan;
+    const double wSub=std::tan(pi*std::min(subHz,.45*sampleRate)/sampleRate),a1Sub=(wSub-1)/(wSub+1);
+    roomSubA1=static_cast<float>(a1Sub);
+    roomSubB0=static_cast<float>(.5*(subGain*(1+a1Sub)+(1-a1Sub)));
+    roomSubB1=static_cast<float>(.5*(subGain*(1+a1Sub)-(1-a1Sub)));
+    // 16 incommensurate golden-ratio LFOs spanning Fibonacci 0.144..0.610 Hz.
+    constexpr double lfoHz[roomModLines]{
+      .14400,.16099,.18630,.19698,.20828,.24101,.25483,.29489,
+      .31180,.32968,.38151,.40338,.42652,.49356,.52187,.61000};
     for(int i=0;i<roomModLines;++i){
       const double w=2*pi*lfoHz[i]/sampleRate;
-      roomLfoStepRe[i]=static_cast<float>(std::cos(w));
-      roomLfoStepIm[i]=static_cast<float>(std::sin(w));
+      roomLfoStepRe[i]=std::cos(w);
+      roomLfoStepIm[i]=std::sin(w);
     }
-    roomModDepth=static_cast<float>(std::min(.00008*sampleRate,.25*roomLineLength(roomModStart,sampleRate/roomScaleSpan)));
     resetRoomLfo();
     int size=0;
     for(int k=0;k<roomLines;++k){
@@ -3791,105 +3890,182 @@ struct Piano::Impl {
     }
     roomSized=-1;if(table)sizeRoom(false);
   }
-  // The lines for Room as it is: each the first odd prime at or above its
-  // length at this size, and its loss over that length. Gliding, each line
-  // moves to its new length together over 20 to 150 ms, the longest by no
-  // more than a 32nd of a sample a sample (a pitch 54 cents off while it
-  // moves) where that is soon enough, so that a turn of the knob neither
-  // clicks nor warbles far; a jump across the whole range sweeps the tail's
-  // pitch for 150 ms. Slower, the room took 2.7 s to reach a size, and what
-  // was played a second after a jump still rang in the room it left.
+  // The lines and decay for Room as it is: FDN lengths stay in the dense hall
+  // range (sqrt(phi) around 0.5) while RT60 scales by phi^(4 Room - 2) around
+  // Fibonacci 0.89 s (0.340 s .. 2.330 s), keeping Sabine diffuse energy balanced.
   void sizeRoom(bool glide) noexcept {
     const float room=clampf(controls.room,0,1);
     if(room==roomSized)return;
     roomSized=room;
-    constexpr double highRate=283.9,crossover=4476,bassCrossover=250;
-    const double scale=roomScale(room),low=60/(roomMiddleT60*scale),high=highRate/scale;
+    constexpr double highRate=283.9,crossover=4500./1.15,bassCrossover=250.;
+    const double rateScale=sampleRate/48000.;
+    const double scale=roomScale(room);
+    const double lenScale=room<=.5f?std::pow(phi,3.*(static_cast<double>(room)-.5)):std::pow(phi,static_cast<double>(room)-.5);
+    const double low=60/(roomMiddleT60*scale),high=highRate/scale;
     const double w=std::tan(pi*std::min(crossover,.45*sampleRate)/sampleRate),a1=(w-1)/(w+1);
     roomA1=static_cast<float>(a1);
     const double wLo=std::tan(pi*std::min(bassCrossover,.45*sampleRate)/sampleRate),a1Lo=(wLo-1)/(wLo+1);
     roomLoA1=static_cast<float>(a1Lo);
-    const double bassRatio=mix(.82,1.18,room);
-    // First-order wall absorption shelf on the five early reflections, sharing
-    // the room's 4476 Hz crossover (a1) and the Eyring high-to-low bounce ratio
-    // implied by the FDN's highRate / (60 / roomMiddleT60) ratio (~0.644,
-    // -3.8 dB at Nyquist; DC gain 1.0 since wallReflection is in earlyGain).
-    // Derived from the FDN's shelf ratio, not from wall measurements.
+    const double bassRatio=mix(invPhi,phi*1.08,room);
+    // First-order wall absorption shelf on the early reflections, sharing the
+    // fixed air crossover (3913 Hz) so Room automation never jumps filter poles.
     constexpr double lowRate=60/roomMiddleT60;
     const double wallHighOverLow=std::exp(-.5*(highRate/lowRate)*(-std::log(wallReflection*wallReflection)))/wallReflection;
     earlyA1=static_cast<float>(a1);
     earlyB0=static_cast<float>(.5*(1+a1+wallHighOverLow*(1-a1)));
     earlyB1=static_cast<float>(.5*(1+a1-wallHighOverLow*(1-a1)));
-    int target[roomLines];double furthest=0;
+    int p48[roomLines]{},target[roomLines]{};
+    double b0T[roomLines]{},b1T[roomLines]{},lb0T[roomLines]{},lb1T[roomLines]{};
+    double furthest=0;
     for(int k=0;k<roomLines;++k){
-      target[k]=roomLineLength(k,scale*sampleRate);
-      const double pass=target[k]/sampleRate;
+      const bool hasInner=(k&3)==((k>>2)&1);
+      const int maxRingNeed=roomMask[k]+1-static_cast<int>(.001*sampleRate)-6;
+      const int approx48=static_cast<int>(roomLineSeconds[k]*lenScale*48000.)-(hasInner?roomInnerDiff48[k>>2]:0);
+      p48[k]=nearestPrime(approx48,37,6500,[&](int cand){
+        for(int j=0;j<k;++j)if(p48[j]==cand)return true;
+        return false;
+      });
+      target[k]=std::max(chunk+4,std::min(std::max(chunk+6,maxRingNeed),static_cast<int>(std::lround(p48[k]*rateScale))));
+      const int innerExtra=hasInner?roomInnerDiffDelay[k>>2]:0;
+      const double pass=(target[k]+innerExtra)/sampleRate;
       const double lowGain=std::pow(10.,-low*pass/20),highGain=std::pow(10.,-high*pass/20);
-      roomB0[k]=static_cast<float>(.5*(lowGain*(1+a1)+highGain*(1-a1)));roomB1[k]=static_cast<float>(.5*(lowGain*(1+a1)-highGain*(1-a1)));
+      b0T[k]=.5*(lowGain*(1+a1)+highGain*(1-a1));b1T[k]=.5*(lowGain*(1+a1)-highGain*(1-a1));
       const double maxRel=.9999/std::max(1e-6,lowGain);
       const double rel=std::min(maxRel,std::pow(10.,-(low/bassRatio-low)*pass/20.));
-      roomLoB0[k]=static_cast<float>(.5*(rel*(1+a1Lo)+(1-a1Lo)));
-      roomLoB1[k]=static_cast<float>(.5*(rel*(1+a1Lo)-(1-a1Lo)));
-      const double from=roomGliding>0?roomGlideAt[k]:roomDelay[k];
+      lb0T[k]=.5*(rel*(1+a1Lo)+(1-a1Lo));
+      lb1T[k]=.5*(rel*(1+a1Lo)-(1-a1Lo));
+      const double from=roomGliding>0?roomGlideAt[k]:static_cast<double>(roomDelay[k]);
       furthest=std::max(furthest,std::abs(target[k]-from));
     }
-    // Each microphone channel's reflections off the walls at this size.
-    float early[2*micCount][earlyWalls]{},gain[2*micCount][earlyWalls]{};
+    const double preTargetD=clamp(mix(.0005,.013,static_cast<double>(room)*room)*sampleRate,1.,static_cast<double>(roomPreSize-4));
+    const double diffGTargetD=mix(invPhi2,invPhi,room);
+    const double diffRotTargetD=room*invPhi3;
+    const double innerGTargetD=invPhi2*room;
+    const double earlyDiffGTargetD=invPhi2*room;
+    const double earlyCrossTargetD=invPhi3*room;
+    const double modDepthTargetD=std::min(mix(.000055,.00055,static_cast<double>(room)*room)*sampleRate,.15*target[roomModStart]);
+    const double feedScaleTargetD=std::sqrt((.8/roomMiddleT60)*(lenScale/scale));
+    // Gate concert stage canopy & 2nd-order balcony bounces in smoothly above Room 0.25
+    // so tiny studio rooms stay crystal clean with zero early comb notches.
+    const double hallBlend=clamp((static_cast<double>(room)-.25)/.75,0.,1.);
+    // Each microphone channel's reflections off the golden-ratio hall at this size:
+    // 5 primary walls + 1 stage canopy + 7 second-order lateral/corner/balcony bounces.
+    double early[2*micCount][earlyWalls]{},gain[2*micCount][earlyWalls]{};
     {const Design& d=table->design;
      const Vec up=d.upright?Vec{0,1,0}:Vec{0,0,1};
      const Vec board{.5*d.boardX,.5*d.boardY,0};
-     // Along the piano and across it, and how far the floor lies under the
-     // board (floorPlane).
      const Vec along=d.upright?Vec{0,0,-1}:Vec{1,0,0},across=d.upright?Vec{1,0,0}:Vec{0,1,0};
      const double under=d.upright?.25:.7,length=d.upright?0:d.boardX,width=d.upright?d.boardX:d.boardY;
-     double behind=3*scale,beyond=length+9*scale,side=4.5*scale,ceiling=5*scale-under,lowSide=-side,highSide=width+side;
+     double behind=3.4*scale,beyond=length+8.9*scale,side=3.7*scale,ceiling=5.5*scale-under,lowSide=-side,highSide=width+side;
      for(int m=0;m<micCount;++m)for(int ch=0;ch<2;++ch){const Vec at=table->mic[m].position[ch];
        behind=std::max(behind,1.5-dot(at,along));beyond=std::max(beyond,dot(at,along)+1.5);
        lowSide=std::min(lowSide,dot(at,across)-1.5);highSide=std::max(highSide,dot(at,across)+1.5);ceiling=std::max(ceiling,dot(at,up)+1.5);}
-     const Plane walls[earlyWalls]{{{-along.x,-along.y,-along.z},behind},{along,beyond},
-                                   {{-across.x,-across.y,-across.z},-lowSide},{across,highSide},{up,ceiling}};
-     constexpr double earlySpecular=.25,earlyWallCap=.15;
+     const Plane primary[5]{{{-along.x,-along.y,-along.z},behind},{along,beyond},
+                            {{-across.x,-across.y,-across.z},-lowSide},{across,highSide},{up,ceiling}};
+     const double canopyH=3.77*lenScale-under;
+     const double canopyW=hallBlend*clamp((ceiling-canopyH-.2)/.8,0.,1.);
+     const Plane canopyPlane{up,canopyH};
+     constexpr int secondPairs[7][2]{{2,3},{3,2},{2,4},{3,4},{0,2},{0,3},{1,4}};
+     constexpr double earlySpecular=.24,earlyWallCap=.15;
      for(int m=0;m<micCount;++m){const MicSpec& spec=table->mic[m];
        for(int ch=0;ch<2;++ch){const Vec at=spec.position[ch],aim=spec.axis[ch];
          const auto pattern=[&](Vec from){return 1-spec.cardioid+spec.cardioid*.5*(1+dot(unit(from-at),aim));};
          const double direct=norm(board-at),facing=std::max(.05,pattern(board));
-         for(int w=0;w<earlyWalls;++w){const Vec image=mirror(board,walls[w]);const double path=norm(image-at);
-           early[2*m+ch][w]=static_cast<float>(std::min(earlySize-3.,(path-direct)/343*sampleRate));
-           gain[2*m+ch][w]=static_cast<float>(std::min(earlyWallCap,earlySpecular*wallReflection*direct/path*pattern(image)/facing));}}
+         for(int w=0;w<5;++w){const Vec image=mirror(board,primary[w]);const double path=norm(image-at);
+           early[2*m+ch][w]=std::min(earlySize-3.,(path-direct)/343*sampleRate);
+           gain[2*m+ch][w]=std::min(earlyWallCap,earlySpecular*wallReflection*direct/path*pattern(image)/facing);}
+         if(canopyW>0.&&dot(board,up)<canopyH&&dot(at,up)<canopyH){
+           const Vec image=mirror(board,canopyPlane);const double path=norm(image-at);
+           if(path>direct){
+             early[2*m+ch][5]=std::min(earlySize-3.,(path-direct)/343*sampleRate);
+             gain[2*m+ch][5]=std::min(earlyWallCap,earlySpecular*wallReflection*invPhi*canopyW*direct/path*pattern(image)/facing);
+           }
+         }
+         if(hallBlend>0.)for(int j=0;j<7;++j){
+           const Vec image=mirror(mirror(board,primary[secondPairs[j][0]]),primary[secondPairs[j][1]]);
+           const double path=norm(image-at);
+           early[2*m+ch][6+j]=std::min(earlySize-3.,(path-direct)/343*sampleRate);
+           gain[2*m+ch][6+j]=std::min(earlyWallCap,earlySpecular*wallReflection*wallReflection*invPhi*hallBlend*direct/path*pattern(image)/facing);
+         }}
        // A pair's two sides in a diffuse field.
        const double apart=norm(spec.position[1]-spec.position[0]);
        roomOwn[m]=1;roomCross[m]=0;roomBond[m]=0;
        if(m==micTube)continue;
        if(apart<.05){
-         // Mix two diffuse feeds to the same coherence as the early field.
-         // The sum and difference gains also preserve each side's power.
          const double shared=clamp(spec.diffuseCoherence(),-1,1);
-         const double mid=std::sqrt(1+shared),side=std::sqrt(1-shared);
-         roomOwn[m]=static_cast<float>((mid+side)*.5);
-         roomCross[m]=static_cast<float>((mid-side)*.5);
-       }else roomBond[m]=static_cast<float>(1-std::exp(-2*pi*std::min(.45*sampleRate,1.9*343/(2*pi*apart))/sampleRate));}
-     roomTop[micClose]=static_cast<float>(1-std::exp(-2*pi*2000/sampleRate));
-     roomTop[micTube]=static_cast<float>(1-std::exp(-2*pi*4000/sampleRate));}
+         const double mid=std::sqrt(1+shared),sideMix=std::sqrt(1-shared);
+         roomOwn[m]=static_cast<float>((mid+sideMix)*.5);
+         roomCross[m]=static_cast<float>((mid-sideMix)*.5);
+       }else roomBond[m]=static_cast<float>(1-std::exp(-2*pi*std::min(.45*sampleRate,1.9*343/(2*pi*apart))/sampleRate));}}
     const int samples=glide?static_cast<int>(clamp(32*furthest,.02*sampleRate,.15*sampleRate)):0;
+    const double invN=samples>0?1./static_cast<double>(samples):0.;
     for(int k=0;k<roomLines;++k){
-      if(samples==0){roomDelay[k]=target[k];continue;}
-      if(roomGliding==0)roomGlideAt[k]=static_cast<float>(roomDelay[k]);
-      roomDelay[k]=target[k];roomGlideStep[k]=(target[k]-roomGlideAt[k])/static_cast<float>(samples);
+      roomB0Target[k]=b0T[k];roomB1Target[k]=b1T[k];
+      roomLoB0Target[k]=lb0T[k];roomLoB1Target[k]=lb1T[k];
+      if(samples==0){
+        roomDelay[k]=target[k];
+        roomB0[k]=b0T[k];roomB0Step[k]=0;roomB1[k]=b1T[k];roomB1Step[k]=0;
+        roomLoB0[k]=lb0T[k];roomLoB0Step[k]=0;roomLoB1[k]=lb1T[k];roomLoB1Step[k]=0;
+        continue;
+      }
+      if(roomGliding==0)roomGlideAt[k]=static_cast<double>(roomDelay[k]);
+      roomDelay[k]=target[k];roomGlideStep[k]=(target[k]-roomGlideAt[k])*invN;
+      roomB0Step[k]=(b0T[k]-roomB0[k])*invN;roomB1Step[k]=(b1T[k]-roomB1[k])*invN;
+      roomLoB0Step[k]=(lb0T[k]-roomLoB0[k])*invN;roomLoB1Step[k]=(lb1T[k]-roomLoB1[k])*invN;
     }
-    // A wall's gain glides with its delay: set at once while the delays
-    // glided, a move of Room clicked (2.18.0: +21 dB of high band over the
-    // playing on Live for 0 to 1, +9.5 dB on Distant for 0.6 to 0.65).
+    roomPreTarget=preTargetD;
+    roomDiffGTarget=diffGTargetD;
+    roomDiffRotTarget=diffRotTargetD;
+    roomInnerGTarget=innerGTargetD;
+    earlyDiffGTarget=earlyDiffGTargetD;
+    earlyCrossTarget=earlyCrossTargetD;
+    roomModDepthTarget=modDepthTargetD;
+    roomFeedScaleTarget=feedScaleTargetD;
+    if(samples==0){
+      roomPreDelay=roomPreTarget;roomPreStep=0;
+      roomDiffGNow=roomDiffGTarget;roomDiffGStep=0;
+      roomDiffRotNow=roomDiffRotTarget;roomDiffRotStep=0;
+      roomInnerGNow=roomInnerGTarget;roomInnerGStep=0;
+      earlyDiffGNow=earlyDiffGTarget;earlyDiffGStep=0;
+      earlyCrossNow=earlyCrossTarget;earlyCrossStep=0;
+      roomModDepthNow=roomModDepthTarget;roomModDepthStep=0;
+      roomFeedScaleNow=roomFeedScaleTarget;roomFeedScaleStep=0;
+    }else{
+      roomPreStep=(roomPreTarget-roomPreDelay)*invN;
+      roomDiffGStep=(roomDiffGTarget-roomDiffGNow)*invN;
+      roomDiffRotStep=(roomDiffRotTarget-roomDiffRotNow)*invN;
+      roomInnerGStep=(roomInnerGTarget-roomInnerGNow)*invN;
+      earlyDiffGStep=(earlyDiffGTarget-earlyDiffGNow)*invN;
+      earlyCrossStep=(earlyCrossTarget-earlyCrossNow)*invN;
+      roomModDepthStep=(roomModDepthTarget-roomModDepthNow)*invN;
+      roomFeedScaleStep=(roomFeedScaleTarget-roomFeedScaleNow)*invN;
+    }
     for(int c=0;c<2*micCount;++c)for(int w=0;w<earlyWalls;++w){earlyTarget[c][w]=early[c][w];earlyGainTarget[c][w]=gain[c][w];
       if(samples==0){earlyDelay[c][w]=early[c][w];earlyStep[c][w]=0;earlyGain[c][w]=gain[c][w];earlyGainStep[c][w]=0;}
-      else{earlyStep[c][w]=(early[c][w]-earlyDelay[c][w])/static_cast<float>(samples);earlyGainStep[c][w]=(gain[c][w]-earlyGain[c][w])/static_cast<float>(samples);}}
+      else{earlyStep[c][w]=(early[c][w]-earlyDelay[c][w])*invN;earlyGainStep[c][w]=(gain[c][w]-earlyGain[c][w])*invN;}}
     roomGliding=samples;
+    updateRoomTop(glide);
   }
   // A room with nothing in it takes its size at once: what is reset or put
   // to rest plays as a room set to it from the start.
   void settleRoom() noexcept {
     roomGliding=0;
-    for(int k=0;k<roomLines;++k)roomGlideAt[k]=static_cast<float>(roomDelay[k]);
+    for(int k=0;k<roomLines;++k){
+      roomGlideAt[k]=static_cast<double>(roomDelay[k]);
+      roomGlideStep[k]=0;
+      roomB0[k]=roomB0Target[k];roomB0Step[k]=0;roomB1[k]=roomB1Target[k];roomB1Step[k]=0;
+      roomLoB0[k]=roomLoB0Target[k];roomLoB0Step[k]=0;roomLoB1[k]=roomLoB1Target[k];roomLoB1Step[k]=0;
+    }
+    roomPreDelay=roomPreTarget;roomPreStep=0;
+    roomDiffGNow=roomDiffGTarget;roomDiffGStep=0;
+    roomDiffRotNow=roomDiffRotTarget;roomDiffRotStep=0;
+    roomInnerGNow=roomInnerGTarget;roomInnerGStep=0;
+    earlyDiffGNow=earlyDiffGTarget;earlyDiffGStep=0;
+    earlyCrossNow=earlyCrossTarget;earlyCrossStep=0;
+    roomModDepthNow=roomModDepthTarget;roomModDepthStep=0;
+    roomFeedScaleNow=roomFeedScaleTarget;roomFeedScaleStep=0;
     std::memcpy(earlyDelay,earlyTarget,sizeof(earlyDelay));std::memcpy(earlyGain,earlyGainTarget,sizeof(earlyGain));
+    std::memset(earlyStep,0,sizeof(earlyStep));std::memset(earlyGainStep,0,sizeof(earlyGainStep));
   }
   void clearRadiation() noexcept {
     std::fill_n(sameBoard,micCount,true);
@@ -3899,7 +4075,7 @@ struct Piano::Impl {
       radiation[m].clear(roomRingSize);
       std::memset(&stemEarly[2*m],0,2*sizeof(stemEarly[0]));
     }
-    settleRoom();std::memset(spreadLine,0,sizeof(spreadLine));
+    settleRoom();settleRoomTop();std::memset(spreadLine,0,sizeof(spreadLine));
   }
   void retireVoice(int i) noexcept {
     Voice& v=voices[i];
@@ -3929,7 +4105,7 @@ struct Piano::Impl {
     std::memset(sympTiltState,0,sizeof(sympTiltState));
     std::memset(sympApBuf,0,sizeof(sympApBuf));
     sympApAt=0;sympHaloTail=0;
-    roomDiffAt=0;resetRoomLfo();
+    roomPreAt=0;roomDiffAt=0;roomInnerDiffAt=0;earlyDiffAt=0;resetRoomLfo();
     pedalSmooth=pedal;wooshEnv=wooshTarget=wooshChord=0.f;
     wooshLo.z1=wooshLo.z2=0;wooshHi.z1=wooshHi.z2=0;
     wooshRng=0x243f6a88u;
@@ -4162,9 +4338,9 @@ struct Piano::Impl {
     radiation[mainReceiver].flushTiny(modes,still);
     for(int m=0;m<micCount;++m)if(radiation[m].computed[m])radiation[m].flushTiny(modes,still);
     for(int i=0;i<roomModLines;++i){
-      const float r2=roomLfoRe[i]*roomLfoRe[i]+roomLfoIm[i]*roomLfoIm[i];
-      if(r2>0.f){const float inv=.5f*(3.f-r2);roomLfoRe[i]*=inv;roomLfoIm[i]*=inv;}
-      else{const double ph=2*pi*i/roomModLines;roomLfoRe[i]=static_cast<float>(std::cos(ph));roomLfoIm[i]=static_cast<float>(std::sin(ph));}
+      const double r2=roomLfoRe[i]*roomLfoRe[i]+roomLfoIm[i]*roomLfoIm[i];
+      if(r2>0.){const double inv=.5*(3.-r2);roomLfoRe[i]*=inv;roomLfoIm[i]*=inv;}
+      else{const double ph=2*pi*i*invPhi2;roomLfoRe[i]=std::cos(ph);roomLfoIm[i]=std::sin(ph);}
     }
     if(++bankFlushPhase>=5){
       bankFlushPhase=0;
@@ -4205,6 +4381,7 @@ struct Piano::Impl {
         for(int ch=0;ch<2;++ch){
           const int out=2*m+ch;
           mixRadiation.earlyShelfIn[out]=0;mixRadiation.earlyShelfState[out]=0;
+          std::fill_n(mixRadiation.earlyDiffBuf[out],earlyDiffSize,0.f);
           mixRadiation.lfHp[out].z1=mixRadiation.lfHp[out].z2=0;
           mixRadiation.lfLp[out].z1=mixRadiation.lfLp[out].z2=0;
         }
@@ -4737,13 +4914,14 @@ struct Piano::Impl {
       if(stemHeard[m]&&!sameBoard[m])boardPressure(radiation[m],m,m+1,stemStruck[m],stemStruckHf[m],answered,answeredHf,rim,rimmed,stemHeard,frames);
     }
     float spreadKnock[chunk];
+    constexpr float spreadCoeff=static_cast<float>(invPhi);
     for(int s=0;s<frames;++s){
       const int pos=roomAt+s;
       float knock=cased[s];
       for(int k=0;k<roomSpreads;++k){
         float* held=spreadLine[k];
-        const float old=held[(pos-spreadDelay[k])&(spreadSize-1)],in=knock+.6f*old;
-        held[pos&(spreadSize-1)]=in;knock=old-.6f*in;}
+        const float old=held[(pos-spreadDelay[k])&(spreadSize-1)],in=knock+spreadCoeff*old;
+        held[pos&(spreadSize-1)]=in;knock=old-spreadCoeff*in;}
       spreadKnock[s]=knock;
     }
     diffuseBlock(mixRadiation,0,micCount,mixHeard,spreadKnock,frames);
@@ -4752,27 +4930,38 @@ struct Piano::Impl {
       if(sameBoard[m])mirrorReceiver(radiation[m],mixRadiation,m,frames);
       else diffuseBlock(radiation[m],m,m+1,stemHeard,spreadKnock,frames);
     }
+    roomPreAt=(roomPreAt+frames)&(roomPreSize-1);
     roomDiffAt=(roomDiffAt+frames)&(roomDiffSize-1);
+    roomInnerDiffAt=(roomInnerDiffAt+frames)&(roomInnerDiffSize-1);
     for(int i=0;i<roomModLines;++i){
-      float re=roomLfoRe[i],im=roomLfoIm[i];
-      const float sr=roomLfoStepRe[i],si=roomLfoStepIm[i];
-      for(int s=0;s<frames;++s){const float nr=re*sr-im*si;im=re*si+im*sr;re=nr;}
+      double re=roomLfoRe[i],im=roomLfoIm[i];
+      const double sr=roomLfoStepRe[i],si=roomLfoStepIm[i];
+      for(int s=0;s<frames;++s){const double nr=re*sr-im*si;im=re*si+im*sr;re=nr;}
       roomLfoRe[i]=re;roomLfoIm[i]=im;
     }
-    if(roomGliding>0){
+    if(roomGliding>0||roomTopGliding>0){
       for(int s=0;s<frames;++s){
-        const bool gliding=roomGliding>0;
+        const bool gliding=roomGliding>0,topGliding=roomTopGliding>0;
         if(gliding){
-          for(int k=0;k<roomLines;++k)roomGlideAt[k]+=roomGlideStep[k];
+          for(int k=0;k<roomLines;++k){
+            roomGlideAt[k]+=roomGlideStep[k];
+            roomB0[k]+=roomB0Step[k];roomB1[k]+=roomB1Step[k];
+            roomLoB0[k]+=roomLoB0Step[k];roomLoB1[k]+=roomLoB1Step[k];
+          }
+          roomPreDelay+=roomPreStep;roomDiffGNow+=roomDiffGStep;roomDiffRotNow+=roomDiffRotStep;
+          roomInnerGNow+=roomInnerGStep;earlyDiffGNow+=earlyDiffGStep;earlyCrossNow+=earlyCrossStep;
+          roomModDepthNow+=roomModDepthStep;roomFeedScaleNow+=roomFeedScaleStep;
           for(int c=0;c<2*micCount;++c)for(int w=0;w<earlyWalls;++w){
             earlyDelay[c][w]+=earlyStep[c][w];earlyGain[c][w]+=earlyGainStep[c][w];}}
+        if(topGliding)for(int m=0;m<micCount;++m)roomTop[m]+=roomTopStep[m];
         radiate(mixRadiation,mixEarly,0,micCount,mixHeard,left,right,nullptr,s);
         for(int j=0;j<stemCount;++j){
           const int m=activeStems[j];
           radiate(radiation[m],stemEarly,m,m+1,stemHeard,nullptr,nullptr,mics,s);
         }
-        roomAt=(roomAt+1)&(roomRingLongest-1);earlyAt=(earlyAt+1)&(earlySize-1);
+        roomAt=(roomAt+1)&(roomRingLongest-1);earlyAt=(earlyAt+1)&(earlySize-1);earlyDiffAt=(earlyDiffAt+1)&(earlyDiffSize-1);
         if(gliding&&--roomGliding==0)settleRoom();
+        if(topGliding&&--roomTopGliding==0)settleRoomTop();
       }
     }else{
       radiateBlock(mixRadiation,mixEarly,0,micCount,mixHeard,left,right,nullptr,frames);
@@ -4780,7 +4969,7 @@ struct Piano::Impl {
         const int m=activeStems[j];
         radiateBlock(radiation[m],stemEarly,m,m+1,stemHeard,nullptr,nullptr,mics,frames);
       }
-      roomAt=(roomAt+frames)&(roomRingLongest-1);earlyAt=(earlyAt+frames)&(earlySize-1);
+      roomAt=(roomAt+frames)&(roomRingLongest-1);earlyAt=(earlyAt+frames)&(earlySize-1);earlyDiffAt=(earlyDiffAt+frames)&(earlyDiffSize-1);
     }
     bool busExceeded=maxChunkMagBits(left,frames)>maxBusPressureBits||maxChunkMagBits(right,frames)>maxBusPressureBits;
     if(!busExceeded&&mics){
@@ -4835,8 +5024,13 @@ struct Piano::Impl {
     std::memcpy(dst.roomState,src.roomState,sizeof(dst.roomState));
     std::memcpy(dst.roomLoIn,src.roomLoIn,sizeof(dst.roomLoIn));
     std::memcpy(dst.roomLoState,src.roomLoState,sizeof(dst.roomLoState));
+    std::memcpy(dst.roomSubIn,src.roomSubIn,sizeof(dst.roomSubIn));
+    std::memcpy(dst.roomSubState,src.roomSubState,sizeof(dst.roomSubState));
+    for(int c=0;c<2;++c)copyRing(dst.roomPreBuf[c],src.roomPreBuf[c],roomPreAt&(roomPreSize-1),roomPreSize);
     for(int c=0;c<2;++c)for(int st=0;st<roomDiffStages;++st)
       copyRing(dst.roomDiffBuf[c][st],src.roomDiffBuf[c][st],roomDiffAt&(roomDiffSize-1),roomDiffSize);
+    for(int idx=0;idx<roomInnerDiffLines;++idx)
+      copyRing(dst.roomInnerDiffBuf[idx],src.roomInnerDiffBuf[idx],roomInnerDiffAt&(roomInnerDiffSize-1),roomInnerDiffSize);
     for(int z=0;z<hfZones;++z)copyFilterStates(dst.hfInputHp[z],src.hfInputHp[z]);
     for(int k=0;k<hfLines;++k)
       copyRing(dst.hfRing[k],src.hfRing[k],hfAt&(hfRingSize-1),hfRingSize);
@@ -5111,26 +5305,112 @@ struct Piano::Impl {
     }
   }
   void diffuseBlock(Radiation& path,int firstMic,int endMic,const bool (&heard)[micCount],const float (&spreadKnock)[chunk],int frames) noexcept {
-    static_assert(roomLineLength(0,8000/roomScaleSpan)>=chunk,"room lines return after the chunk");
+    static_assert(roomLineLength(0,8000/(phi*phi))>=chunk+4,"room lines return after the chunk");
     const int gliding=std::min(frames,roomGliding);
     float diffFeed[2][chunk];
+    // Stage 0: golden-ratio pre-delay + fixed 42 Hz sub-bass clarity shelf
+    // before the input diffusion network.
+    const float sb0=roomSubB0,sb1=roomSubB1,sa1=roomSubA1;
+    const int preMask=roomPreSize-1;
     for(int c=0;c<2;++c){
-      std::copy_n(path.pressure[roomOut+c],frames,diffFeed[c]);
-      for(int st=0;st<roomDiffStages;++st){
+      const float* in=path.pressure[roomOut+c];
+      float* preBuf=path.roomPreBuf[c];
+      float subIn=path.roomSubIn[c],subSt=path.roomSubState[c];
+      double preD=roomPreDelay;
+      for(int s=0;s<gliding;++s){
+        preD+=roomPreStep;
+        const int pa=roomPreAt+s,whole=static_cast<int>(preD);
+        const float pt=static_cast<float>(preD-static_cast<double>(whole));
+        preBuf[pa&preMask]=in[s];
+        const float a=preBuf[(pa-whole)&preMask],b=preBuf[(pa-whole-1)&preMask];
+        const float x=a+(b-a)*pt;
+        subSt=sb0*x+sb1*subIn-sa1*subSt;subIn=x;
+        diffFeed[c][s]=subSt;
+      }
+      if(gliding<frames){
+        const int whole=static_cast<int>(roomPreTarget);
+        const float pt=static_cast<float>(roomPreTarget-static_cast<double>(whole));
+        for(int s=gliding;s<frames;++s){
+          const int pa=roomPreAt+s;
+          preBuf[pa&preMask]=in[s];
+          const float a=preBuf[(pa-whole)&preMask],b=preBuf[(pa-whole-1)&preMask];
+          const float x=a+(b-a)*pt;
+          subSt=sb0*x+sb1*subIn-sa1*subSt;subIn=x;
+          diffFeed[c][s]=subSt;
+        }
+      }
+      path.roomSubIn[c]=subIn;path.roomSubState[c]=subSt;
+    }
+    // Stage 1: 4 Fibonacci allpasses per channel with golden-ratio orthogonal
+    // L/R bloom rotation after stage 2.
+    const int diffMask=roomDiffSize-1;
+    for(int c=0;c<2;++c){
+      float* out=diffFeed[c];
+      for(int st=0;st<2;++st){
         float* buf=path.roomDiffBuf[c][st];
         const int delay=roomDiffDelay[c][st];
-        const float g=roomDiffCoeff[st];
-        float* out=diffFeed[c];
-        for(int s=0;s<frames;++s){
-          const int pos=(roomDiffAt+s)&(roomDiffSize-1);
-          const float delayed=buf[(pos-delay)&(roomDiffSize-1)];
+        const float sgn=roomDiffSign[st];
+        double gNow=roomDiffGNow;
+        for(int s=0;s<gliding;++s){
+          gNow+=roomDiffGStep;
+          const float g=sgn*static_cast<float>(gNow);
+          const int pos=(roomDiffAt+s)&diffMask;
+          const float delayed=buf[(pos-delay)&diffMask];
           const float w=out[s]+g*delayed;
           buf[pos]=fastAbsf(w)<1e-18f?0.f:w;
           out[s]=delayed-g*w;
         }
+        const float gFixed=sgn*static_cast<float>(roomDiffGTarget);
+        for(int s=gliding;s<frames;++s){
+          const int pos=(roomDiffAt+s)&diffMask;
+          const float delayed=buf[(pos-delay)&diffMask];
+          const float w=out[s]+gFixed*delayed;
+          buf[pos]=fastAbsf(w)<1e-18f?0.f:w;
+          out[s]=delayed-gFixed*w;
+        }
       }
     }
-    // Each delay exceeds one chunk at the minimum rate and room size.
+    double rot=roomDiffRotNow;
+    for(int s=0;s<gliding;++s){
+      rot+=roomDiffRotStep;
+      const float cs=static_cast<float>(std::cos(rot)),sn=static_cast<float>(std::sin(rot));
+      const float l=diffFeed[0][s],r=diffFeed[1][s];
+      diffFeed[0][s]=cs*l-sn*r;diffFeed[1][s]=sn*l+cs*r;
+    }
+    if(gliding<frames){
+      const float cs=static_cast<float>(std::cos(roomDiffRotTarget)),sn=static_cast<float>(std::sin(roomDiffRotTarget));
+      for(int s=gliding;s<frames;++s){
+        const float l=diffFeed[0][s],r=diffFeed[1][s];
+        diffFeed[0][s]=cs*l-sn*r;diffFeed[1][s]=sn*l+cs*r;
+      }
+    }
+    for(int c=0;c<2;++c){
+      float* out=diffFeed[c];
+      for(int st=2;st<roomDiffStages;++st){
+        float* buf=path.roomDiffBuf[c][st];
+        const int delay=roomDiffDelay[c][st];
+        const float sgn=roomDiffSign[st];
+        double gNow=roomDiffGNow;
+        for(int s=0;s<gliding;++s){
+          gNow+=roomDiffGStep;
+          const float g=sgn*static_cast<float>(gNow);
+          const int pos=(roomDiffAt+s)&diffMask;
+          const float delayed=buf[(pos-delay)&diffMask];
+          const float w=out[s]+g*delayed;
+          buf[pos]=fastAbsf(w)<1e-18f?0.f:w;
+          out[s]=delayed-g*w;
+        }
+        const float gFixed=sgn*static_cast<float>(roomDiffGTarget);
+        for(int s=gliding;s<frames;++s){
+          const int pos=(roomDiffAt+s)&diffMask;
+          const float delayed=buf[(pos-delay)&diffMask];
+          const float w=out[s]+gFixed*delayed;
+          buf[pos]=fastAbsf(w)<1e-18f?0.f:w;
+          out[s]=delayed-gFixed*w;
+        }
+      }
+    }
+    // Each delay exceeds one chunk + Hermite headroom at the minimum rate.
     // All returns can be read before the feedback writes of this block.
     float back[roomLines][chunk];
     for(int k=0;k<roomLines;++k){
@@ -5138,42 +5418,61 @@ struct Piano::Impl {
       const int read=roomAt-roomDelay[k],mask=roomMask[k];
       float in=path.roomIn[k],state=path.roomState[k];
       float loIn=path.roomLoIn[k],loState=path.roomLoState[k];
-      const auto filter=[&](int s,float x){
-        state=roomB0[k]*x+roomB1[k]*in-roomA1*state;
+      double b0N=roomB0[k],b1N=roomB1[k],lb0N=roomLoB0[k],lb1N=roomLoB1[k];
+      const double b0S=roomB0Step[k],b1S=roomB1Step[k],lb0S=roomLoB0Step[k],lb1S=roomLoB1Step[k];
+      const float b0T=static_cast<float>(roomB0Target[k]),b1T=static_cast<float>(roomB1Target[k]);
+      const float lb0T=static_cast<float>(roomLoB0Target[k]),lb1T=static_cast<float>(roomLoB1Target[k]);
+      const auto filterGlide=[&](int s,float x){
+        b0N+=b0S;b1N+=b1S;lb0N+=lb0S;lb1N+=lb1S;
+        state=static_cast<float>(b0N)*x+static_cast<float>(b1N)*in-roomA1*state;
         in=x;
-        loState=roomLoB0[k]*state+roomLoB1[k]*loIn-roomLoA1*loState;
+        loState=static_cast<float>(lb0N)*state+static_cast<float>(lb1N)*loIn-roomLoA1*loState;
         loIn=state;
         back[k][s]=loState;
       };
+      const auto filterTarget=[&](int s,float x){
+        state=b0T*x+b1T*in-roomA1*state;
+        in=x;
+        loState=lb0T*state+lb1T*loIn-roomLoA1*loState;
+        loIn=state;
+        back[k][s]=loState;
+      };
+      const auto hermiteSample=[&](int s,float d){
+        const int whole=static_cast<int>(d);const float part=d-static_cast<float>(whole);
+        const int index=roomAt+s-whole;
+        const float xm1=ring[(index+1)&mask],x0=ring[index&mask],x1=ring[(index-1)&mask],x2=ring[(index-2)&mask];
+        const float c1=.5f*(x1-xm1);
+        const float c2=xm1-2.5f*x0+2.f*x1-.5f*x2;
+        const float c3=.5f*(x2-xm1)+1.5f*(x0-x1);
+        return ((c3*part+c2)*part+c1)*part+x0;
+      };
       if(k>=roomModStart){
         const int mod=k-roomModStart;
-        float lfoRe=roomLfoRe[mod],lfoIm=roomLfoIm[mod];
-        const float stepRe=roomLfoStepRe[mod],stepIm=roomLfoStepIm[mod];
-        const auto readMod=[&](int s,float base){
-          const float d=std::max(1.f,base+roomModDepth*lfoRe);
-          const int whole=static_cast<int>(d);const float part=d-whole;
-          const int index=roomAt+s-whole;
-          const float a=ring[index&mask],b=ring[(index-1)&mask];
-          filter(s,a+(b-a)*part);
-          const float nr=lfoRe*stepRe-lfoIm*stepIm;
+        double lfoRe=roomLfoRe[mod],lfoIm=roomLfoIm[mod];
+        const double stepRe=roomLfoStepRe[mod],stepIm=roomLfoStepIm[mod];
+        double depth=roomModDepthNow;
+        const auto stepLfo=[&]{
+          const double nr=lfoRe*stepRe-lfoIm*stepIm;
           lfoIm=lfoRe*stepIm+lfoIm*stepRe;
           lfoRe=nr;
         };
-        float delay=roomGlideAt[k];
-        for(int s=0;s<gliding;++s){delay+=roomGlideStep[k];readMod(s,delay);}
-        const float baseDelay=static_cast<float>(roomDelay[k]);
-        for(int s=gliding;s<frames;++s)readMod(s,baseDelay);
-      }else{
-        float delay=roomGlideAt[k];
+        double delay=roomGlideAt[k];
         for(int s=0;s<gliding;++s){
-          delay+=roomGlideStep[k];
-          const int whole=static_cast<int>(delay);const float part=delay-whole;
-          const int index=roomAt+s-whole;
-          const float a=ring[index&mask],b=ring[(index-1)&mask];
-          filter(s,a+(b-a)*part);
+          delay+=roomGlideStep[k];depth+=roomModDepthStep;
+          filterGlide(s,hermiteSample(s,std::max(static_cast<float>(chunk+2),static_cast<float>(delay+depth*lfoRe))));
+          stepLfo();
         }
+        const float baseDelay=static_cast<float>(roomDelay[k]),modT=static_cast<float>(roomModDepthTarget);
+        for(int s=gliding;s<frames;++s){
+          filterTarget(s,hermiteSample(s,std::max(static_cast<float>(chunk+2),baseDelay+modT*static_cast<float>(lfoRe))));
+          stepLfo();
+        }
+      }else{
+        double delay=roomGlideAt[k];
+        for(int s=0;s<gliding;++s){delay+=roomGlideStep[k];filterGlide(s,hermiteSample(s,static_cast<float>(delay)));}
         if(gliding==0){
-          const float b0=roomB0[k],b1=roomB1[k],a1=roomA1,lb0=roomLoB0[k],lb1=roomLoB1[k],la1=roomLoA1;
+          const float b0=static_cast<float>(b0N),b1=static_cast<float>(b1N),a1=roomA1;
+          const float lb0=static_cast<float>(lb0N),lb1=static_cast<float>(lb1N),la1=roomLoA1;
           float* dst=back[k];
           const auto stepRead=[&](const float* src,int start,int count){
             for(int s=0;s<count;++s){
@@ -5187,16 +5486,47 @@ struct Piano::Impl {
           stepRead(ring+r0,0,first);
           if(first<frames)stepRead(ring,first,frames-first);
         }else{
-          for(int s=gliding;s<frames;++s)filter(s,ring[(read+s)&mask]);
+          for(int s=gliding;s<frames;++s)filterTarget(s,ring[(read+s)&mask]);
         }
       }
       path.roomIn[k]=in;path.roomState[k]=state;
       path.roomLoIn[k]=loIn;path.roomLoState[k]=loState;
+      // 8 Fibonacci in-loop tank dispersion allpasses alternating across L/R
+      // (4 L, 4 R) and running continuously through g = 0 for buffer-split invariance.
+      if((k&3)==((k>>2)&1)){
+        const int idx=k>>2;
+        float* buf=path.roomInnerDiffBuf[idx];
+        const int delay=roomInnerDiffDelay[idx],iMask=roomInnerDiffSize-1;
+        const float sgn=((idx>>1)&1)?-1.f:1.f;
+        double gNow=roomInnerGNow;
+        float* bk=back[k];
+        for(int s=0;s<gliding;++s){
+          gNow+=roomInnerGStep;
+          const float g=sgn*static_cast<float>(gNow);
+          const int pos=(roomInnerDiffAt+s)&iMask;
+          const float delayed=buf[(pos-delay)&iMask];
+          const float w=bk[s]+g*delayed;
+          buf[pos]=fastAbsf(w)<1e-18f?0.f:w;
+          bk[s]=delayed-g*w;
+        }
+        const float gFixed=sgn*static_cast<float>(roomInnerGTarget);
+        for(int s=gliding;s<frames;++s){
+          const int pos=(roomInnerDiffAt+s)&iMask;
+          const float delayed=buf[(pos-delay)&iMask];
+          const float w=bk[s]+gFixed*delayed;
+          buf[pos]=fastAbsf(w)<1e-18f?0.f:w;
+          bk[s]=delayed-gFixed*w;
+        }
+      }
     }
+    // Symmetrical Thue-Morse pair alternation across L/R preserves exact Walsh
+    // orthogonality across all 5 mics (sign(row, 2p) == sign(row, 2p+1)) while
+    // eliminating the L/R mean-delay skew.
     for(int m=firstMic;m<endMic;++m)if(heard[m]&&roomShare[m]!=0){
       for(int c=0;c<2;++c){
         float* sum=path.roomPressure[2*m+c];std::fill_n(sum,frames,0.f);
-        for(int k=c;k<roomLines;k+=2){
+        for(int p=0;p<roomLines/2;++p){
+          const int k=2*p+((p&1)^c);
           const float sign=roomSigns.of[m][k];const float* bk=back[k];
           for(int s=0;s<frames;++s)sum[s]+=sign*bk[s];
         }
@@ -5209,14 +5539,21 @@ struct Piano::Impl {
         for(;s+4<=frames;s+=4){const Four a=Four::at(bk+s),b=Four::at(bs+s);(a+b).to(bk+s);(a-b).to(bs+s);}
         for(;s<frames;++s){const float a=bk[s],b=bs[s];bk[s]=a+b;bs[s]=a-b;}
       }
+    float feedScalePerSample[chunk];
+    {
+      double fs=roomFeedScaleNow;
+      for(int s=0;s<gliding;++s){fs+=roomFeedScaleStep;feedScalePerSample[s]=static_cast<float>(fs);}
+      const float fsT=static_cast<float>(roomFeedScaleTarget);
+      for(int s=gliding;s<frames;++s)feedScalePerSample[s]=fsT;
+    }
     for(int k=0;k<roomLines;++k){
       float* ring=path.roomRing.get()+roomStart[k];const int mask=roomMask[k];
-      const float* feed=diffFeed[(k^(k>>3))&1];
+      const float* feed=diffFeed[(k^(k>>1)^(k>>3))&1];
       const float kf=(k&2)?-roomFeed:roomFeed,sf=((k^(k>>1))&2)?-roomFeed:roomFeed;
       const float* bk=back[k];
       const int writeAt=roomAt&mask,first=std::min(frames,mask+1-writeAt);
       const auto writeSlice=[&](int dstOff,int srcOff,int count){
-        for(int s=0;s<count;++s){const int i=srcOff+s;ring[dstOff+s]=roomMix*bk[i]+feed[i]*kf+spreadKnock[i]*sf;}
+        for(int s=0;s<count;++s){const int i=srcOff+s;const float sc=feedScalePerSample[i];ring[dstOff+s]=roomMix*bk[i]+(feed[i]*kf+spreadKnock[i]*sf)*sc;}
       };
       writeSlice(writeAt,0,first);
       if(first<frames)writeSlice(0,first,frames-first);
@@ -5253,7 +5590,7 @@ struct Piano::Impl {
         const float* rp0=path.roomPressure[c0Idx];
         const float* rp1=path.roomPressure[c1Idx];
         const float rLvl=roomLevel;
-        const float rcCross=roomCross[m],rcOwn=roomOwn[m],gb=roomBond[m],gt=roomTop[m];
+        const float rcCross=roomCross[m],rcOwn=roomOwn[m],gb=roomBond[m],gt=static_cast<float>(roomTop[m]);
         float bz0=path.roomBondState[m][0],bz1=path.roomBondState[m][1],bz2=path.roomBondState[m][2];
         float tz0=path.roomTopState[m][0],tz1=path.roomTopState[m][1];
         for(int s=0;s<frames;++s){
@@ -5282,46 +5619,72 @@ struct Piano::Impl {
         float wPart[2][earlyWalls],wGain[2][earlyWalls];
         for(int ch=0;ch<chs;++ch){const int c=2*m+ch;
           for(int w=0;w<earlyWalls;++w){
-            const float at=earlyDelay[c][w];
+            const float at=static_cast<float>(earlyDelay[c][w]);
             wWhole[ch][w]=static_cast<int>(at);wPart[ch][w]=at-wWhole[ch][w];
-            wGain[ch][w]=w==4?earlyGain[c][w]*ceilingShade:earlyGain[c][w];
+            const bool isRoof=(w==4||w==5||w==8||w==9||w==12);
+            const float g=static_cast<float>(earlyGain[c][w]);
+            wGain[ch][w]=isRoof?g*ceilingShade:g;
           }
         }
         const float eb0=earlyB0,eb1=earlyB1,ea1=earlyA1;
         float shIn0=path.earlyShelfIn[c0Idx],shSt0=path.earlyShelfState[c0Idx];
         float shIn1=path.earlyShelfIn[c1Idx],shSt1=path.earlyShelfState[c1Idx];
+        const int edDelay0=earlyDiffDelay[0],edDelay1=earlyDiffDelay[1],edMask=earlyDiffSize-1;
+        const float edG=static_cast<float>(earlyDiffGNow),eCross=static_cast<float>(earlyCrossNow);
+        float* edBuf0=path.earlyDiffBuf[c0Idx];
+        float* edBuf1=path.earlyDiffBuf[c1Idx];
         for(int s=0;s<frames;++s){
-          const int ea=earlyAt+s;
+          const int ea=earlyAt+s,eda=(earlyDiffAt+s)&edMask;
           eh0[ea&earlyMask]=o0[s];eh1[ea&earlyMask]=o1[s];
           {
             float sum=0;
             for(int w=0;w<earlyWalls;++w){
+              const float wg=wGain[0][w];
+              if(wg==0.f)continue;
               const int wh=wWhole[0][w];const float pt=wPart[0][w];
               const float a=eh0[(ea-wh)&earlyMask],b=eh0[(ea-wh-1)&earlyMask];
               float tap=a+(b-a)*pt;
-              if(blendSides&&(w==2||w==3)){
-                const float oa=eh1[(ea-wh)&earlyMask],ob=eh1[(ea-wh-1)&earlyMask];
-                tap=.85f*tap+.15f*(oa+(ob-oa)*pt);
+              if(blendSides&&(w==2||w==3||(w>=6&&w<=11))){
+                const float cross=w>=6?static_cast<float>(invPhi2):eCross;
+                if(cross!=0.f){
+                  const float oa=eh1[(ea-wh)&earlyMask],ob=eh1[(ea-wh-1)&earlyMask];
+                  tap=(1.f-cross)*tap+cross*(oa+(ob-oa)*pt);
+                }
               }
-              sum+=wGain[0][w]*tap;
+              sum+=wg*tap;
             }
-            const float y=eb0*sum+eb1*shIn0-ea1*shSt0;
-            shIn0=sum;shSt0=y;earlyCh[0][s]=y;
+            float y=eb0*sum+eb1*shIn0-ea1*shSt0;
+            shIn0=sum;shSt0=y;
+            const float delayed=edBuf0[(eda-edDelay0)&edMask];
+            const float w=y+edG*delayed;
+            edBuf0[eda]=fastAbsf(w)<1e-18f?0.f:w;
+            y=delayed-edG*w;
+            earlyCh[0][s]=y;
           }
           if(chs==2){
             float sum=0;
             for(int w=0;w<earlyWalls;++w){
+              const float wg=wGain[1][w];
+              if(wg==0.f)continue;
               const int wh=wWhole[1][w];const float pt=wPart[1][w];
               const float a=eh1[(ea-wh)&earlyMask],b=eh1[(ea-wh-1)&earlyMask];
               float tap=a+(b-a)*pt;
-              if(blendSides&&(w==2||w==3)){
-                const float oa=eh0[(ea-wh)&earlyMask],ob=eh0[(ea-wh-1)&earlyMask];
-                tap=.85f*tap+.15f*(oa+(ob-oa)*pt);
+              if(blendSides&&(w==2||w==3||(w>=6&&w<=11))){
+                const float cross=w>=6?static_cast<float>(invPhi2):eCross;
+                if(cross!=0.f){
+                  const float oa=eh0[(ea-wh)&earlyMask],ob=eh0[(ea-wh-1)&earlyMask];
+                  tap=(1.f-cross)*tap+cross*(oa+(ob-oa)*pt);
+                }
               }
-              sum+=wGain[1][w]*tap;
+              sum+=wg*tap;
             }
-            const float y=eb0*sum+eb1*shIn1-ea1*shSt1;
-            shIn1=sum;shSt1=y;earlyCh[1][s]=y;
+            float y=eb0*sum+eb1*shIn1-ea1*shSt1;
+            shIn1=sum;shSt1=y;
+            const float delayed=edBuf1[(eda-edDelay1)&edMask];
+            const float w=y-edG*delayed;
+            edBuf1[eda]=fastAbsf(w)<1e-18f?0.f:w;
+            y=delayed+edG*w;
+            earlyCh[1][s]=y;
           }
         }
         path.earlyShelfIn[c0Idx]=shIn0;path.earlyShelfState[c0Idx]=shSt0;
@@ -5329,6 +5692,11 @@ struct Piano::Impl {
       }else{
         std::copy_n(o0,eFirst,eh0+e0);if(eFirst<frames)std::copy_n(o0+eFirst,frames-eFirst,eh0);
         std::copy_n(o1,eFirst,eh1+e0);if(eFirst<frames)std::copy_n(o1+eFirst,frames-eFirst,eh1);
+        const int ed0=earlyDiffAt&(earlyDiffSize-1),edFirst=std::min(frames,earlyDiffSize-ed0);
+        std::fill_n(path.earlyDiffBuf[c0Idx]+ed0,edFirst,0.f);
+        if(edFirst<frames)std::fill_n(path.earlyDiffBuf[c0Idx],frames-edFirst,0.f);
+        std::fill_n(path.earlyDiffBuf[c1Idx]+ed0,edFirst,0.f);
+        if(edFirst<frames)std::fill_n(path.earlyDiffBuf[c1Idx],frames-edFirst,0.f);
         path.earlyShelfIn[c0Idx]=path.earlyShelfState[c0Idx]=0;
         path.earlyShelfIn[c1Idx]=path.earlyShelfState[c1Idx]=0;
       }
@@ -5380,7 +5748,7 @@ struct Piano::Impl {
         if(roomCross[m]!=0){const float a=roomOwn[m],b=roomCross[m],x=l,y=r;l=a*x+b*y;r=b*x+a*y;}
         if(roomBond[m]!=0){float* z=path.roomBondState[m];const float g=roomBond[m];
           z[0]+=g*(l-z[0]);z[1]+=g*(r-z[1]);z[2]+=g*((l+r)*.70710678f-z[2]);l+=z[2]-z[0];r+=z[2]-z[1];}
-        if(roomTop[m]!=0){float* z=path.roomTopState[m];z[0]+=roomTop[m]*(l-z[0]);z[1]+=roomTop[m]*(r-z[1]);l=z[0];r=z[1];}}
+        if(roomTop[m]!=0.){float* z=path.roomTopState[m];const float gt=static_cast<float>(roomTop[m]);z[0]+=gt*(l-z[0]);z[1]+=gt*(r-z[1]);l=z[0];r=z[1];}}
       // What each microphone heard directly, for its reflections off the
       // walls, which glide with the room's size.
       const int earlyMask=earlySize-1;
@@ -5388,26 +5756,41 @@ struct Piano::Impl {
       float early[2*micCount]{};
       if(controls.roomHeard){
         const float ceilingShade=table->design.upright?1.f:static_cast<float>(mix(.35,1.,clamp(controls.lid,0.,1.)));
+        const int edMask=earlyDiffSize-1,eda=earlyDiffAt&edMask;
+        const float eCross=static_cast<float>(earlyCrossNow),edGN=static_cast<float>(earlyDiffGNow);
         for(int m=firstMic;m<endMic;++m)if(heard[m])for(int ch=0;ch<(m==micTube?1:2);++ch){const int c=2*m+ch;
           const bool blendSides=m!=micTube&&m!=micXY;
           const int other=2*m+(1-ch);
           float sum=0;
           for(int w=0;w<earlyWalls;++w){
-            const float at=earlyDelay[c][w];const int whole=static_cast<int>(at);const float part=at-whole;
+            const bool isRoof=(w==4||w==5||w==8||w==9||w==12);
+            const float eg=static_cast<float>(earlyGain[c][w]);
+            const float g=isRoof?eg*ceilingShade:eg;
+            if(g==0.f)continue;
+            const float at=static_cast<float>(earlyDelay[c][w]);const int whole=static_cast<int>(at);const float part=at-whole;
             const float a=earlyHistory[c][(earlyAt-whole)&earlyMask],b=earlyHistory[c][(earlyAt-whole-1)&earlyMask];
             float tap=a+(b-a)*part;
-            if(blendSides&&(w==2||w==3)){
-              const float oa=earlyHistory[other][(earlyAt-whole)&earlyMask],ob=earlyHistory[other][(earlyAt-whole-1)&earlyMask];
-              tap=.85f*tap+.15f*(oa+(ob-oa)*part);
+            if(blendSides&&(w==2||w==3||(w>=6&&w<=11))){
+              const float cross=w>=6?static_cast<float>(invPhi2):eCross;
+              if(cross!=0.f){
+                const float oa=earlyHistory[other][(earlyAt-whole)&earlyMask],ob=earlyHistory[other][(earlyAt-whole-1)&earlyMask];
+                tap=(1.f-cross)*tap+cross*(oa+(ob-oa)*part);
+              }
             }
-            const float g=w==4?earlyGain[c][w]*ceilingShade:earlyGain[c][w];
             sum+=g*tap;}
-          const float y=earlyB0*sum+earlyB1*path.earlyShelfIn[c]-earlyA1*path.earlyShelfState[c];
+          float y=earlyB0*sum+earlyB1*path.earlyShelfIn[c]-earlyA1*path.earlyShelfState[c];
           path.earlyShelfIn[c]=sum;path.earlyShelfState[c]=y;
+          const float edG=ch==0?edGN:-edGN;
+          float* edBuf=path.earlyDiffBuf[c];
+          const float delayed=edBuf[(eda-earlyDiffDelay[ch])&edMask];
+          const float w=y+edG*delayed;
+          edBuf[eda]=fastAbsf(w)<1e-18f?0.f:w;
+          y=delayed-edG*w;
           early[c]=y;}
       }else{
+        const int eda=earlyDiffAt&(earlyDiffSize-1);
         for(int m=firstMic;m<endMic;++m)for(int ch=0;ch<2;++ch){
-          const int c=2*m+ch;path.earlyShelfIn[c]=path.earlyShelfState[c]=0;}
+          const int c=2*m+ch;path.earlyShelfIn[c]=path.earlyShelfState[c]=0;path.earlyDiffBuf[c][eda]=0.f;}
       }
       // Each microphone: what it hears and its room, through its circuit;
       // then the mix, each at its level and polarity.
