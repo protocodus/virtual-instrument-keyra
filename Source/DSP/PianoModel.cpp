@@ -536,6 +536,7 @@ struct KeyData {
   float stray[3][maxKv]{};     // each string's partial against the ratio, wound strings only
   float polar[3][maxKh]{};     // and its partial along the bridge against the one down into it
   float duplexRatio[duplexModes]{};
+  double damperFelt[maxK]{};
 };
 struct HfTap {float gain,seconds;};
 struct Tables {
@@ -729,6 +730,7 @@ void designStrings(Tables& t,int body) noexcept {
     k.loss3=1.2e-9*(d.upright?1.:mix(1.,2.2,clamp((i-63.)/24.,0.,1.)));
     // The top keys have no dampers: theirs is what Mute's felt takes.
     k.damper=mix(22,150,std::min(1.,i/static_cast<double>(d.undamped)));
+    for(int m=0;m<maxK;++m)k.damperFelt[m]=damperFelt(d,i,k.length,m+1);
     // Treble plain strings sit on bridge points 0..11; wound strings sit on the
     // cantilevered bass bridge points 12..15.
     if(!k.wound)k.bridge=(87-i)/std::max(1.,87.-d.plain)*(ribbed::kTreblePoints-1);
@@ -1932,10 +1934,17 @@ struct Piano::Impl {
   // choice by ear, 2026-11-16). At 6 and 11 times (to 2.20.0) a note's first
   // quarter second lost 2 dB at 2 kHz and the control was heard only on
   // notes held longer; now it loses 6 to 19 dB there.
-  double stringLoss(const KeyData& key,double w) const noexcept {
+  double keyAgeLossScale(const KeyData& key) const noexcept {
+    const double age=controls.age;
+    return age==0.?1.:std::pow(key.wound?120.:60.,age);
+  }
+  double stringLoss(const KeyData& key,double w,double ageScale) const noexcept {
     const double age=controls.age;
     const double over=std::max(0.,w/(2000*pi)-key.hertz/1000);
-    return key.loss1*(1+.8*age)+(key.loss2*over+key.loss3*w*w)*std::pow(key.wound?120.:60.,age);
+    return key.loss1*(1+.8*age)+(key.loss2*over+key.loss3*w*w)*ageScale;
+  }
+  double stringLoss(const KeyData& key,double w) const noexcept {
+    return stringLoss(key,w,keyAgeLossScale(key));
   }
   static int planeLength(const Voice& v,int plane) noexcept {
     if(plane==0)return v.sounding;
@@ -2117,7 +2126,7 @@ struct Piano::Impl {
     const double spread=unisonSpread(key),split=1e-4*(1+7*controls.age)+trebleSplit;
     // A plain string's own stray goes with Detune (KeyData::stray).
     const double strays=key.wound?1:std::min(2.,controls.detune/.3);
-    const double rate=sampleRate*substeps;
+    const double rate=sampleRate*substeps,ageScale=keyAgeLossScale(key);
     const bool bolted=controls.preparation==Preparation::bolt&&controls.prepAmount>0.f;
     for(int plane=0;plane<6;++plane){
       const int string=plane%3;const bool isAcross=plane>=3;
@@ -2133,7 +2142,7 @@ struct Piano::Impl {
         turnOf(2*pi*f0*key.ratio[k]*tuned/sampleRate,v.cosine[o+k],v.sine[o+k]);
         if(!isAcross&&k<v.apart){
           const double wSub=2*pi*ideal*key.ratio[k]*tuned;
-          const double lossSub=std::exp(-stringLoss(key,wSub)/rate);
+          const double lossSub=std::exp(-stringLoss(key,wSub,ageScale)/rate);
           v.subCosS[string][k]=static_cast<float>(std::cos(wSub/rate)*lossSub);
           v.subSinS[string][k]=static_cast<float>(std::sin(wSub/rate)*lossSub);
         }
@@ -2169,7 +2178,7 @@ struct Piano::Impl {
       const double wSub=2*pi*ideal*key.ratio[k];
       const double boltHi=bolted?boltScale(v.strings>1?-1:0,k+1):1.;
       const double wSubShifted=wSub*boltHi;
-      const double lossSub=std::exp(-stringLoss(key,wSubShifted)/rate);
+      const double lossSub=std::exp(-stringLoss(key,wSubShifted,ageScale)/rate);
       v.subCosHi[k]=static_cast<float>(std::cos(wSubShifted/rate)*lossSub);
       v.subSinHi[k]=static_cast<float>(std::sin(wSubShifted/rate)*lossSub);
       v.subDriveBase[k]=2.*boltHi/(key.density*key.length*wSub)/rate;
@@ -2197,12 +2206,13 @@ struct Piano::Impl {
     // 26. No upright recording here says an upright's are stronger than a
     // grand's, so the upright is held to the recorded grand's.
     const double along=table->design.upright?.1:.2;
+    const double ageScale=keyAgeLossScale(key);
     for(int k=0;k<count;++k){
       const double hertz=f0*key.ratio[k],w=2*pi*hertz;
-      const double loss=stringLoss(key,w);
+      const double loss=stringLoss(key,w,ageScale);
       // Dampers hold a partial the less the nearer one of its nodes lies to
       // the felt, averaged across the damper's physical width along the string.
-      const double felt=damperFelt(table->design,index,key.length,k+1);
+      const double felt=key.damperFelt[k];
       v.open[k]=static_cast<float>(std::exp(-loss/sampleRate));
       v.damped[k]=static_cast<float>(std::exp(-(loss+key.damper*felt)/sampleRate));
       v.napWeight[k]=static_cast<float>(1.-std::exp(-hertz/damperNapCornerHz));
@@ -2290,17 +2300,34 @@ struct Piano::Impl {
     for(int j=0;j<v.strings;++j){const double s=stringShare(key,v.strings,soft,j);if(j==0)first=s;squared+=s*s;}
     v.longScale=static_cast<float>(squared/(first*first));
     const bool bolted=controls.preparation==Preparation::bolt&&controls.prepAmount>0.f;
+    double base2Shape[maxK],denom[maxK];
+    for(int k=0;k<v.partials;++k){
+      const double w=2*pi*f0*key.ratio[k];
+      base2Shape[k]=2*strikeShape[k];
+      denom[k]=key.density*key.length*w;
+    }
+    if(!bolted){
+      for(int k=0;k<v.partials;++k)v.drive[k]=static_cast<float>(base2Shape[k]/denom[k]/sampleRate);
+      for(int string=1;string<v.strings;++string)
+        std::copy_n(v.drive,v.apart,v.drive+planeStart[string]);
+      for(int string=0;string<v.strings;++string){
+        const double struckBy=key.acrossDrive[string];
+        const int o=planeStart[3+string];
+        for(int k=0;k<v.across;++k)
+          v.drive[o+k]=static_cast<float>(struckBy*base2Shape[k]/denom[k]/sampleRate);
+      }
+      return;
+    }
     for(int plane=0;plane<6;++plane){
       const int string=plane%3;const bool isAcross=plane>=3;
       const int n=plane==0?v.partials:isAcross?(string<v.strings?v.across:0):(string<v.strings?v.apart:0);
       const double struckBy=isAcross?key.acrossDrive[string]:1.;
       const int o=planeStart[plane];
       for(int k=0;k<n;++k){
-        const double w=2*pi*f0*key.ratio[k];
-        const double bShift=bolted?boltScale(plane==0&&k>=v.apart&&v.strings>1?-1:string,k+1):1.;
+        const double bShift=boltScale(plane==0&&k>=v.apart&&v.strings>1?-1:string,k+1);
         // A string's mode k takes 2 / (mu L w) sin(k pi x0 / L) metres per
         // newton-second of its contact force.
-        v.drive[o+k]=static_cast<float>(struckBy*2*strikeShape[k]*bShift/(key.density*key.length*w)/sampleRate);
+        v.drive[o+k]=static_cast<float>(struckBy*base2Shape[k]*bShift/denom[k]/sampleRate);
       }
     }
   }
@@ -2338,16 +2365,20 @@ struct Piano::Impl {
     const auto bankOf=[&](int k,float& bre,float& bim){
       bankComplexAt(index,k,bre,bim);
     };
-    const auto bridgeTurn=[&](int k,double together,float cosSub,float sinSub,float& outRe,float& outIm){
+    const auto subGain=[&](int k) noexcept {
       const double gSamp=v.open[k]+(v.damped[k]-v.open[k])*damperEngage(v.damper,v.napWeight[k]);
-      const double gSub=gSamp>0
+      return gSamp>0
         ?(substeps==4?fastSqrt(fastSqrt(gSamp)):substeps==2?fastSqrt(gSamp):substeps==1?gSamp:std::pow(gSamp,1./substeps))
         :0.;
+    };
+    const auto bridgeTurnWithGain=[&](int k,double together,double gSub,float cosSub,float sinSub,float& outRe,float& outIm) noexcept {
       const double reC=key.couplingRe[k]*together/rate,imC=key.couplingIm[k]*together/rate;
       const double cr=reC*cosSub-imC*sinSub,ci=reC*sinSub+imC*cosSub;
       outRe=static_cast<float>(cosSub*gSub-cr);
       outIm=static_cast<float>(sinSub*gSub-ci);
     };
+    double gSubLo[maxKv]{};
+    for(int k=0;k<c.apart;++k)gSubLo[k]=subGain(k);
     for(int k=0;k<c.partials;++k){
       const float cSub=v.subCosHi[k],sSub=v.subSinHi[k];
       c.shape[k]=strikeShape[k];
@@ -2356,7 +2387,7 @@ struct Piano::Impl {
       if(k<c.apart)c.giveLo+=term;
       else{
         const double together=c.strings>1?c.strings:1.;
-        bridgeTurn(k,together,cSub,sSub,c.turnReHi[k],c.turnImHi[k]);
+        bridgeTurnWithGain(k,together,subGain(k),cSub,sSub,c.turnReHi[k],c.turnImHi[k]);
         float bre,bim;bankOf(k,bre,bim);
         c.reHi[k]=v.re[k]/v.strings+bre;c.imHi[k]=v.im[k]/v.strings+bim;
         c.giveHi+=term;
@@ -2367,7 +2398,7 @@ struct Piano::Impl {
       const int o=planeStart[j];
       double m=0;
       for(int k=0;k<c.apart;++k){
-        bridgeTurn(k,1.,v.subCosS[j][k],v.subSinS[j][k],c.turnReS[j][k],c.turnImS[j][k]);
+        bridgeTurnWithGain(k,1.,gSubLo[k],v.subCosS[j][k],v.subSinS[j][k],c.turnReS[j][k],c.turnImS[j][k]);
         float bre,bim;bankOf(k,bre,bim);
         c.reS[j][k]=v.re[o+k]+bre;c.imS[j][k]=v.im[o+k]+bim;
         m+=static_cast<double>(c.shape[k])*c.imS[j][k];
@@ -3327,10 +3358,11 @@ struct Piano::Impl {
   }
   // The open strings' and duplex scales' modes for the controls as they are;
   // under a bend (`pitchOnly`) their frequencies alone.
-  void tuneBank(bool pitchOnly=false) noexcept {
+  void tuneBank(bool pitchOnly=false,bool invalidateVoices=true) noexcept {
     if(bankGroupCount>0)syncBankStateToFlat();
     for(int i=0;i<keyCount;++i){const KeyData& key=table->keys[i];
-      voices[i].strikeDesignReady=false;
+      if(invalidateVoices)voices[i].strikeDesignReady=false;
+      const double ageScale=keyAgeLossScale(key);
       const double f0=key.hertz*tuningRatio(key,i);
       bankApplied[i]=-1;
       if(pitchOnly){
@@ -3372,7 +3404,7 @@ struct Piano::Impl {
         // Sympathetic strings ring on as Weinreich horizontal/anti-symmetric
         // aftersound modes whose bridge loss is a gentle share of prompt load.
         const double bridgeLoss=bankBridgeShare*key.couplingRe[slot];
-        const double damper=key.damper*damperFelt(table->design,i,key.length,slot+1);
+        const double damper=key.damper*key.damperFelt[slot];
         const double pullOne=key.tension*(slot+1)*pi/key.length*(1+key.inharmonicity*(slot+1)*(slot+1))*((slot&1)?-1:1);
         const double drive=2/(key.density*key.length*w)*pullOne;
         const double pull=pullOne*key.strings,driven=drive/sampleRate;
@@ -3389,7 +3421,7 @@ struct Piano::Impl {
         turnOf(w/sampleRate,cs,sn);
         const double answer=keyAnswer(i,cs,sn),whole=.5*driven*pull*answer,selfLoss=2*controls.sympathetic*whole;
         const double share=selfLoss>0?clamp(bridgeLoss/selfLoss,0.,1.):0.;
-        const double loss=stringLoss(key,w)+bridgeLoss-share*selfLoss;
+        const double loss=stringLoss(key,w,ageScale)+bridgeLoss-share*selfLoss;
         // A bend moves the mode along the bridge's answer. What it gives back
         // is scaled against that, so that the loop takes as much from it.
         held=share*pull*answer;
@@ -3418,7 +3450,7 @@ struct Piano::Impl {
           clearSlot(bankRe[at],bankIm[at],bankIn[at],bankOut[at],bankCos[at],bankSin[at],bankOpen[at],bankDamped[at],bankNap[at]);continue;
         }
         const double w=2*pi*hertz,length=key.length/ratio;
-        const double loss=5.+stringLoss(key,w),pull=key.tension*pi/length*key.strings,drive=2/(key.density*length*w)*(key.tension*pi/length);
+        const double loss=5.+stringLoss(key,w,ageScale),pull=key.tension*pi/length*key.strings,drive=2/(key.density*length*w)*(key.tension*pi/length);
         turnOf(2*pi*std::min(hertz*bent,.45*sampleRate)/sampleRate,bankCos[at],bankSin[at]);
         bankOpen[at]=static_cast<float>(std::exp(-loss/sampleRate));
         bankDamped[at]=bankOpen[at];
@@ -5461,8 +5493,9 @@ void Piano::setControls(const Controls& input) noexcept {
   const bool boltChanged=prepChanged&&(oldEff==Preparation::bolt||newEff==Preparation::bolt);
   if(boltChanged)for(auto& v:p.voices)v.strikeDesignReady=false;
   if(c.soundboard!=old.soundboard)p.tuneBoard();
-  const bool bankScaleChanged=c.tuning!=old.tuning||c.temperament!=old.temperament||c.stretch!=old.stretch||c.age!=old.age||c.detune!=old.detune||c.sympathetic!=old.sympathetic||c.duplex!=old.duplex;
-  if(bankScaleChanged)p.tuneBank();
+  const bool voiceScaleChanged=c.tuning!=old.tuning||c.temperament!=old.temperament||c.stretch!=old.stretch||c.age!=old.age||c.detune!=old.detune;
+  const bool bankScaleChanged=voiceScaleChanged||c.sympathetic!=old.sympathetic||c.duplex!=old.duplex;
+  if(bankScaleChanged)p.tuneBank(false,voiceScaleChanged);
   // What sounds follows the tuner at the next boundary.
   const bool pitchChanged=c.tuning!=old.tuning||c.temperament!=old.temperament||c.stretch!=old.stretch||c.detune!=old.detune;
   if(pitchChanged&&!p.quiet){p.retuneVoices=true;p.retuneBank=true;}
