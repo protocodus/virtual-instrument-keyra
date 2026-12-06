@@ -19,6 +19,7 @@ struct Four {
   typedef float Lanes __attribute__((vector_size(16)));
   Lanes v;
   static Four all(float x) noexcept {return {Lanes{x,x,x,x}};}
+  static Four make(float a,float b,float c,float d) noexcept {return {Lanes{a,b,c,d}};}
   static Four at(const float* p) noexcept {Four f;__builtin_memcpy(&f,p,sizeof(f));return f;}
   void to(float* p) const noexcept {__builtin_memcpy(p,this,sizeof(*this));}
   float operator[](int lane) const noexcept {return v[lane];}
@@ -47,6 +48,7 @@ struct Four {
 struct Four {
   float v[4];
   static Four all(float x) noexcept {return {{x,x,x,x}};}
+  static Four make(float a,float b,float c,float d) noexcept {return {{a,b,c,d}};}
   static Four at(const float* p) noexcept {return {{p[0],p[1],p[2],p[3]}};}
   void to(float* p) const noexcept {p[0]=v[0];p[1]=v[1];p[2]=v[2];p[3]=v[3];}
   float operator[](int lane) const noexcept {return v[lane];}
