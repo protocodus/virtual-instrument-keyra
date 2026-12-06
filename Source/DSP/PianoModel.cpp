@@ -1554,7 +1554,7 @@ struct Piano::Impl {
   // Above the modes: each point's force, high-passed, delayed to each
   // microphone.
   struct Tap {int point,delay;float gain;};
-  static constexpr int lineSize=8192; // physical tap delays remain 0..8191 samples
+  static constexpr int lineSize=2048; // physical tap delays remain 0..2047 samples (max <= 1706 at 192 kHz)
   // Write one block ahead without overwriting the oldest tap it can still read.
   static constexpr int lineSpan=lineSize+chunk;
   int lineAt=0;
@@ -1754,7 +1754,7 @@ struct Piano::Impl {
   struct Radiation {
     float boardRe[maxModes]{},boardIm[maxModes]{};
     Biquad highpass[points][3],besideFilter[points][2];
-    float line[points][lineSpan]{},lineBeside[points][lineSpan]{},lineStruck[points][lineSpan]{};
+    float line[points][lineSpan]{},lineBeside[points][lineSpan]{},lineStruck[ribbed::kBassPoints][lineSpan]{};
     float pressure[outs][chunk]{},roomPressure[2*micCount][chunk]{};
     HallTank roomTank{};
     float earlyDiffBuf[2*micCount][earlyDiffSize]{};
@@ -4766,7 +4766,8 @@ struct Piano::Impl {
       copyFilterStates(dst.besideFilter[p],src.besideFilter[p]);
       copyRing(dst.line[p],src.line[p],lineAt,lineSpan);
       copyRing(dst.lineBeside[p],src.lineBeside[p],lineAt,lineSpan);
-      copyRing(dst.lineStruck[p],src.lineStruck[p],lineAt,lineSpan);
+      if(p>=ribbed::kTreblePoints)
+        copyRing(dst.lineStruck[p-ribbed::kTreblePoints],src.lineStruck[p-ribbed::kTreblePoints],lineAt,lineSpan);
     }
     const auto copyOutState=[&](int c){
       dst.lfHp[c].z1=src.lfHp[c].z1;dst.lfHp[c].z2=src.lfHp[c].z2;
@@ -4834,7 +4835,7 @@ struct Piano::Impl {
         const float hfForce=struckHf[p][s]+answeredHf[p][s];
         path.line[p][write]=static_cast<float>(path.highpass[p][2].run(path.highpass[p][1].run(path.highpass[p][0].run(hfForce))));
         path.lineBeside[p][write]=static_cast<float>(path.besideFilter[p][1].run(path.besideFilter[p][0].run(force)));
-        path.lineStruck[p][write]=p>=ribbed::kTreblePoints?struck[p][s]:0.f;
+        if(p>=ribbed::kTreblePoints)path.lineStruck[p-ribbed::kTreblePoints][write]=struck[p][s];
       }
       float hfBack[hfLines]{};
       {
@@ -5020,12 +5021,12 @@ struct Piano::Impl {
       int read=lineAt-tap.delay;
       if(read<0)read+=lineSpan;
       const float* line=path.line[tap.point];
-      const float* struckLine=path.lineStruck[tap.point];
       const float g=tap.gain,lg=g*lfPt[tap.point];
       const int first=std::min(frames,lineSpan-read);
       mulAddSlice(pressure,line+read,g,first);
       if(first<frames)mulAddSlice(pressure+first,line,g,frames-first);
-      if(lg!=0.f){
+      if(lg!=0.f&&tap.point>=ribbed::kTreblePoints){
+        const float* struckLine=path.lineStruck[tap.point-ribbed::kTreblePoints];
         mulAddSlice(lfBuf,struckLine+read,lg,first);
         if(first<frames)mulAddSlice(lfBuf+first,struckLine,lg,frames-first);
       }
