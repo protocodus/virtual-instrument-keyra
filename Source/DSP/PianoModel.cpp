@@ -1436,8 +1436,28 @@ struct BiquadCoeffs {
 struct BiquadState {
   double z1=0,z2=0;
 };
+struct BiquadCoeffsTwo {
+  Two b0,b1,b2,a1,a2;
+  explicit BiquadCoeffsTwo(const BiquadCoeffs& c) noexcept
+    :b0(Two::all(c.b0)),b1(Two::all(c.b1)),b2(Two::all(c.b2)),a1(Two::all(c.a1)),a2(Two::all(c.a2)){}
+};
+struct BiquadStateTwo {
+  Two z1,z2;
+  static BiquadStateTwo pack(const BiquadState& a,const BiquadState& b) noexcept {
+    return {Two::make(a.z1,b.z1),Two::make(a.z2,b.z2)};
+  }
+  void unpack(BiquadState& a,BiquadState& b) const noexcept {
+    a.z1=z1[0];a.z2=z2[0];b.z1=z1[1];b.z2=z2[1];
+  }
+};
 inline double runBiquad(const BiquadCoeffs& c,BiquadState& s,double x) noexcept {
   const double y=c.b0*x+s.z1;s.z1=c.b1*x-c.a1*y+s.z2;s.z2=c.b2*x-c.a2*y;return y;
+}
+KEYRA_FORCE_INLINE Two runBiquadTwo(const BiquadCoeffsTwo& c,BiquadStateTwo& s,Two x) noexcept {
+  const Two y=Two::mulAdd(s.z1,c.b0,x);
+  s.z1=Two::mulSub(Two::mulAdd(s.z2,c.b1,x),c.a1,y);
+  s.z2=Two::mulSub(c.b2*x,c.a2,y);
+  return y;
 }
 Biquad bandpassBiquad(double hertz,double q,double sampleRate) noexcept {
   const double w=2*pi*std::min(hertz,.45*sampleRate)/sampleRate,c=std::cos(w),alpha=std::sin(w)/(2*q),a0=1+alpha;
@@ -5474,121 +5494,153 @@ struct Piano::Impl {
     activeOuts[outCount++]=roomOut;
     activeOuts[outCount++]=roomOut+1;
     static_assert(points%2==0,"Stage 1 unrolls points in pairs");
-    float hfCur[points][chunk];
     {
-      const BiquadCoeffs hp0=hpCoeffs[0],hp1=hpCoeffs[1],hp2=hpCoeffs[2],bhp=besideHpCoeffs;
-      const double lpB0=besideLpB0,lpTop=besideLpTop;
-      const int first=std::min(frames,lineSpan-lineAt);
-      for(int p=0;p<points;p+=2){
-        BiquadState s00=path.highpass[p][0],s01=path.highpass[p][1],s02=path.highpass[p][2],sb0=path.besideHp[p];
-        BiquadState s10=path.highpass[p+1][0],s11=path.highpass[p+1][1],s12=path.highpass[p+1][2],sb1=path.besideHp[p+1];
-        double lp0=path.besideLp[p],lp1=path.besideLp[p+1];
-        const float* inP=pushBuf[p],*inQ=pushBuf[p+1];
-        const float* stP=struck[p],*stQ=struck[p+1];
-        const float* ahP=answeredHf[p],*ahQ=answeredHf[p+1];
-        float* hfP=hfCur[p],*hfQ=hfCur[p+1];
-        float* lnP=path.line[p],*lnQ=path.line[p+1];
-        float* lbP=path.lineBeside[p],*lbQ=path.lineBeside[p+1];
-        const auto runSlice=[&](int sStart,int sEnd,int wOff) noexcept {
-          for(int s=sStart;s<sEnd;++s){
-            const double hf0=runBiquad(hp2,s02,runBiquad(hp1,s01,runBiquad(hp0,s00,static_cast<double>(stP[s]+ahP[s]))));
-            const double hf1=runBiquad(hp2,s12,runBiquad(hp1,s11,runBiquad(hp0,s10,static_cast<double>(stQ[s]+ahQ[s]))));
-            const double bo0=runBiquad(bhp,sb0,static_cast<double>(inP[s]))*lpB0+lp0;
-            lp0=bo0*lpTop;
-            const double bo1=runBiquad(bhp,sb1,static_cast<double>(inQ[s]))*lpB0+lp1;
-            lp1=bo1*lpTop;
-            const float ho0=static_cast<float>(hf0),ho1=static_cast<float>(hf1);
-            const float bOut0=static_cast<float>(bo0),bOut1=static_cast<float>(bo1);
-            const int w=s+wOff;
-            hfP[s]=ho0;hfQ[s]=ho1;
-            lnP[w]=ho0+bOut0;lnQ[w]=ho1+bOut1;
-            lbP[w]=bOut0;lbQ[w]=bOut1;
+      double hfZoneSum[hfZones][chunk]{};
+      {
+        const BiquadCoeffsTwo hp0(hpCoeffs[0]),hp1(hpCoeffs[1]),hp2(hpCoeffs[2]),bhp(besideHpCoeffs);
+        const Two lpB0=Two::all(besideLpB0),lpTop=Two::all(besideLpTop);
+        const float (*zw)[hfZones]=table->hfZoneWeight;
+        const int first=std::min(frames,lineSpan-lineAt);
+        for(int p=0;p<points;p+=2){
+          BiquadStateTwo s0=BiquadStateTwo::pack(path.highpass[p][0],path.highpass[p+1][0]);
+          BiquadStateTwo s1=BiquadStateTwo::pack(path.highpass[p][1],path.highpass[p+1][1]);
+          BiquadStateTwo s2=BiquadStateTwo::pack(path.highpass[p][2],path.highpass[p+1][2]);
+          BiquadStateTwo sb=BiquadStateTwo::pack(path.besideHp[p],path.besideHp[p+1]);
+          Two lp=Two::make(path.besideLp[p],path.besideLp[p+1]);
+          const float* inP=pushBuf[p],*inQ=pushBuf[p+1];
+          const float* stP=struck[p],*stQ=struck[p+1];
+          const float* ahP=answeredHf[p],*ahQ=answeredHf[p+1];
+          float* lnP=path.line[p],*lnQ=path.line[p+1];
+          float* lbP=path.lineBeside[p],*lbQ=path.lineBeside[p+1];
+          const double w0a=zw[p][0],w0b=zw[p+1][0];
+          const double w1a=zw[p][1],w1b=zw[p+1][1];
+          const double w2a=zw[p][2],w2b=zw[p+1][2];
+          const auto runSlice=[&](auto zoneTag,int sStart,int sEnd,int wOff) noexcept {
+            constexpr int zone=decltype(zoneTag)::value; // 0: p<6, 1: 6<=p<12, 2: p>=12
+            for(int s=sStart;s<sEnd;++s){
+              const Two hfIn=Two::make(static_cast<double>(stP[s]+ahP[s]),static_cast<double>(stQ[s]+ahQ[s]));
+              const Two hf=runBiquadTwo(hp2,s2,runBiquadTwo(hp1,s1,runBiquadTwo(hp0,s0,hfIn)));
+              const Two bo=Two::mulAdd(lp,runBiquadTwo(bhp,sb,Two::make(static_cast<double>(inP[s]),static_cast<double>(inQ[s]))),lpB0);
+              lp=bo*lpTop;
+              const float ho0=static_cast<float>(hf[0]),ho1=static_cast<float>(hf[1]);
+              const float bOut0=static_cast<float>(bo[0]),bOut1=static_cast<float>(bo[1]);
+              const int w=s+wOff;
+              lnP[w]=ho0+bOut0;lnQ[w]=ho1+bOut1;
+              lbP[w]=bOut0;lbQ[w]=bOut1;
+              const double hc0=ho0,hc1=ho1;
+              if constexpr(zone==0){
+                hfZoneSum[0][s]+=w0a*hc0+w0b*hc1;
+                hfZoneSum[1][s]+=w1a*hc0+w1b*hc1;
+              }else if constexpr(zone==1){
+                hfZoneSum[1][s]+=w1a*hc0+w1b*hc1;
+                hfZoneSum[2][s]+=w2a*hc0+w2b*hc1;
+              }else{
+                hfZoneSum[3][s]+=hc0+hc1;
+              }
+            }
+          };
+          if(p<6){
+            runSlice(std::integral_constant<int,0>{},0,first,lineAt);
+            if(first<frames)runSlice(std::integral_constant<int,0>{},first,frames,-first);
+          }else if(p<12){
+            runSlice(std::integral_constant<int,1>{},0,first,lineAt);
+            if(first<frames)runSlice(std::integral_constant<int,1>{},first,frames,-first);
+          }else{
+            runSlice(std::integral_constant<int,2>{},0,first,lineAt);
+            if(first<frames)runSlice(std::integral_constant<int,2>{},first,frames,-first);
           }
-        };
-        runSlice(0,first,lineAt);
-        if(first<frames)runSlice(first,frames,-first);
-        if(p>=ribbed::kTreblePoints){
-          std::copy_n(stP,first,path.lineStruck[p-ribbed::kTreblePoints]+lineAt);
-          if(first<frames)std::copy_n(stP+first,frames-first,path.lineStruck[p-ribbed::kTreblePoints]);
-          std::copy_n(stQ,first,path.lineStruck[p+1-ribbed::kTreblePoints]+lineAt);
-          if(first<frames)std::copy_n(stQ+first,frames-first,path.lineStruck[p+1-ribbed::kTreblePoints]);
-        }
-        path.highpass[p][0]=s00;path.highpass[p][1]=s01;path.highpass[p][2]=s02;path.besideHp[p]=sb0;path.besideLp[p]=lp0;
-        path.highpass[p+1][0]=s10;path.highpass[p+1][1]=s11;path.highpass[p+1][2]=s12;path.besideHp[p+1]=sb1;path.besideLp[p+1]=lp1;
-      }
-    }
-    {
-      const BiquadCoeffs hfi0=hpCoeffs[0],hfi1=hpCoeffs[1];
-      const float (*zw)[hfZones]=table->hfZoneWeight;
-      BiquadState hfiS00=path.hfInputHp[0][0],hfiS01=path.hfInputHp[0][1];
-      BiquadState hfiS10=path.hfInputHp[1][0],hfiS11=path.hfInputHp[1][1];
-      BiquadState hfiS20=path.hfInputHp[2][0],hfiS21=path.hfInputHp[2][1];
-      BiquadState hfiS30=path.hfInputHp[3][0],hfiS31=path.hfInputHp[3][1];
-      Four hfIn4[hfLinesPerZone]{Four::at(path.hfIn[0]),Four::at(path.hfIn[1]),Four::at(path.hfIn[2]),Four::at(path.hfIn[3])};
-      Four hfSt4[hfLinesPerZone]{Four::at(path.hfState[0]),Four::at(path.hfState[1]),Four::at(path.hfState[2]),Four::at(path.hfState[3])};
-      const Four hfB0_4[hfLinesPerZone]{Four::at(hfB0Kz[0]),Four::at(hfB0Kz[1]),Four::at(hfB0Kz[2]),Four::at(hfB0Kz[3])};
-      const Four hfB1_4[hfLinesPerZone]{Four::at(hfB1Kz[0]),Four::at(hfB1Kz[1]),Four::at(hfB1Kz[2]),Four::at(hfB1Kz[3])};
-      const Four hfA1_4=Four::all(hfA1),cHalf=Four::all(.5f),c92=Four::all(.92f),c04=Four::all(.04f);
-      constexpr int hfMask=hfRingSize-1;
-      const int d00=hfDelayKz[0][0],d01=hfDelayKz[0][1],d02=hfDelayKz[0][2],d03=hfDelayKz[0][3];
-      const int d10=hfDelayKz[1][0],d11=hfDelayKz[1][1],d12=hfDelayKz[1][2],d13=hfDelayKz[1][3];
-      const int d20=hfDelayKz[2][0],d21=hfDelayKz[2][1],d22=hfDelayKz[2][2],d23=hfDelayKz[2][3];
-      const int d30=hfDelayKz[3][0],d31=hfDelayKz[3][1],d32=hfDelayKz[3][2],d33=hfDelayKz[3][3];
-      for(int s=0;s<frames;++s){
-        const int pos=hfAt+s,wPos=pos&hfMask;
-        Four back4[hfLinesPerZone];
-        {
-          const Four x0=Four::make(path.hfRing[0][(pos-d00)&hfMask],path.hfRing[4][(pos-d01)&hfMask],
-                                   path.hfRing[8][(pos-d02)&hfMask],path.hfRing[12][(pos-d03)&hfMask]);
-          back4[0]=Four::mulSub(Four::mulAdd(hfB0_4[0]*x0,hfB1_4[0],hfIn4[0]),hfA1_4,hfSt4[0]);
-          hfIn4[0]=x0;hfSt4[0]=back4[0];
-          const Four x1=Four::make(path.hfRing[1][(pos-d10)&hfMask],path.hfRing[5][(pos-d11)&hfMask],
-                                   path.hfRing[9][(pos-d12)&hfMask],path.hfRing[13][(pos-d13)&hfMask]);
-          back4[1]=Four::mulSub(Four::mulAdd(hfB0_4[1]*x1,hfB1_4[1],hfIn4[1]),hfA1_4,hfSt4[1]);
-          hfIn4[1]=x1;hfSt4[1]=back4[1];
-          const Four x2=Four::make(path.hfRing[2][(pos-d20)&hfMask],path.hfRing[6][(pos-d21)&hfMask],
-                                   path.hfRing[10][(pos-d22)&hfMask],path.hfRing[14][(pos-d23)&hfMask]);
-          back4[2]=Four::mulSub(Four::mulAdd(hfB0_4[2]*x2,hfB1_4[2],hfIn4[2]),hfA1_4,hfSt4[2]);
-          hfIn4[2]=x2;hfSt4[2]=back4[2];
-          const Four x3=Four::make(path.hfRing[3][(pos-d30)&hfMask],path.hfRing[7][(pos-d31)&hfMask],
-                                   path.hfRing[11][(pos-d32)&hfMask],path.hfRing[15][(pos-d33)&hfMask]);
-          back4[3]=Four::mulSub(Four::mulAdd(hfB0_4[3]*x3,hfB1_4[3],hfIn4[3]),hfA1_4,hfSt4[3]);
-          hfIn4[3]=x3;hfSt4[3]=back4[3];
-        }
-        double z0=0,z1=0,z2=0,z3=0;
-        for(int p=0;p<6;++p){const double hc=hfCur[p][s];z0+=zw[p][0]*hc;z1+=zw[p][1]*hc;}
-        for(int p=6;p<12;++p){const double hc=hfCur[p][s];z1+=zw[p][1]*hc;z2+=zw[p][2]*hc;}
-        for(int p=12;p<16;++p)z3+=hfCur[p][s];
-        const Four hfFed4=Four::make(
-          static_cast<float>(runBiquad(hfi1,hfiS01,runBiquad(hfi0,hfiS00,z0))),
-          static_cast<float>(runBiquad(hfi1,hfiS11,runBiquad(hfi0,hfiS10,z1))),
-          static_cast<float>(runBiquad(hfi1,hfiS21,runBiquad(hfi0,hfiS20,z2))),
-          static_cast<float>(runBiquad(hfi1,hfiS31,runBiquad(hfi0,hfiS30,z3))));
-        const Four a0=back4[0]+back4[1],a1=back4[0]-back4[1],a2=back4[2]+back4[3],a3=back4[2]-back4[3];
-        const Four h[hfLinesPerZone]{(a0+a2)*cHalf,(a1+a3)*cHalf,(a0-a2)*cHalf,(a1-a3)*cHalf};
-        for(int k=0;k<hfLinesPerZone;++k){
-          const Four hk=h[k];
-          const Four prev4=Four::make(hk[0],hk[0],hk[1],hk[2]);
-          const Four next4=Four::make(hk[1],hk[2],hk[3],hk[3]);
-          const Four mixed=Four::mulAdd(Four::mulAdd(hk*c92,c04,prev4),c04,next4);
-          const Four wr=Four::mulAdd(mixed,hfFed4,Four::all(.5f*hfInSign[k]));
-          path.hfRing[k][wPos]=wr[0];path.hfRing[4+k][wPos]=wr[1];
-          path.hfRing[8+k][wPos]=wr[2];path.hfRing[12+k][wPos]=wr[3];
-        }
-        for(int oi=0;oi<outCount;++oi){
-          const int out=activeOuts[oi];
-          Four tot4=Four::mulAdd(
-            Four::mulAdd(Four::at(hfWeightedSignKz[out][0])*back4[0],Four::at(hfWeightedSignKz[out][1]),back4[1]),
-            Four::at(hfWeightedSignKz[out][2]),back4[2]);
-          tot4=Four::mulAdd(tot4,Four::at(hfWeightedSignKz[out][3]),back4[3]);
-          path.pressure[out][s]=hfPowerNorm*((tot4[0]+tot4[1])+(tot4[2]+tot4[3]));
+          if(p>=ribbed::kTreblePoints){
+            std::copy_n(stP,first,path.lineStruck[p-ribbed::kTreblePoints]+lineAt);
+            if(first<frames)std::copy_n(stP+first,frames-first,path.lineStruck[p-ribbed::kTreblePoints]);
+            std::copy_n(stQ,first,path.lineStruck[p+1-ribbed::kTreblePoints]+lineAt);
+            if(first<frames)std::copy_n(stQ+first,frames-first,path.lineStruck[p+1-ribbed::kTreblePoints]);
+          }
+          s0.unpack(path.highpass[p][0],path.highpass[p+1][0]);
+          s1.unpack(path.highpass[p][1],path.highpass[p+1][1]);
+          s2.unpack(path.highpass[p][2],path.highpass[p+1][2]);
+          sb.unpack(path.besideHp[p],path.besideHp[p+1]);
+          path.besideLp[p]=lp[0];path.besideLp[p+1]=lp[1];
         }
       }
-      path.hfInputHp[0][0]=hfiS00;path.hfInputHp[0][1]=hfiS01;
-      path.hfInputHp[1][0]=hfiS10;path.hfInputHp[1][1]=hfiS11;
-      path.hfInputHp[2][0]=hfiS20;path.hfInputHp[2][1]=hfiS21;
-      path.hfInputHp[3][0]=hfiS30;path.hfInputHp[3][1]=hfiS31;
-      for(int k=0;k<hfLinesPerZone;++k){hfIn4[k].to(path.hfIn[k]);hfSt4[k].to(path.hfState[k]);}
+      Four hfFedBuf[chunk];
+      {
+        const BiquadCoeffsTwo hfi0(hpCoeffs[0]),hfi1(hpCoeffs[1]);
+        BiquadStateTwo s01_0=BiquadStateTwo::pack(path.hfInputHp[0][0],path.hfInputHp[1][0]);
+        BiquadStateTwo s01_1=BiquadStateTwo::pack(path.hfInputHp[0][1],path.hfInputHp[1][1]);
+        BiquadStateTwo s23_0=BiquadStateTwo::pack(path.hfInputHp[2][0],path.hfInputHp[3][0]);
+        BiquadStateTwo s23_1=BiquadStateTwo::pack(path.hfInputHp[2][1],path.hfInputHp[3][1]);
+        for(int s=0;s<frames;++s){
+          const Two f01=runBiquadTwo(hfi1,s01_1,runBiquadTwo(hfi0,s01_0,Two::make(hfZoneSum[0][s],hfZoneSum[1][s])));
+          const Two f23=runBiquadTwo(hfi1,s23_1,runBiquadTwo(hfi0,s23_0,Two::make(hfZoneSum[2][s],hfZoneSum[3][s])));
+          hfFedBuf[s]=Four::make(static_cast<float>(f01[0]),static_cast<float>(f01[1]),
+                                 static_cast<float>(f23[0]),static_cast<float>(f23[1]));
+        }
+        s01_0.unpack(path.hfInputHp[0][0],path.hfInputHp[1][0]);
+        s01_1.unpack(path.hfInputHp[0][1],path.hfInputHp[1][1]);
+        s23_0.unpack(path.hfInputHp[2][0],path.hfInputHp[3][0]);
+        s23_1.unpack(path.hfInputHp[2][1],path.hfInputHp[3][1]);
+      }
+      Four back4Buf[chunk][hfLinesPerZone];
+      {
+        Four hfIn4[hfLinesPerZone]{Four::at(path.hfIn[0]),Four::at(path.hfIn[1]),Four::at(path.hfIn[2]),Four::at(path.hfIn[3])};
+        Four hfSt4[hfLinesPerZone]{Four::at(path.hfState[0]),Four::at(path.hfState[1]),Four::at(path.hfState[2]),Four::at(path.hfState[3])};
+        const Four hfB0_4[hfLinesPerZone]{Four::at(hfB0Kz[0]),Four::at(hfB0Kz[1]),Four::at(hfB0Kz[2]),Four::at(hfB0Kz[3])};
+        const Four hfB1_4[hfLinesPerZone]{Four::at(hfB1Kz[0]),Four::at(hfB1Kz[1]),Four::at(hfB1Kz[2]),Four::at(hfB1Kz[3])};
+        const Four hfA1_4=Four::all(hfA1),cHalf=Four::all(.5f),c92=Four::all(.92f),c04=Four::all(.04f);
+        constexpr int hfMask=hfRingSize-1;
+        const int d00=hfDelayKz[0][0],d01=hfDelayKz[0][1],d02=hfDelayKz[0][2],d03=hfDelayKz[0][3];
+        const int d10=hfDelayKz[1][0],d11=hfDelayKz[1][1],d12=hfDelayKz[1][2],d13=hfDelayKz[1][3];
+        const int d20=hfDelayKz[2][0],d21=hfDelayKz[2][1],d22=hfDelayKz[2][2],d23=hfDelayKz[2][3];
+        const int d30=hfDelayKz[3][0],d31=hfDelayKz[3][1],d32=hfDelayKz[3][2],d33=hfDelayKz[3][3];
+        for(int s=0;s<frames;++s){
+          const int pos=hfAt+s,wPos=pos&hfMask;
+          Four back4[hfLinesPerZone];
+          {
+            const Four x0=Four::make(path.hfRing[0][(pos-d00)&hfMask],path.hfRing[4][(pos-d01)&hfMask],
+                                     path.hfRing[8][(pos-d02)&hfMask],path.hfRing[12][(pos-d03)&hfMask]);
+            back4[0]=Four::mulSub(Four::mulAdd(hfB0_4[0]*x0,hfB1_4[0],hfIn4[0]),hfA1_4,hfSt4[0]);
+            hfIn4[0]=x0;hfSt4[0]=back4[0];
+            const Four x1=Four::make(path.hfRing[1][(pos-d10)&hfMask],path.hfRing[5][(pos-d11)&hfMask],
+                                     path.hfRing[9][(pos-d12)&hfMask],path.hfRing[13][(pos-d13)&hfMask]);
+            back4[1]=Four::mulSub(Four::mulAdd(hfB0_4[1]*x1,hfB1_4[1],hfIn4[1]),hfA1_4,hfSt4[1]);
+            hfIn4[1]=x1;hfSt4[1]=back4[1];
+            const Four x2=Four::make(path.hfRing[2][(pos-d20)&hfMask],path.hfRing[6][(pos-d21)&hfMask],
+                                     path.hfRing[10][(pos-d22)&hfMask],path.hfRing[14][(pos-d23)&hfMask]);
+            back4[2]=Four::mulSub(Four::mulAdd(hfB0_4[2]*x2,hfB1_4[2],hfIn4[2]),hfA1_4,hfSt4[2]);
+            hfIn4[2]=x2;hfSt4[2]=back4[2];
+            const Four x3=Four::make(path.hfRing[3][(pos-d30)&hfMask],path.hfRing[7][(pos-d31)&hfMask],
+                                     path.hfRing[11][(pos-d32)&hfMask],path.hfRing[15][(pos-d33)&hfMask]);
+            back4[3]=Four::mulSub(Four::mulAdd(hfB0_4[3]*x3,hfB1_4[3],hfIn4[3]),hfA1_4,hfSt4[3]);
+            hfIn4[3]=x3;hfSt4[3]=back4[3];
+          }
+          back4Buf[s][0]=back4[0];back4Buf[s][1]=back4[1];back4Buf[s][2]=back4[2];back4Buf[s][3]=back4[3];
+          const Four hfFed4=hfFedBuf[s];
+          const Four a0=back4[0]+back4[1],a1=back4[0]-back4[1],a2=back4[2]+back4[3],a3=back4[2]-back4[3];
+          const Four h[hfLinesPerZone]{(a0+a2)*cHalf,(a1+a3)*cHalf,(a0-a2)*cHalf,(a1-a3)*cHalf};
+          for(int k=0;k<hfLinesPerZone;++k){
+            const Four hk=h[k];
+            const Four prev4=Four::make(hk[0],hk[0],hk[1],hk[2]);
+            const Four next4=Four::make(hk[1],hk[2],hk[3],hk[3]);
+            const Four mixed=Four::mulAdd(Four::mulAdd(hk*c92,c04,prev4),c04,next4);
+            const Four wr=Four::mulAdd(mixed,hfFed4,Four::all(.5f*hfInSign[k]));
+            path.hfRing[k][wPos]=wr[0];path.hfRing[4+k][wPos]=wr[1];
+            path.hfRing[8+k][wPos]=wr[2];path.hfRing[12+k][wPos]=wr[3];
+          }
+        }
+        for(int k=0;k<hfLinesPerZone;++k){hfIn4[k].to(path.hfIn[k]);hfSt4[k].to(path.hfState[k]);}
+      }
+      for(int oi=0;oi<outCount;++oi){
+        const int out=activeOuts[oi];
+        const Four w0=Four::at(hfWeightedSignKz[out][0]),w1=Four::at(hfWeightedSignKz[out][1]);
+        const Four w2=Four::at(hfWeightedSignKz[out][2]),w3=Four::at(hfWeightedSignKz[out][3]);
+        float* pr=path.pressure[out];
+        for(int s=0;s<frames;++s){
+          const Four* b=back4Buf[s];
+          Four tot4=Four::mulAdd(Four::mulAdd(w0*b[0],w1,b[1]),w2,b[2]);
+          tot4=Four::mulAdd(tot4,w3,b[3]);
+          pr[s]=hfPowerNorm*((tot4[0]+tot4[1])+(tot4[2]+tot4[3]));
+        }
+      }
     }
     // Stage 2 (mode-outer SIMD): pre-accumulate modal excitations per chunk
     // group so inner mode recurrence has zero branches or pointer chases.
@@ -5730,7 +5782,40 @@ struct Piano::Impl {
             re0Buf[s]=re0;im0Buf[s]=im0;re1Buf[s]=re1;im1Buf[s]=im1;
           }
         }
-        for(int oi=0;oi<outCount;++oi){
+        int oi=0;
+#if defined(__aarch64__) || defined(_M_ARM64)
+        for(;oi+3<outCount;oi+=4){
+          const int o0=activeOuts[oi],o1=activeOuts[oi+1],o2=activeOuts[oi+2],o3=activeOuts[oi+3];
+          const Four oRe0_0=Four::at(outNow[o0][0]+k),oIm0_0=Four::at(outNow[o0][1]+k);
+          const Four oRe1_0=Four::at(outNow[o0][0]+k+4),oIm1_0=Four::at(outNow[o0][1]+k+4);
+          const Four oRe0_1=Four::at(outNow[o1][0]+k),oIm0_1=Four::at(outNow[o1][1]+k);
+          const Four oRe1_1=Four::at(outNow[o1][0]+k+4),oIm1_1=Four::at(outNow[o1][1]+k+4);
+          const Four oRe0_2=Four::at(outNow[o2][0]+k),oIm0_2=Four::at(outNow[o2][1]+k);
+          const Four oRe1_2=Four::at(outNow[o2][0]+k+4),oIm1_2=Four::at(outNow[o2][1]+k+4);
+          const Four oRe0_3=Four::at(outNow[o3][0]+k),oIm0_3=Four::at(outNow[o3][1]+k);
+          const Four oRe1_3=Four::at(outNow[o3][0]+k+4),oIm1_3=Four::at(outNow[o3][1]+k+4);
+          for(int s=0;s<frames;++s){
+            const Four r0=re0Buf[s],i0=im0Buf[s],r1=re1Buf[s],i1=im1Buf[s];
+            acc[oi][s]=Four::mulAdd(Four::mulAdd(Four::mulAdd(Four::mulAdd(acc[oi][s],oRe0_0,r0),oIm0_0,i0),oRe1_0,r1),oIm1_0,i1);
+            acc[oi+1][s]=Four::mulAdd(Four::mulAdd(Four::mulAdd(Four::mulAdd(acc[oi+1][s],oRe0_1,r0),oIm0_1,i0),oRe1_1,r1),oIm1_1,i1);
+            acc[oi+2][s]=Four::mulAdd(Four::mulAdd(Four::mulAdd(Four::mulAdd(acc[oi+2][s],oRe0_2,r0),oIm0_2,i0),oRe1_2,r1),oIm1_2,i1);
+            acc[oi+3][s]=Four::mulAdd(Four::mulAdd(Four::mulAdd(Four::mulAdd(acc[oi+3][s],oRe0_3,r0),oIm0_3,i0),oRe1_3,r1),oIm1_3,i1);
+          }
+        }
+#endif
+        for(;oi+1<outCount;oi+=2){
+          const int o0=activeOuts[oi],o1=activeOuts[oi+1];
+          const Four oRe0_0=Four::at(outNow[o0][0]+k),oIm0_0=Four::at(outNow[o0][1]+k);
+          const Four oRe1_0=Four::at(outNow[o0][0]+k+4),oIm1_0=Four::at(outNow[o0][1]+k+4);
+          const Four oRe0_1=Four::at(outNow[o1][0]+k),oIm0_1=Four::at(outNow[o1][1]+k);
+          const Four oRe1_1=Four::at(outNow[o1][0]+k+4),oIm1_1=Four::at(outNow[o1][1]+k+4);
+          for(int s=0;s<frames;++s){
+            const Four r0=re0Buf[s],i0=im0Buf[s],r1=re1Buf[s],i1=im1Buf[s];
+            acc[oi][s]=Four::mulAdd(Four::mulAdd(Four::mulAdd(Four::mulAdd(acc[oi][s],oRe0_0,r0),oIm0_0,i0),oRe1_0,r1),oIm1_0,i1);
+            acc[oi+1][s]=Four::mulAdd(Four::mulAdd(Four::mulAdd(Four::mulAdd(acc[oi+1][s],oRe0_1,r0),oIm0_1,i0),oRe1_1,r1),oIm1_1,i1);
+          }
+        }
+        if(oi<outCount){
           const int out=activeOuts[oi];
           const Four oRe0=Four::at(outNow[out][0]+k),oIm0=Four::at(outNow[out][1]+k);
           const Four oRe1=Four::at(outNow[out][0]+k+4),oIm1=Four::at(outNow[out][1]+k+4);

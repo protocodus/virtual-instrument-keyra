@@ -99,4 +99,40 @@ struct Four {
 // The numbers, not alignof(float): the SDK also builds for targets where a
 // double is aligned to 4.
 static_assert(alignof(Four)==4&&sizeof(Four)==16,"four floats, aligned as one");
+#if (defined(__clang__) || defined(__GNUC__)) && !defined(KEYRA_FORCE_SCALAR)
+struct Two {
+  typedef double Lanes __attribute__((vector_size(16)));
+  Lanes v;
+  static Two all(double x) noexcept {return {Lanes{x,x}};}
+  static Two make(double a,double b) noexcept {return {Lanes{a,b}};}
+  static Two at(const double* p) noexcept {Two t;__builtin_memcpy(&t,p,sizeof(t));return t;}
+  void to(double* p) const noexcept {__builtin_memcpy(p,this,sizeof(*this));}
+  double operator[](int lane) const noexcept {return v[lane];}
+  Two operator+(Two o) const noexcept {return {v+o.v};}
+  Two operator-(Two o) const noexcept {return {v-o.v};}
+  Two operator*(Two o) const noexcept {return {v*o.v};}
+  static Two mulAdd(Two addend,Two a,Two b) noexcept {return {addend.v+a.v*b.v};}
+  static Two mulSub(Two minuend,Two a,Two b) noexcept {return {minuend.v-a.v*b.v};}
+} __attribute__((packed,aligned(4)));
+#else
+struct Two {
+  double v[2];
+  static Two all(double x) noexcept {return {{x,x}};}
+  static Two make(double a,double b) noexcept {return {{a,b}};}
+  static Two at(const double* p) noexcept {return {{p[0],p[1]}};}
+  void to(double* p) const noexcept {p[0]=v[0];p[1]=v[1];}
+  double operator[](int lane) const noexcept {return v[lane];}
+  Two operator+(Two o) const noexcept {return {{v[0]+o.v[0],v[1]+o.v[1]}};}
+  Two operator-(Two o) const noexcept {return {{v[0]-o.v[0],v[1]-o.v[1]}};}
+  Two operator*(Two o) const noexcept {return {{v[0]*o.v[0],v[1]*o.v[1]}};}
+  static Two mulAdd(Two addend,Two a,Two b) noexcept {
+    return {{addend.v[0]+a.v[0]*b.v[0],addend.v[1]+a.v[1]*b.v[1]}};
+  }
+  static Two mulSub(Two minuend,Two a,Two b) noexcept {
+    return {{minuend.v[0]-a.v[0]*b.v[0],minuend.v[1]-a.v[1]*b.v[1]}};
+  }
+};
+#endif
+static_assert(alignof(Two)<=alignof(double)&&alignof(Two)<=8&&sizeof(Two)==16,
+              "two doubles, aligned no wider than a double");
 }
