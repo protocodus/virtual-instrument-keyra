@@ -1481,7 +1481,7 @@ struct Piano::Impl {
   bool bankUpperActive[keyCount]{};
   float damperOn[keyCount]{};   // each damper's own weight on its strings, 0 off to 1
   float seatStepKey[keyCount]{},liftStepVal=0.f;
-  bool bankAwake[keyCount]{};float bankEnergy[keyCount]{};
+  bool bankAwake[keyCount]{},bankSpeakNonZero[keyCount]{};float bankEnergy[keyCount]{};
   float releaseVel[keyCount]{};
   double lastPedalVal=0.;
   std::uint64_t pedalClock=0,lastPedalMoveSample=0;
@@ -1518,7 +1518,7 @@ struct Piano::Impl {
   // each mode, so that a key's pulls add up without crossing lanes.
   struct OpenRow {Four re,im,turnRe,turnIm,lagInRe,lagInIm,out,back;};
   struct OpenRowEnd {Four re,im;};
-  struct BankGroup {int laneKey[4]{-1,-1,-1,-1};int lanes=0,rows=0,row=0,speakRows=0;bool upper=false,hasDuplex=false,duplexRows=false;};
+  struct BankGroup {int laneKey[4]{-1,-1,-1,-1};int lanes=0,rows=0,row=0,speakRows=0;bool upper=false,hasDuplex=false,duplexRows=false,allDuplex=false;};
   static constexpr int openGroups=(keyCount+3)/4+1,openRowsMost=openGroups*(bankSlots+bankUpperSlots);
   OpenRow openRows[openRowsMost]{};
   OpenRowEnd openRowEnd[openRowsMost]{};
@@ -3242,10 +3242,10 @@ struct Piano::Impl {
     while(i<keyCount){
       const bool up=bankUpperActive[i];
       BankGroup& g=bankGroups[bankGroupCount];
-      g=BankGroup{};g.upper=up;g.rows=bankSlots+(up?bankUpperSlots:0);g.row=bankRowCount;
+      g=BankGroup{};g.upper=up;g.rows=bankSlots+(up?bankUpperSlots:0);g.row=bankRowCount;g.allDuplex=true;
       while(i<keyCount&&g.lanes<4&&bankUpperActive[i]==up){
         keyBankGroup[i]=bankGroupCount;keyBankLane[i]=g.lanes;
-        if(bankHasDuplex[i])g.hasDuplex=true;
+        if(bankHasDuplex[i])g.hasDuplex=true;else g.allDuplex=false;
         g.laneKey[g.lanes++]=i++;
       }
       std::memset(static_cast<void*>(openRows+g.row),0,g.rows*sizeof(OpenRow));
@@ -3254,12 +3254,14 @@ struct Piano::Impl {
       for(int lane=0;lane<g.lanes;++lane){
         const int k=g.laneKey[lane];
         const int speakCap=g.hasDuplex?bankPartials:bankSlots;
+        bool speakNonZero=false;
         for(int r=0;r<bankSlots;++r){const int at=k*bankSlots+r;OpenRow& row=openRows[g.row+r];OpenRowEnd& erow=openRowEnd[g.row+r];
           row.re.set(lane,bankRe[at]);row.im.set(lane,bankIm[at]);
           row.turnRe.set(lane,bankTurnRe[at]);row.turnIm.set(lane,bankTurnIm[at]);
           row.lagInRe.set(lane,bankLagRe[at]*bankIn[at]);row.lagInIm.set(lane,bankLagIm[at]*bankIn[at]);
           erow.re.set(lane,bankLagRe[at]*bankEnd[at]);erow.im.set(lane,bankLagIm[at]*bankEnd[at]);
           row.out.set(lane,bankOut[at]);row.back.set(lane,bankBack[at]);
+          if(r<bankSpeaking[k]&&(bankRe[at]!=0.f||bankIm[at]!=0.f))speakNonZero=true;
           if(slotLive(bankRe[at],bankIm[at],bankIn[at],bankEnd[at],bankOut[at],bankBack[at])){
             if(r<speakCap)maxSpeak=std::max(maxSpeak,r);else g.duplexRows=true;
           }
@@ -3271,10 +3273,12 @@ struct Piano::Impl {
             row.lagInRe.set(lane,bankUpLagRe[at]*bankUpIn[at]);row.lagInIm.set(lane,bankUpLagIm[at]*bankUpIn[at]);
             erow.re.set(lane,bankUpLagRe[at]*bankUpEnd[at]);erow.im.set(lane,bankUpLagIm[at]*bankUpEnd[at]);
             row.out.set(lane,bankUpOut[at]);row.back.set(lane,bankUpBack[at]);
+            if(bankUpRe[at]!=0.f||bankUpIm[at]!=0.f)speakNonZero=true;
             if(slotLive(bankUpRe[at],bankUpIm[at],bankUpIn[at],bankUpEnd[at],bankUpOut[at],bankUpBack[at]))
               maxSpeak=std::max(maxSpeak,bankSlots+r);
           }
         }
+        bankSpeakNonZero[k]=speakNonZero;
       }
       g.speakRows=maxSpeak<0?0:((maxSpeak+2)&~1);
       bankRowCount+=g.rows;++bankGroupCount;
@@ -3301,10 +3305,12 @@ struct Piano::Impl {
     if(clearUpper){
       for(int r=0;r<bankUpperSlots;++r){openRows[g.row+bankSlots+r].re.set(lane,0.f);openRows[g.row+bankSlots+r].im.set(lane,0.f);}
     }
+    if(speakEnd>=bankSpeaking[i]&&(clearUpper||!bankUpperActive[i]))bankSpeakNonZero[i]=false;
   }
   void zeroAllBankState() noexcept {
     std::memset(bankRe,0,sizeof(bankRe));std::memset(bankIm,0,sizeof(bankIm));
     std::memset(bankUpRe,0,sizeof(bankUpRe));std::memset(bankUpIm,0,sizeof(bankUpIm));
+    std::memset(bankSpeakNonZero,0,sizeof(bankSpeakNonZero));
     for(int r=0;r<bankRowCount;++r){openRows[r].re=Four::all(0);openRows[r].im=Four::all(0);}
   }
   void bankComplexAt(int i,int k,float& bre,float& bim) const noexcept {
@@ -3322,16 +3328,20 @@ struct Piano::Impl {
     const float pluck=size*static_cast<float>(r.normal());
     const BankGroup& g=bankGroups[keyBankGroup[i]];
     const int lane=keyBankLane[i];
+    bool touched=false;
     for(int k=0;k<bankSpeaking[i];++k){const int at=i*bankSlots+k;
       if(bankOut[at]==0)continue;
       OpenRow& row=openRows[g.row+k];
-      row.im.set(lane,row.im[lane]+pluck*static_cast<float>(std::sin((k+1)*pi*.115)/((k+1)*(k+1))));}
+      row.im.set(lane,row.im[lane]+pluck*static_cast<float>(std::sin((k+1)*pi*.115)/((k+1)*(k+1))));
+      touched=true;}
     if(bankUpperActive[i]){
       for(int u=0;u<bankUpperSlots;++u){const int at=i*bankUpperSlots+u,n=bankSlots+u+1;
         if(bankUpOut[at]==0)continue;
         OpenRow& row=openRows[g.row+bankSlots+u];
-        row.im.set(lane,row.im[lane]+pluck*static_cast<float>(std::sin(n*pi*.115)/(n*n)));}
+        row.im.set(lane,row.im[lane]+pluck*static_cast<float>(std::sin(n*pi*.115)/(n*n)));
+        touched=true;}
     }
+    if(touched)bankSpeakNonZero[i]=true;
   }
   // How far the bridge gives under a key's strings for what they pull there.
   double bridgeGive(float share) const noexcept {
@@ -3362,7 +3372,6 @@ struct Piano::Impl {
     if(bankGroupCount>0)syncBankStateToFlat();
     for(int i=0;i<keyCount;++i){const KeyData& key=table->keys[i];
       if(invalidateVoices)voices[i].strikeDesignReady=false;
-      const double ageScale=keyAgeLossScale(key);
       const double f0=key.hertz*tuningRatio(key,i);
       bankApplied[i]=-1;
       if(pitchOnly){
@@ -3383,6 +3392,7 @@ struct Piano::Impl {
       }
       // What a string is, it is unbent: a bend moves its pitch alone, so
       // that it comes back from one as it was.
+      const double ageScale=keyAgeLossScale(key);
       const double still=key.hertz*tuningRatio(key,i,0),bent=f0/still;
       bridgeSegment(key,bankPoint[i],bankMix[i]);
       bankCross[i]=crossGive(bankPoint[i],bankMix[i]);
@@ -4021,7 +4031,7 @@ struct Piano::Impl {
         if(before>=leaves&&damperOn[i]<leaves&&muted()<leaves&&!v.active)whisper(i,std::min(1.f,(before-lifted)/leaves));}
       const bool was=bankAwake[i];
       bankAwake[i]=bankEnergy[i]>chunk*1e-14f;bankEnergy[i]=0;
-      if(was&&!bankAwake[i]&&bankDamper[i]>=1){
+      if((was||bankSpeakNonZero[i])&&!bankAwake[i]&&bankDamper[i]>=1){
         const int o=i*bankSlots;
         // The speaking damper can settle only its own modes. A quiet
         // duplex still driven by the bridge keeps its phase through a beat.
@@ -4511,13 +4521,13 @@ struct Piano::Impl {
     } openKeys[keyCount];
     struct ActiveGroup {
       int row,speakRows,lanes,activeMask;
-      bool duplexRows;
+      bool duplexRows,allDuplex,anySpeak;
       int keyPos[4]{};
     } activeGroups[openGroups];
     int openCount=0,activeGroupCount=0;
     for(int gIdx=0;gIdx<bankGroupCount;++gIdx){
       const BankGroup& g=bankGroups[gIdx];
-      ActiveGroup ag{g.row,g.speakRows,g.lanes,0,g.hasDuplex&&g.duplexRows,{}};
+      ActiveGroup ag{g.row,g.speakRows,g.lanes,0,g.hasDuplex&&g.duplexRows,g.allDuplex,false,{}};
       for(int lane=0;lane<g.lanes;++lane){
         const int i=g.laneKey[lane];
         const int o=i*bankSlots,uo=i*bankUpperSlots;
@@ -4540,6 +4550,10 @@ struct Piano::Impl {
         const float b=bankMix[i],bHf=i>=bridgeSnapFrom?(b<.5f?0.f:1.f):b;
         ag.activeMask|=(1<<lane);
         ag.keyPos[lane]=openCount;
+        if(open||bankSpeakNonZero[i]){
+          ag.anySpeak=true;
+          if(open)bankSpeakNonZero[i]=true;
+        }
         openKeys[openCount++]={i,bankPoint[i],table->bankFramePlace[i],open,keyHasDuplex,voices[i].active?&ownMotion[i]:nullptr,
           1-b,b,1-bHf,bHf,table->bankFrameMix[i],table->frameSelf[i]};
       }
@@ -4586,17 +4600,25 @@ struct Piano::Impl {
           // travel when they are its duplex, beyond both the hammer and the
           // damper.
           float xs[4]{},lasts[4]{},ys[4]{};
-          for(int lane=0;lane<ag.lanes;++lane){
-            if(!(ag.activeMask&(1<<lane)))continue;
-            const OpenKey& k=openKeys[ag.keyPos[lane]];
-            const float bridge=k.a*moved[k.point]+k.b*moved[k.point+1];
-            const float x=k.open?answers*(bridge-(k.own?k.own->bridge[s]:0.f)):0.f;
-            xs[lane]=x;
-            if(ag.duplexRows)lasts[lane]=k.duplex?(k.a*duplexMoved[k.point]+k.b*duplexMoved[k.point+1]):x;
-            if constexpr (hasEnds){
-              if(k.open){
-                const float pushed=pushedAt[k.framePlace][s]+k.frameMix*(pushedAt[k.framePlace+1][s]-pushedAt[k.framePlace][s]);
-                ys[lane]=answers*(pushed-(k.own?k.own->nearEnd[s]*k.frameOwn:0.f));}}
+          if(ag.anySpeak){
+            for(int lane=0;lane<ag.lanes;++lane){
+              if(!(ag.activeMask&(1<<lane)))continue;
+              const OpenKey& k=openKeys[ag.keyPos[lane]];
+              const float bridge=k.a*moved[k.point]+k.b*moved[k.point+1];
+              const float x=k.open?answers*(bridge-(k.own?k.own->bridge[s]:0.f)):0.f;
+              xs[lane]=x;
+              if(ag.duplexRows)lasts[lane]=k.duplex?(k.a*duplexMoved[k.point]+k.b*duplexMoved[k.point+1]):x;
+              if constexpr (hasEnds){
+                if(k.open){
+                  const float pushed=pushedAt[k.framePlace][s]+k.frameMix*(pushedAt[k.framePlace+1][s]-pushedAt[k.framePlace][s]);
+                  ys[lane]=answers*(pushed-(k.own?k.own->nearEnd[s]*k.frameOwn:0.f));}}
+            }
+          }else if(ag.duplexRows){
+            for(int lane=0;lane<ag.lanes;++lane){
+              if(!(ag.activeMask&(1<<lane)))continue;
+              const OpenKey& k=openKeys[ag.keyPos[lane]];
+              if(k.duplex)lasts[lane]=k.a*duplexMoved[k.point]+k.b*duplexMoved[k.point+1];
+            }
           }
           OpenRow* row=openRows+ag.row;
           const OpenRowEnd* endRow=openRowEnd+ag.row;
@@ -4613,17 +4635,31 @@ struct Piano::Impl {
             const Four im=m.turnIm*m.re+m.turnRe*m.im-driveIm;
             m.re=re;m.im=im;
             sum[strand]+=m.out*im;gives[strand]+=m.back*im;};
-          for(int r=0;r<ag.speakRows;r+=2){step(r,moving,0);step(r+1,moving,1);}
-          if(ag.duplexRows){step(bankPartials,last,0);step(bankPartials+1,last,1);}
-          float pulls[4],givens[4];
-          (sum[0]+sum[1]).to(pulls);(gives[0]+gives[1]).to(givens);
+          const auto stepDuplex=[&](int r,int strand){
+            OpenRow& m=row[r];
+            const Four driveRe=m.lagInRe*last;
+            const Four re=m.turnRe*m.re-m.turnIm*m.im-driveRe;
+            const Four im=m.turnIm*m.re+m.turnRe*m.im;
+            m.re=re;m.im=im;
+            sum[strand]+=m.out*im;};
+          if(ag.anySpeak)for(int r=0;r<ag.speakRows;r+=2){step(r,moving,0);step(r+1,moving,1);}
+          if(ag.duplexRows){
+            if(ag.allDuplex){stepDuplex(bankPartials,0);stepDuplex(bankPartials+1,1);}
+            else{step(bankPartials,last,0);step(bankPartials+1,last,1);}
+          }
+          float pulls[4],givens[4]{};
+          (sum[0]+sum[1]).to(pulls);
+          const bool emitGives=ag.anySpeak||!ag.allDuplex;
+          if(emitGives)(gives[0]+gives[1]).to(givens);
           for(int lane=0;lane<ag.lanes;++lane){
             if(!(ag.activeMask&(1<<lane)))continue;
             const int pos=ag.keyPos[lane];
             const OpenKey& k=openKeys[pos];
             heard[pos][s]=pulls[lane];
-            const float given=givens[lane];
-            returned[k.point]+=k.a*given;returned[k.point+1]+=k.b*given;}
+            if(emitGives){
+              const float given=givens[lane];
+              returned[k.point]+=k.a*given;returned[k.point+1]+=k.b*given;
+            }}
         }
         for(int p=0;p<points;++p){
           if(floatMagBits(static_cast<float>(returned[p]))>maxVoiceForceBits){
@@ -5014,8 +5050,35 @@ struct Piano::Impl {
     addArrivals<true>(path,roomOut+1,frames);
     if(airActive){addAirArrivals(path,roomOut,frames);addAirArrivals(path,roomOut+1,frames);}
   }
+  static void mulAddChunk(Four (&dst)[chunk/4],const float* src,float g,int read,int span) noexcept {
+    const Four gv=Four::all(g);
+    const int first=std::min(chunk,span-read);
+    if(first==chunk){
+      for(int i=0;i<chunk/4;++i)dst[i]=Four::mulAdd(dst[i],gv,Four::at(src+read+4*i));
+    }else{
+      float tmp[chunk];
+      std::copy_n(src+read,first,tmp);
+      std::copy_n(src,chunk-first,tmp+first);
+      for(int i=0;i<chunk/4;++i)dst[i]=Four::mulAdd(dst[i],gv,Four::at(tmp+4*i));
+    }
+  }
   void addAirArrivals(Radiation& path,int out,int frames) const noexcept {
     float* pressure=path.pressure[out];
+    if(frames==chunk){
+      Four acc[chunk/4];
+      for(int i=0;i<chunk/4;++i)acc[i]=Four::at(pressure+4*i);
+      for(int p=0;p<points;++p){
+        const float* line=airRing[p];
+        for(const AirTap& tap:airTaps[out][p]){
+          if(tap.gain==0)continue;
+          int read=airAt-tap.delay;
+          if(read<0)read+=airSpan;
+          mulAddChunk(acc,line,tap.gain,read,airSpan);
+        }
+      }
+      for(int i=0;i<chunk/4;++i)acc[i].to(pressure+4*i);
+      return;
+    }
     const auto mulAddSlice=[](float* dst,const float* src,float g,int count) noexcept {
       const Four gv=Four::all(g);
       int s=0;
@@ -5042,41 +5105,67 @@ struct Piano::Impl {
     const int count=tapCount[out];
     const Tap* arrivals=taps[out];
     const float* lfPt=lfPointNow[out];
-    const auto mulAddSlice=[](float* dst,const float* src,float g,int n) noexcept {
-      const Four gv=Four::all(g);
-      int s=0;
-      for(;s+4<=n;s+=4)Four::mulAdd(Four::at(dst+s),gv,Four::at(src+s)).to(dst+s);
-      for(;s<n;++s)dst[s]+=g*src[s];
-    };
-    for(int k=0;k<count;++k){
-      const Tap& tap=arrivals[k];
-      int read=lineAt-tap.delay;
-      if(read<0)read+=lineSpan;
-      const float* line=path.line[tap.point];
-      const float g=tap.gain,lg=g*lfPt[tap.point];
-      const int first=std::min(frames,lineSpan-read);
-      mulAddSlice(pressure,line+read,g,first);
-      if(first<frames)mulAddSlice(pressure+first,line,g,frames-first);
-      if(lg!=0.f&&tap.point>=ribbed::kTreblePoints){
-        const float* struckLine=path.lineStruck[tap.point-ribbed::kTreblePoints];
-        mulAddSlice(lfBuf,struckLine+read,lg,first);
-        if(first<frames)mulAddSlice(lfBuf+first,struckLine,lg,frames-first);
-      }
-    }
     const int besideCount=tapBesideCount[out];
     const Tap* beside=tapsBeside[out];
-    for(int k=0;k<besideCount;++k){
-      const Tap& tap=beside[k];
-      int read=lineAt-tap.delay;
-      if(read<0)read+=lineSpan;
-      const float* line=path.lineBeside[tap.point];
-      const int first=std::min(frames,lineSpan-read);
-      mulAddSlice(pressure,line+read,tap.gain,first);
-      if(first<frames)mulAddSlice(pressure+first,line,tap.gain,frames-first);
+    bool anyLf=false;
+    if(frames==chunk){
+      Four acc[chunk/4],lfAcc[chunk/4]{};
+      for(int i=0;i<chunk/4;++i)acc[i]=Four::at(pressure+4*i);
+      for(int k=0;k<count;++k){
+        const Tap& tap=arrivals[k];
+        int read=lineAt-tap.delay;
+        if(read<0)read+=lineSpan;
+        const float g=tap.gain,lg=g*lfPt[tap.point];
+        mulAddChunk(acc,path.line[tap.point],g,read,lineSpan);
+        if(lg!=0.f&&tap.point>=ribbed::kTreblePoints){
+          mulAddChunk(lfAcc,path.lineStruck[tap.point-ribbed::kTreblePoints],lg,read,lineSpan);
+          anyLf=true;
+        }
+      }
+      for(int k=0;k<besideCount;++k){
+        const Tap& tap=beside[k];
+        int read=lineAt-tap.delay;
+        if(read<0)read+=lineSpan;
+        mulAddChunk(acc,path.lineBeside[tap.point],tap.gain,read,lineSpan);
+      }
+      for(int i=0;i<chunk/4;++i)acc[i].to(pressure+4*i);
+      if(anyLf)for(int i=0;i<chunk/4;++i)lfAcc[i].to(lfBuf+4*i);
+    }else{
+      const auto mulAddSlice=[](float* dst,const float* src,float g,int n) noexcept {
+        const Four gv=Four::all(g);
+        int s=0;
+        for(;s+4<=n;s+=4)Four::mulAdd(Four::at(dst+s),gv,Four::at(src+s)).to(dst+s);
+        for(;s<n;++s)dst[s]+=g*src[s];
+      };
+      for(int k=0;k<count;++k){
+        const Tap& tap=arrivals[k];
+        int read=lineAt-tap.delay;
+        if(read<0)read+=lineSpan;
+        const float* line=path.line[tap.point];
+        const float g=tap.gain,lg=g*lfPt[tap.point];
+        const int first=std::min(frames,lineSpan-read);
+        mulAddSlice(pressure,line+read,g,first);
+        if(first<frames)mulAddSlice(pressure+first,line,g,frames-first);
+        if(lg!=0.f&&tap.point>=ribbed::kTreblePoints){
+          const float* struckLine=path.lineStruck[tap.point-ribbed::kTreblePoints];
+          mulAddSlice(lfBuf,struckLine+read,lg,first);
+          if(first<frames)mulAddSlice(lfBuf+first,struckLine,lg,frames-first);
+          anyLf=true;
+        }
+      }
+      for(int k=0;k<besideCount;++k){
+        const Tap& tap=beside[k];
+        int read=lineAt-tap.delay;
+        if(read<0)read+=lineSpan;
+        const float* line=path.lineBeside[tap.point];
+        const int first=std::min(frames,lineSpan-read);
+        mulAddSlice(pressure,line+read,tap.gain,first);
+        if(first<frames)mulAddSlice(pressure+first,line,tap.gain,frames-first);
+      }
     }
     Biquad& lHp=path.lfHp[out],&lLp=path.lfLp[out];
     bool hasLf=(lHp.z1!=0||lHp.z2!=0||lLp.z1!=0||lLp.z2!=0);
-    if(!hasLf)for(int s=0;s<frames;++s)if(lfBuf[s]!=0.f){hasLf=true;break;}
+    if(!hasLf&&anyLf)for(int s=0;s<frames;++s)if(lfBuf[s]!=0.f){hasLf=true;break;}
     if(hasLf)for(int s=0;s<frames;++s){
       const float lf=static_cast<float>(lLp.run(lHp.run(lfBuf[s])));
       pressure[s]+=lf;
