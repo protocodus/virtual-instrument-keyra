@@ -108,7 +108,7 @@ Rng seeded(int a,int b,int c=0) noexcept {
   for(int i=0;i<4;++i)r.uniform();
   return r;
 }
-double clamp(double x,double lo,double hi) noexcept {return x<lo?lo:x>hi?hi:x;}
+double clamp(double x,double lo,double hi) noexcept {return x!=x?lo:x<lo?lo:x>hi?hi:x;}
 float clampf(float x,float lo,float hi) noexcept {return x!=x?lo:x<lo?lo:x>hi?hi:x;}
 double mix(double a,double b,double t) noexcept {return a+(b-a)*t;}
 #if defined(__clang__) || defined(__GNUC__)
@@ -1332,6 +1332,7 @@ struct Voice : StringMotion {
   float cosine[planeFloats]{},sine[planeFloats]{};
   float drive[planeFloats]{};   // displacement per newton of hammer force, per sample
   float couplingRe[maxK]{},couplingIm[maxK]{}; // per sample
+  float boltCouplingRe[2][maxKv]{},boltCouplingIm[2][maxKv]{};
   float bridge[maxK]{};         // newtons on the bridge per metre
   float open[maxK]{},damped[maxK]{}; // the loss per sample, damper off and on
   float napWeight[maxK]{};
@@ -2028,6 +2029,7 @@ struct Piano::Impl {
   }
   void applyDamper(Voice& v,int index) noexcept {
     leaveTwoPole(index);
+    const KeyData& key=table->keys[index];
     const float d=v.damper;
     // The damper felt presses perpendicular to the vertical plane and
     // grazes the across-the-bridge polarization, leaving an aftersound.
@@ -2043,9 +2045,18 @@ struct Piano::Impl {
       const float alone=plane>=3&&v.strings>1?1.f/v.strings:1.f;
       const float dampStep=d*(plane>=3?acrossDamper:1.f);
       for(int k=0;k<n;++k){const float g=v.open[k]+(v.damped[k]-v.open[k])*damperEngage(dampStep,v.napWeight[k]);
-        const float lift=v.glide*v.lift[k];const float self=own*(k>=v.apart?alone:1.f);
-        const float tr=(v.cosine[o+k]-lift*v.sine[o+k])*g-self*v.couplingRe[k];
-        const float ti=(v.sine[o+k]+lift*v.cosine[o+k])*g-self*v.couplingIm[k];
+        const float lift=v.glide*v.lift[k];
+        float cRe,cIm;
+        if(v.boltActive&&plane>=3){
+          const double re1=key.couplingRe[k]/sampleRate,im1=key.couplingIm[k]/sampleRate;
+          cRe=own*static_cast<float>(re1*v.cosine[o+k]-im1*v.sine[o+k]);
+          cIm=own*static_cast<float>(re1*v.sine[o+k]+im1*v.cosine[o+k]);
+        }else{
+          const float self=own*(k>=v.apart?alone:1.f);
+          cRe=self*v.couplingRe[k];cIm=self*v.couplingIm[k];
+        }
+        const float tr=(v.cosine[o+k]-lift*v.sine[o+k])*g-cRe;
+        const float ti=(v.sine[o+k]+lift*v.cosine[o+k])*g-cIm;
         v.turnRe[o+k]=tr;v.turnIm[o+k]=ti;
         if(plane==0||plane>=3){
           const float etr=plane==0?tr-v.couplingRe[k]:tr;
@@ -2126,7 +2137,7 @@ struct Piano::Impl {
     const double spread=unisonSpread(key),split=1e-4*(1+7*controls.age)+trebleSplit;
     // A plain string's own stray goes with Detune (KeyData::stray).
     const double strays=key.wound?1:std::min(2.,controls.detune/.3);
-    const double rate=sampleRate*substeps,ageScale=keyAgeLossScale(key);
+    const double rate=sampleRate*substeps;
     const bool bolted=controls.preparation==Preparation::bolt&&controls.prepAmount>0.f;
     for(int plane=0;plane<6;++plane){
       const int string=plane%3;const bool isAcross=plane>=3;
@@ -2142,9 +2153,7 @@ struct Piano::Impl {
         turnOf(2*pi*f0*key.ratio[k]*tuned/sampleRate,v.cosine[o+k],v.sine[o+k]);
         if(!isAcross&&k<v.apart){
           const double wSub=2*pi*ideal*key.ratio[k]*tuned;
-          const double lossSub=std::exp(-stringLoss(key,wSub,ageScale)/rate);
-          v.subCosS[string][k]=static_cast<float>(std::cos(wSub/rate)*lossSub);
-          v.subSinS[string][k]=static_cast<float>(std::sin(wSub/rate)*lossSub);
+          turnOf(wSub/rate,v.subCosS[string][k],v.subSinS[string][k]);
         }
       }
     }
@@ -2172,15 +2181,20 @@ struct Piano::Impl {
       const double re=key.couplingRe[k]*together/sampleRate,im=key.couplingIm[k]*together/sampleRate;
       v.couplingRe[k]=static_cast<float>(re*v.cosine[k]-im*v.sine[k]);
       v.couplingIm[k]=static_cast<float>(re*v.sine[k]+im*v.cosine[k]);
+      if(bolted&&v.strings>1&&k<v.apart){
+        for(int j=1;j<v.strings;++j){
+          const int o=planeStart[j]+k;
+          v.boltCouplingRe[j-1][k]=static_cast<float>(re*v.cosine[o]-im*v.sine[o]);
+          v.boltCouplingIm[j-1][k]=static_cast<float>(re*v.sine[o]+im*v.cosine[o]);
+        }
+      }
       // More tension raises a partial by the share of its frequency the
       // tension gives, the rest being the string's stiffness.
       v.lift[k]=static_cast<float>(2*pi*f0*key.ratio[k]/sampleRate/(1+key.inharmonicity*(k+1)*(k+1)));
       const double wSub=2*pi*ideal*key.ratio[k];
       const double boltHi=bolted?boltScale(v.strings>1?-1:0,k+1):1.;
       const double wSubShifted=wSub*boltHi;
-      const double lossSub=std::exp(-stringLoss(key,wSubShifted,ageScale)/rate);
-      v.subCosHi[k]=static_cast<float>(std::cos(wSubShifted/rate)*lossSub);
-      v.subSinHi[k]=static_cast<float>(std::sin(wSubShifted/rate)*lossSub);
+      turnOf(wSubShifted/rate,v.subCosHi[k],v.subSinHi[k]);
       v.subDriveBase[k]=2.*boltHi/(key.density*key.length*wSub)/rate;
     }
   }
@@ -2653,15 +2667,15 @@ struct Piano::Impl {
           for(int iter=0;iter<8;++iter){
             double sumF=0,F[3]{},dF[3]{};
             for(int j=0;j<sCount;++j){
-              if(x[j]<=0)continue;
+              if(u[j]<=0||x[j]<=0)continue;
               const double power=fastPowPos(x[j],p-1),uC=x[j]*c.invCore,u3=uC*uC*uC;
               const double felt=power*x[j]*(1+u3),dFelt=power*(p+(p+3)*u3);
-              F[j]=c.instant[j]*felt-c.memory[j]*c.hist[j];
-              dF[j]=c.instant[j]*dFelt;
-              sumF+=F[j];
+              const double fj=c.instant[j]*felt-c.memory[j]*c.hist[j];
+              if(fj>0){F[j]=fj;dF[j]=c.instant[j]*dFelt;sumF+=fj;}
             }
             double sumW=0,sumWV=0,invD[3]{},V[3]{};
             for(int j=0;j<sCount;++j){
+              if(u[j]<=0)continue;
               const double rj=x[j]+g*F[j]+a*sumF-u[j];
               const double dj=1+g*dF[j];
               invD[j]=1/dj;V[j]=rj*invD[j];
@@ -2671,6 +2685,7 @@ struct Piano::Impl {
             const double coeff=a*sumWV/(1+a*sumW);
             double maxStep=0;bool changed=false;
             for(int j=0;j<sCount;++j){
+              if(u[j]<=0)continue;
               const double dx=V[j]-coeff*invD[j];
               const double nextX=std::max(x[j]-dx,0.);
               if(nextX!=x[j])changed=true;
@@ -2687,7 +2702,7 @@ struct Piano::Impl {
           if(u[j]>0){
             felt=feltOf(x[j]);
             fj=c.instant[j]*felt-c.memory[j]*c.hist[j];
-            if(fj<0){fj=0;x[j]=u[j];felt=feltOf(x[j]);}
+            if(fj<0)fj=0;
             c.deepest=std::max(c.deepest,x[j]);
             c.prevX[j]=x[j];
           }else c.prevX[j]=0.;
@@ -2779,7 +2794,7 @@ struct Piano::Impl {
   static void storeModes(float* at,float value) noexcept {*at=value;}
   // For each partial, read its bridge force and use that same motion for
   // the next rotation. The vertical strings push the bridge together.
-  template<int strings,bool coupled,bool forcing,class T>
+  template<int strings,bool coupled,bool forcing,bool bolt,class T>
   static T advanceModes(const Voice& v,StringMotion& motion,int firstPlane,int k,const T* forces) noexcept {
     T re[strings],im[strings];
 #if defined(__clang__)
@@ -2795,7 +2810,7 @@ struct Piano::Impl {
 #endif
     for(int j=1;j<strings;++j){sumRe+=re[j];sumIm+=im[j];}
     T bridgeRe{},bridgeIm{};
-    if constexpr(coupled){
+    if constexpr(coupled&&(!bolt||strings==1)){
       const T cr=loadModes<T>(v.couplingRe+k),ci=loadModes<T>(v.couplingIm+k);
       bridgeRe=cr*sumRe-ci*sumIm;bridgeIm=cr*sumIm+ci*sumRe;
     }
@@ -2806,7 +2821,13 @@ struct Piano::Impl {
       const int at=planeStart[firstPlane+j]+k;
       const T tr=loadModes<T>(v.turnRe+at),ti=loadModes<T>(v.turnIm+at);
       T nr=tr*re[j]-ti*im[j],ni=ti*re[j]+tr*im[j];
-      if constexpr(coupled){nr=nr-bridgeRe;ni=ni-bridgeIm;}
+      if constexpr(coupled){
+        if constexpr(bolt&&strings>1){
+          const T cr=j==0?loadModes<T>(v.couplingRe+k):loadModes<T>(v.boltCouplingRe[j-1]+k);
+          const T ci=j==0?loadModes<T>(v.couplingIm+k):loadModes<T>(v.boltCouplingIm[j-1]+k);
+          nr=nr-(cr*sumRe-ci*sumIm);ni=ni-(cr*sumIm+ci*sumRe);
+        }else{nr=nr-bridgeRe;ni=ni-bridgeIm;}
+      }
       if constexpr(forcing)nr+=loadModes<T>(v.drive+at)*forces[j];
       storeModes(motion.re+at,nr);storeModes(motion.im+at,ni);
     }
@@ -3095,7 +3116,7 @@ struct Piano::Impl {
         planeOut[j][s]=((acc[j][s][0]+acc[j][s][1])+(acc[j][s][2]+acc[j][s][3]))+tailAcc[j][s];
     }
   }
-  template<int size,bool hasLong,bool hasLongModes>
+  template<int size,bool hasLong,bool hasLongModes,bool bolt=false>
   static void runUnisonComplex2Impl(const Voice& v,StringMotion& motion,int kEnd,int longitudinal,float* out,int frames) noexcept {
     if(kEnd<=0&&(!hasLong||longitudinal<=0)){std::fill_n(out,frames,0.f);return;}
     alignas(16) Four acc[chunk]{};
@@ -3115,6 +3136,14 @@ struct Piano::Impl {
       }
       const Four br=Four::at(v.bridge+kIdx);
       const Four cr=Four::at(v.couplingRe+kIdx),ci=Four::at(v.couplingIm+kIdx);
+      [[maybe_unused]] Four bCr[size],bCi[size];
+      if constexpr(bolt&&size>1){
+        bCr[0]=cr;bCi[0]=ci;
+        for(int j=1;j<size;++j){
+          bCr[j]=Four::at(v.boltCouplingRe[j-1]+kIdx);
+          bCi[j]=Four::at(v.boltCouplingIm[j-1]+kIdx);
+        }
+      }
       [[maybe_unused]] const int longLim=longMode==1?(longitudinal-kIdx):0;
       [[maybe_unused]] const Four tenW=(longMode!=0)?Four::at(v.tension+kIdx):Four::all(0);
       [[maybe_unused]] const Four slpW=(hasLongModes&&longMode!=0)?Four::at(v.slope+kIdx):Four::all(0);
@@ -3131,14 +3160,26 @@ struct Piano::Impl {
 #endif
         for(int j=1;j<size;++j){sumRe+=re[j];sumIm+=im[j];}
         acc[s]=Four::mulAdd(acc[s],br,sumIm);
-        const Four bRe=Four::mulSub(cr*sumRe,ci,sumIm),bIm=Four::mulAdd(cr*sumIm,ci,sumRe);
+        if constexpr(bolt&&size>1){
 #if defined(__clang__)
 #pragma unroll
 #endif
-        for(int j=0;j<size;++j){
-          const Four nr=Four::mulSub(tr[j]*re[j],ti[j],im[j])-bRe;
-          const Four ni=Four::mulAdd(tr[j]*im[j],ti[j],re[j])-bIm;
-          re[j]=nr;im[j]=ni;
+          for(int j=0;j<size;++j){
+            const Four bRe=Four::mulSub(bCr[j]*sumRe,bCi[j],sumIm),bIm=Four::mulAdd(bCr[j]*sumIm,bCi[j],sumRe);
+            const Four nr=Four::mulSub(tr[j]*re[j],ti[j],im[j])-bRe;
+            const Four ni=Four::mulAdd(tr[j]*im[j],ti[j],re[j])-bIm;
+            re[j]=nr;im[j]=ni;
+          }
+        }else{
+          const Four bRe=Four::mulSub(cr*sumRe,ci,sumIm),bIm=Four::mulAdd(cr*sumIm,ci,sumRe);
+#if defined(__clang__)
+#pragma unroll
+#endif
+          for(int j=0;j<size;++j){
+            const Four nr=Four::mulSub(tr[j]*re[j],ti[j],im[j])-bRe;
+            const Four ni=Four::mulAdd(tr[j]*im[j],ti[j],re[j])-bIm;
+            re[j]=nr;im[j]=ni;
+          }
         }
       }
 #if defined(__clang__)
@@ -3158,6 +3199,14 @@ struct Piano::Impl {
         tr[j]=v.turnRe[at];ti[j]=v.turnIm[at];
       }
       const float br=v.bridge[kIdx],cr=v.couplingRe[kIdx],ci=v.couplingIm[kIdx];
+      [[maybe_unused]] float bCr[size],bCi[size];
+      if constexpr(bolt&&size>1){
+        bCr[0]=cr;bCi[0]=ci;
+        for(int j=1;j<size;++j){
+          bCr[j]=v.boltCouplingRe[j-1][kIdx];
+          bCi[j]=v.boltCouplingIm[j-1][kIdx];
+        }
+      }
       [[maybe_unused]] const float tenW=doTen?v.tension[kIdx]:0.f,slpW=(hasLongModes&&doTen)?v.slope[kIdx]:0.f;
       for(int s=0;s<frames;++s){
         if constexpr(doTen){
@@ -3167,11 +3216,20 @@ struct Piano::Impl {
         float sumRe=re[0],sumIm=im[0];
         for(int j=1;j<size;++j){sumRe+=re[j];sumIm+=im[j];}
         tailAcc[s]+=br*sumIm;
-        const float bRe=cr*sumRe-ci*sumIm,bIm=cr*sumIm+ci*sumRe;
-        for(int j=0;j<size;++j){
-          const float nr=(tr[j]*re[j]-ti[j]*im[j])-bRe;
-          const float ni=(ti[j]*re[j]+tr[j]*im[j])-bIm;
-          re[j]=nr;im[j]=ni;
+        if constexpr(bolt&&size>1){
+          for(int j=0;j<size;++j){
+            const float bRe=bCr[j]*sumRe-bCi[j]*sumIm,bIm=bCr[j]*sumIm+bCi[j]*sumRe;
+            const float nr=(tr[j]*re[j]-ti[j]*im[j])-bRe;
+            const float ni=(ti[j]*re[j]+tr[j]*im[j])-bIm;
+            re[j]=nr;im[j]=ni;
+          }
+        }else{
+          const float bRe=cr*sumRe-ci*sumIm,bIm=cr*sumIm+ci*sumRe;
+          for(int j=0;j<size;++j){
+            const float nr=(tr[j]*re[j]-ti[j]*im[j])-bRe;
+            const float ni=(ti[j]*re[j]+tr[j]*im[j])-bIm;
+            re[j]=nr;im[j]=ni;
+          }
         }
       }
       for(int j=0;j<size;++j){
@@ -3209,9 +3267,15 @@ struct Piano::Impl {
   }
   template<int size>
   static void runUnisonComplex2(const Voice& v,StringMotion& motion,int kEnd,int longitudinal,float* out,int frames) noexcept {
-    if(longitudinal<=0)runUnisonComplex2Impl<size,false,false>(v,motion,kEnd,0,out,frames);
-    else if(v.longModes<=0)runUnisonComplex2Impl<size,true,false>(v,motion,kEnd,longitudinal,out,frames);
-    else runUnisonComplex2Impl<size,true,true>(v,motion,kEnd,longitudinal,out,frames);
+    if(v.boltActive&&size>1){
+      if(longitudinal<=0)runUnisonComplex2Impl<size,false,false,true>(v,motion,kEnd,0,out,frames);
+      else if(v.longModes<=0)runUnisonComplex2Impl<size,true,false,true>(v,motion,kEnd,longitudinal,out,frames);
+      else runUnisonComplex2Impl<size,true,true,true>(v,motion,kEnd,longitudinal,out,frames);
+      return;
+    }
+    if(longitudinal<=0)runUnisonComplex2Impl<size,false,false,false>(v,motion,kEnd,0,out,frames);
+    else if(v.longModes<=0)runUnisonComplex2Impl<size,true,false,false>(v,motion,kEnd,longitudinal,out,frames);
+    else runUnisonComplex2Impl<size,true,true,false>(v,motion,kEnd,longitudinal,out,frames);
   }
   template<bool forcing,int strings> void play(const Voice& v,StringMotion& motion,const float (*forceIn)[chunk],float* out,int frames) noexcept {
     const int n=v.sounding,apart=std::min(n,v.apart),across=std::min(n,v.across);
@@ -3262,21 +3326,22 @@ struct Piano::Impl {
       // The force from the bridge is summed in dot()'s eight strands. The
       // boundary between separated and combined upper partials is a full
       // group unless it is the end of the voice.
-      const auto turn=[&](auto count,auto coupled,int firstPlane,int end,const Four* fV,const float* fS){
+      const auto turn=[&](auto count,auto coupled,auto boltTag,int firstPlane,int end,const Four* fV,const float* fS){
         constexpr int size=decltype(count)::value;
         constexpr bool together=decltype(coupled)::value;
+        constexpr bool bolted=decltype(boltTag)::value;
         for(;k+8<=end;k+=8){
-          const Four a=advanceModes<size,together,forcing>(v,motion,firstPlane,k,fV);
-          const Four b=advanceModes<size,together,forcing>(v,motion,firstPlane,k+4,fV);
+          const Four a=advanceModes<size,together,forcing,bolted>(v,motion,firstPlane,k,fV);
+          const Four b=advanceModes<size,together,forcing,bolted>(v,motion,firstPlane,k+4,fV);
           low+=Four::at(v.bridge+k)*a;high+=Four::at(v.bridge+k+4)*b;
         }
         if(k+4<=end){
-          const Four a=advanceModes<size,together,forcing>(v,motion,firstPlane,k,fV);
+          const Four a=advanceModes<size,together,forcing,bolted>(v,motion,firstPlane,k,fV);
           a.to(tail+tailCount);
           tailCount+=4;k+=4;
         }
         for(;k<end;++k){
-          const float value=advanceModes<size,together,forcing>(v,motion,firstPlane,k,fS);
+          const float value=advanceModes<size,together,forcing,bolted>(v,motion,firstPlane,k,fS);
           tail[tailCount++]=value;
         }
       };
@@ -3287,13 +3352,16 @@ struct Piano::Impl {
         for(int j=0;j<tailCount;++j)rest+=v.bridge[k-tailCount+j]*tail[j];
         return ((low[0]+low[1])+(low[2]+low[3]))+((high[0]+high[1])+(high[2]+high[3]))+rest;
       };
-      if constexpr(strings>1)turn(std::integral_constant<int,strings>{},std::true_type{},0,apart,fVec,fScalar);
-      turn(std::integral_constant<int,1>{},std::true_type{},0,n,&fSumVec,&fSumScalar);
+      if constexpr(strings>1){
+        if(v.boltActive)turn(std::integral_constant<int,strings>{},std::true_type{},std::true_type{},0,apart,fVec,fScalar);
+        else turn(std::integral_constant<int,strings>{},std::true_type{},std::false_type{},0,apart,fVec,fScalar);
+      }
+      turn(std::integral_constant<int,1>{},std::true_type{},std::false_type{},0,n,&fSumVec,&fSumScalar);
       float pull=reduced();
       for(int plane=3;plane<3+strings;++plane){
         k=0;low=high=Four::all(0);tailCount=0;
         const int str=plane-3;
-        turn(std::integral_constant<int,1>{},std::false_type{},plane,across,&fVec[str],&fScalar[str]);
+        turn(std::integral_constant<int,1>{},std::false_type{},std::false_type{},plane,across,&fVec[str],&fScalar[str]);
         pull+=v.u[plane]*reduced();
       }
       out[s]=pull+v.longScale*along;
@@ -4302,7 +4370,7 @@ struct Piano::Impl {
     }
     quietChunks=sounding||loud>1e-9f?0:quietChunks+1;loud=0;
     // Two seconds of nothing: everything left is put to rest.
-    if(quietChunks*chunk>2*sampleRate){
+    if(fadeState!=FadeState::fadeOut&&quietChunks*chunk>2*sampleRate){
       clearRadiation();
       zeroAllBankState();
       for(double& x:travel)x=0;
@@ -4920,6 +4988,7 @@ struct Piano::Impl {
       if(sameBoard[m])mirrorReceiver(radiation[m],mixRadiation,m,frames);
       else diffuseBlock(radiation[m],m,m+1,stemHeard,spreadKnock,frames);
     }
+    bool stemExceeded=false;
     if(roomDesign.gliding>0||roomTopGliding>0){
       roomDesign.preAt=(roomDesign.preAt+frames)&roomDesign.preMask;
       roomDesign.diffAt=(roomDesign.diffAt+frames)&roomDesign.diffMask;
@@ -4949,7 +5018,7 @@ struct Piano::Impl {
         radiate(mixRadiation,mixEarly,0,micCount,mixHeard,left,right,nullptr,s);
         for(int j=0;j<stemCount;++j){
           const int m=activeStems[j];
-          radiate(radiation[m],stemEarly,m,m+1,stemHeard,nullptr,nullptr,mics,s);
+          stemExceeded|=radiate(radiation[m],stemEarly,m,m+1,stemHeard,nullptr,nullptr,mics,s);
         }
         roomDesign.ringAt=(roomDesign.ringAt+1)&roomDesign.longestRingMask;
         roomDesign.earlyAt=(roomDesign.earlyAt+1)&roomDesign.earlyMask;
@@ -4961,11 +5030,11 @@ struct Piano::Impl {
       radiateBlock(mixRadiation,mixEarly,0,micCount,mixHeard,left,right,nullptr,frames);
       for(int j=0;j<stemCount;++j){
         const int m=activeStems[j];
-        radiateBlock(radiation[m],stemEarly,m,m+1,stemHeard,nullptr,nullptr,mics,frames);
+        stemExceeded|=radiateBlock(radiation[m],stemEarly,m,m+1,stemHeard,nullptr,nullptr,mics,frames);
       }
       roomDesign.AdvanceBlock(frames);
     }
-    bool busExceeded=maxChunkMagBits(left,frames)>maxBusPressureBits||maxChunkMagBits(right,frames)>maxBusPressureBits;
+    bool busExceeded=stemExceeded||maxChunkMagBits(left,frames)>maxBusPressureBits||maxChunkMagBits(right,frames)>maxBusPressureBits;
     if(!busExceeded&&mics){
       for(int c=0;c<2*micCount;++c)if(mics[c]&&maxChunkMagBits(mics[c],frames)>maxBusPressureBits){busExceeded=true;break;}
     }
@@ -5361,7 +5430,7 @@ struct Piano::Impl {
     }
     path.roomTank.ProcessChunk(roomDesign,path.pressure[roomOut],path.pressure[roomOut+1],spreadKnock,taps,tapCount,frames);
   }
-  void radiateBlock(Radiation& path,EarlyHistory& earlyHistory,int firstMic,int endMic,const bool (&heard)[micCount],
+  bool radiateBlock(Radiation& path,EarlyHistory& earlyHistory,int firstMic,int endMic,const bool (&heard)[micCount],
                     float* left,float* right,float* const* mics,int frames) noexcept {
     const auto& o=path.pressure;
     const int earlyMask=earlySize-1;
@@ -5370,6 +5439,7 @@ struct Piano::Impl {
     const int e0=roomDesign.earlyAt&earlyMask,eFirst=std::min(frames,earlySize-e0);
     double sumL[chunk]{},sumR[chunk]{};
     float localLoud=loud;
+    bool stemExceeded=false;
     for(int m=firstMic;m<endMic;++m){
       const int c0Idx=2*m,c1Idx=2*m+1;
       if(!heard[m]){
@@ -5519,6 +5589,7 @@ struct Piano::Impl {
           const double a=c0.Process(o0[s]+earlyCh[0][s]+rShare*roomL[s]);
           const double b=m==micTube?a:c1.Process(o1[s]+earlyCh[1][s]+rShare*roomR[s]);
           const float directL=static_cast<float>(a),directR=static_cast<float>(b);
+          if(floatMagBits(directL)>maxBusPressureBits||floatMagBits(directR)>maxBusPressureBits)stemExceeded=true;
           localLoud=std::max(localLoud,std::max(fastAbsf(directL),fastAbsf(directR)));
           if(m0)m0[s]=sign*directL;
           if(m1)m1[s]=sign*directR;
@@ -5534,8 +5605,9 @@ struct Piano::Impl {
       }
     }
     loud=localLoud;
+    return stemExceeded;
   }
-  void radiate(Radiation& path,EarlyHistory& earlyHistory,int firstMic,int endMic,const bool (&heard)[micCount],
+  bool radiate(Radiation& path,EarlyHistory& earlyHistory,int firstMic,int endMic,const bool (&heard)[micCount],
                float* left,float* right,float* const* mics,int s) noexcept {
       const auto& o=path.pressure;
       float roomHeard[micCount][2]{};
@@ -5597,6 +5669,7 @@ struct Piano::Impl {
       // Each microphone: what it hears and its room, through its circuit;
       // then the mix, each at its level and polarity.
       double l=0,r=0;
+      bool stemExceeded=false;
       for(int m=firstMic;m<endMic;++m)if(heard[m]){
         const double a=path.circuit[m][0].Process(o[2*m][s]+early[2*m]+roomShare[m]*roomHeard[m][0]);
         const double b=m==micTube?a:path.circuit[m][1].Process(o[2*m+1][s]+early[2*m+1]+roomShare[m]*roomHeard[m][1]);
@@ -5605,6 +5678,7 @@ struct Piano::Impl {
           // The direct receiver keeps ringing through disconnection. Its
           // pressure counts toward sleep even while neither cable is read.
           const float directL=static_cast<float>(a),directR=static_cast<float>(b);
+          if(floatMagBits(directL)>maxBusPressureBits||floatMagBits(directR)>maxBusPressureBits)stemExceeded=true;
           loud=std::max(loud,std::max(fastAbsf(directL),fastAbsf(directR)));
           if(mics){const float sign=polarity[m];
             if(mics[2*m])mics[2*m][s]=sign*directL;
@@ -5612,6 +5686,7 @@ struct Piano::Impl {
       else if(mics){if(mics[2*m])mics[2*m][s]=0;if(mics[2*m+1])mics[2*m+1][s]=0;}
       if(left){left[s]=static_cast<float>(l);right[s]=static_cast<float>(r);
         loud=std::max(loud,std::max(fastAbsf(left[s]),fastAbsf(right[s])));}
+      return stemExceeded;
   }
 };
 
@@ -5906,6 +5981,9 @@ void Piano::triggerKeyDown(int key,float velocity,std::uint32_t chance) noexcept
 void Piano::triggerKeyUp(int key,float strikeVelocity,float heldSeconds,float damperContact,std::uint32_t chance,float releaseVelocity) noexcept {
   auto& p=*impl;
   if(key<0||key>=keyCount)return;
+  strikeVelocity=clampf(strikeVelocity,0.f,1.f);
+  heldSeconds=clampf(heldSeconds,0.f,60.f);
+  damperContact=clampf(damperContact,0.f,1.f);
   const float rv=clampf(releaseVelocity,0,1);
   p.releaseVel[key]=rv;
   if(p.fadeState==Impl::FadeState::fadeOut){
@@ -6038,7 +6116,7 @@ void Piano::process(float* left,float* right,float* const* mics,int frames) noex
     const bool ok=p.renderChunk(left+done,right+done,mics?at:nullptr,n);
     if(!ok){
       done+=n;p.phase=0;
-      if(p.fadeState==Impl::FadeState::fadeOut){p.fadeAt+=n;if(p.fadeAt>=p.fadeLength)finishBodyFade();}
+      if(p.fadeState==Impl::FadeState::fadeOut)finishBodyFade();
       continue;
     }
     if(p.fadeState==Impl::FadeState::fadeOut){
@@ -6059,10 +6137,10 @@ bool Piano::silent() const noexcept {return impl->quiet&&impl->pendingReleaseCou
 Body Piano::soundingBody() const noexcept {return impl->controls.body;}
 int Piano::fadeRemaining() const noexcept {
   const auto& p=*impl;
-  return p.fadeState==Impl::FadeState::fadeOut?std::max(0,p.fadeLength-p.fadeAt):0;
+  return (!p.quiet&&p.fadeState==Impl::FadeState::fadeOut)?std::max(0,p.fadeLength-p.fadeAt):0;
 }
 void Piano::knockBridge(int key,float newtonSeconds) noexcept {
-  if(key<0||key>=keyCount)return;
+  if(key<0||key>=keyCount||newtonSeconds==0||!std::isfinite(newtonSeconds))return;
   auto& p=*impl;int point=0;float b=0;bridgeSegment(p.table->keys[key],point,b);
   const float impulse=static_cast<float>(newtonSeconds*p.sampleRate);
   p.knocks[point]+=(1-b)*impulse;p.knocks[point+1]+=b*impulse;p.wake();

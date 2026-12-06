@@ -11,11 +11,12 @@
 #include <cmath>
 #include <cstdint>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <vector>
 
 namespace {
-using keyra::model::Body;using keyra::model::Controls;using keyra::model::Piano;
+using keyra::model::Body;using keyra::model::Controls;using keyra::model::Piano;using keyra::model::Preparation;
 int failures=0;
 void check(bool condition,const char* message){if(!condition){std::cerr<<"FAIL: "<<message<<'\n';++failures;}}
 constexpr double pi=3.14159265358979323846,rate=48000;
@@ -3326,6 +3327,59 @@ int main(){
     const double slowPedalDb=postSwitchPedalDb(false),fastPedalDb=postSwitchPedalDb(true);
     check(std::isfinite(slowPedalDb)&&std::isfinite(fastPedalDb)&&(fastPedalDb-slowPedalDb)>5.,
           "post-switch pedal speed scales knock amplitude accurately from preserved clock and position");
+
+    // Bolt mode stays stable (bounded & decaying, no watchdog runaway) across bichord/trichord at 8 kHz & 44.1 kHz with +2 st bend.
+    for(double sr:{8000.,44100.}){
+      Piano bp;bp.prepare(sr);
+      Controls bc;bc.body=Body::concertGrand;bc.preparation=Preparation::bolt;bc.prepAmount=1.f;bc.prepPosition=.27f;
+      bp.setControls(bc);bp.reset();bp.setBend(2.f);
+      bp.holdDamper(keyOf(36),true);bp.holdDamper(keyOf(60),true);
+      bp.strike(keyOf(36),.9f);bp.strike(keyOf(60),.9f);
+      const int total=static_cast<int>(std::lround(1.5*sr)),early0=static_cast<int>(std::lround(.05*sr)),
+                early1=static_cast<int>(std::lround(.55*sr)),late0=static_cast<int>(std::lround(1.0*sr));
+      double earlySq=0,lateSq=0;float peak=0.f;bool ok=true;
+      std::array<float,64> l{},r{};
+      for(int done=0;done<total;){
+        const int n=std::min(64,total-done);
+        bp.process(l.data(),r.data(),n);
+        for(int s=0;s<n;++s){
+          const float a=l[s],q=r[s];
+          if(!std::isfinite(a)||!std::isfinite(q))ok=false;
+          peak=std::max({peak,std::abs(a),std::abs(q)});
+          const int idx=done+s;
+          if(idx>=early0&&idx<early1)earlySq+=double(a)*a+double(q)*q;
+          if(idx>=late0)lateSq+=double(a)*a+double(q)*q;
+        }
+        done+=n;
+      }
+      const double earlyRms=std::sqrt(earlySq/(2*std::max(1,early1-early0)));
+      const double lateRms=std::sqrt(lateSq/(2*std::max(1,total-late0)));
+      check(ok&&peak<5.f&&earlyRms>1e-4&&lateRms<=earlyRms&&!bp.silent(),
+            "bolt mode stays bounded and decays monotonically on bichord/trichord at low SR + upward bend");
+    }
+
+    // NaN in triggerKeyUp args or NaN/Inf in knockBridge must not poison audio or silence active notes.
+    {
+      Controls c=bare();c.mechanics=1.f;b.start(c);
+      piano.holdDamper(keyOf(48),true);piano.strike(keyOf(48),.8f);b.run(.05);
+      const float nanV=std::numeric_limits<float>::quiet_NaN();
+      const float infV=std::numeric_limits<float>::infinity();
+      piano.triggerKeyUp(keyOf(49),nanV,nanV,nanV,7u,nanV);
+      piano.knockBridge(keyOf(60),nanV);
+      piano.knockBridge(keyOf(60),infV);
+      b.run(.05);
+      check(b.take.finite()&&b.take.db(.055,.095)>-50.,
+            "NaN/Inf in triggerKeyUp and knockBridge leave output finite without silencing active voices");
+    }
+
+    // Quiet state transitions must report fadeRemaining() == 0 consistently.
+    {
+      Controls c=bare();c.body=Body::concertGrand;b.start(c);
+      piano.holdDamper(keyOf(60),true);piano.strike(keyOf(60),.6f);b.run(.04);
+      c.body=Body::babyGrand;piano.setControls(c);
+      b.run(2.15);
+      check(piano.silent()&&piano.fadeRemaining()==0,"silent piano reports fadeRemaining()==0 after fade and idle sleep");
+    }
   }
   std::cout<<"piano_model_failures="<<failures<<'\n';
   return failures?1:0;
