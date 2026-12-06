@@ -287,6 +287,7 @@ if(BUILD_TESTING)
 
     add_executable(KeyraForteOutputTests Tests/forte_output_tests.cpp)
     target_include_directories(KeyraForteOutputTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Source")
+    target_link_libraries(KeyraForteOutputTests PRIVATE Protocodus::DSP)
     target_compile_features(KeyraForteOutputTests PRIVATE cxx_std_17)
     add_test(NAME Keyra.ForteOutput COMMAND KeyraForteOutputTests)
     set_tests_properties(Keyra.ForteOutput PROPERTIES LABELS unit)

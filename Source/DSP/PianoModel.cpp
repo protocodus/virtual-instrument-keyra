@@ -3,6 +3,7 @@
 #include "KeyVoicing.h"
 #include "RibbedBoardData.h"
 #include "ProtocodusDSP/Reverbs/ConcertHall.h"
+#include "ProtocodusDSP/Microphones/Microphone.h"
 #include <algorithm>
 #include <cassert>
 #include <cmath>
@@ -1409,81 +1410,21 @@ Biquad cookbook(int kind,double hertz,double q,double decibels,double sampleRate
 // share of the pattern that is gradient), the on-axis response its maker
 // publishes, and its amplifier's curvature, which at a piano's levels stays
 // far under audibility except in the valve omni of the live pair.
-struct MicCircuit {
-  Biquad stage[4];
-  double lift=0,liftPole=0,liftState=0; // the near field's bass, against a leak at 20 Hz
-  double second=0;                      // curvature, per pascal
-  double dcIn=0,dcOut=0;
-  void clear() noexcept {for(auto& b:stage)b.z1=b.z2=0;liftState=dcIn=dcOut=0;}
-  double run(double x,double dcPole) noexcept {
-    liftState=liftPole*liftState+(1-liftPole)*x;x+=lift*liftState;
-    for(auto& b:stage)x=b.run(x);
-    x+=second*x*x;
-    // The curvature leaves a little DC, and nothing under 10 Hz is sound.
-    const double y=dcPole*(dcOut+x-dcIn);dcIn=x;dcOut=y;return y;
-  }
-};
-// `distance` is the microphone's mean distance to the board and
-// `cardioid` its pattern's gradient share, as MicSpec has them; `even` is
-// the gain that brings it to the close pair's level (mixMics), which the
-// curvature takes out, so that it bends at the pressure the microphone
-// stands in. Each
-// position takes the microphone an engineer would choose for it. The
-// sections are fitted (least squares, at 48 kHz) to the on-axis curve its
-// maker publishes, read at the points given, and the curvature gives the
-// distortion its data sheet states, all of it the second harmonic, as a
-// condenser's amplifier gives mostly. These are the makers' typical
-// curves, not measurements of one microphone.
-void designCircuit(MicCircuit& m,int mic,double distance,double cardioid,double even,double sampleRate) noexcept {
-  // A sine of amplitude A gives second * A / 2 of the second harmonic:
-  // `fraction` of it at `decibels` SPL (RMS).
-  const auto evenAt=[](double fraction,double decibels){return 2*fraction/(20e-6*std::pow(10.,decibels/20)*std::sqrt(2.));};
-  const auto stages=[&](Biquad a,Biquad b=Biquad{},Biquad c=Biquad{},Biquad d=Biquad{}){m.stage[0]=a;m.stage[1]=b;m.stage[2]=c;m.stage[3]=d;};
-  const double rate=sampleRate;
-  m.clear();
+inline const protocodus::dsp::microphones::MicrophoneParameters& micPreset(int mic) noexcept {
+  namespace mics=protocodus::dsp::microphones;
   switch(mic){
-    case micClose:
-      // DPA 4006A, a pressure omni, with its free-field grid: flat to 10
-      // kHz and about 1 dB up from there to 20 kHz (the grid's published
-      // response), 20 Hz to 20 kHz within 2 dB; under 1 % THD to 139 dB
-      // SPL peak, 136 RMS. Fitted within 0.2 dB.
-      stages(cookbook(0,8,.73,0,rate),cookbook(3,12934,.84,1.11,rate));
-      m.second=evenAt(.01,136);break;
-    case micXY:
-      // Schoeps CMC 6 MK 4, a cardioid: in the far field -3.2 dB at 50 Hz,
-      // -1.3 at 100, flat from 200 Hz, a 0.5 dB rise at 7.5 kHz (schoeps.de,
-      // MK 4 + CMC 6); THD under 0.5 % to 131 dB SPL. Fitted within 0.3 dB.
-      stages(cookbook(0,27,.42,0,rate),cookbook(2,7494,2.62,.51,rate));
-      m.second=evenAt(.005,131);break;
-    case micLive:
-      // Neumann M 150 Tube, a pressure omni flush in a 40 mm sphere, filter
-      // at LIN: flat to 1 kHz, +3.7 dB at 3.2 kHz, +2.5 at 5, +4.4 at 9, 0
-      // at 16 and -4 at 20 kHz (neumann.com, its frequency diagram); the
-      // valve gives 0.5 % THD at 114 dB SPL and 5 % at 134, which one
-      // second-order term gives both. Fitted within 0.7 dB.
-      stages(cookbook(2,3136,.96,3.39,rate),cookbook(2,8948,1.22,4.07,rate),cookbook(1,19203,.73,0,rate));
-      m.second=evenAt(.005,114);break;
-    case micDistant:
-      // Schoeps CMC 6 MK 2S, an omni with a moderate lift for the diffuse
-      // field at the reverberation radius: flat to 3.7 kHz, +1 dB at 5,
-      // +3 at 10 and +3.9 at 15 to 18 kHz (schoeps.de, MK 2S + CMC 6); THD
-      // under 0.5 % to 131 dB SPL. Fitted within 0.6 dB.
-      stages(cookbook(2,11530,.62,2.13,rate),cookbook(2,20108,.3,3.34,rate));
-      m.second=evenAt(.005,131);break;
-    default:
-      // Telefunken ELA M 251E, the valve cardioid (CK12 capsule, 6072A,
-      // output transformer): its brochure shows a broad rise from 3 to 15
-      // kHz with peaks at 5 and 12 kHz, within its rated 3 dB from 20 Hz
-      // to 20 kHz, and the bass easing below 100 Hz. Those peaks' heights
-      // are not published: they are set at 2.5 and 3 dB, inside the rated
-      // tolerance, and -3 dB at 30 Hz. Under 1 % THD to 138 dB SPL
-      // (Telefunken USA's specification). Fitted within 1 dB.
-      stages(cookbook(0,23,.57,0,rate),cookbook(2,5037,1.22,2.36,rate),cookbook(2,11833,1.93,2.63,rate),cookbook(1,19169,.86,0,rate));
-      m.second=evenAt(.01,138);
+    case micClose: return mics::kDpa4006A;
+    case micXY: return mics::kSchoepsMk4;
+    case micLive: return mics::kNeumannM150;
+    case micDistant: return mics::kSchoepsMk2S;
+    default: return mics::kTelefunkenElaM251E;
   }
-  m.second/=even;
-  const double leak=2*pi*20,near=cardioid*.5*soundSpeed/std::max(distance,.05);
-  m.liftPole=std::exp(-leak/sampleRate);m.lift=near/leak;
+}
+void designCircuit(protocodus::dsp::microphones::Microphone& m,int mic,double distance,double,double even,double sampleRate) noexcept {
+  m.Prepare(micPreset(mic),sampleRate);
+  m.SetInputScale(even);
+  m.SetNearField(std::max(distance,.05),soundSpeed);
+  m.SetAngle(1.0);
 }
 }
 
@@ -1717,7 +1658,7 @@ struct Piano::Impl {
     float hfRing[hfLines][hfRingSize]{},hfIn[hfLines]{},hfState[hfLines]{};
     Biquad hfInputHp[hfZones][2]{};
     Biquad lfHp[outs]{},lfLp[outs]{};
-    MicCircuit circuit[micCount][2];
+    protocodus::dsp::microphones::Microphone circuit[micCount][2]{};
     bool computed[micCount]{};
     void clear() noexcept {
       std::memset(boardRe,0,sizeof(boardRe));std::memset(boardIm,0,sizeof(boardIm));
@@ -1733,7 +1674,7 @@ struct Piano::Impl {
       for(auto& point:besideFilter)for(auto& stage:point)stage.z1=stage.z2=0;
       for(auto& stage:lfHp)stage.z1=stage.z2=0;
       for(auto& stage:lfLp)stage.z1=stage.z2=0;
-      for(auto& pair:circuit)for(auto& c:pair)c.clear();
+      for(auto& pair:circuit)for(auto& c:pair)c.Clear();
       for(bool& was:computed)was=false;
     }
     void flushTiny(int modes,float still) noexcept {
@@ -1748,6 +1689,7 @@ struct Piano::Impl {
       for(float& x:earlyShelfState)if(fastAbsf(x)<still)x=0;
       for(float& x:hfIn)if(fastAbsf(x)<still)x=0;
       for(float& x:hfState)if(fastAbsf(x)<still)x=0;
+      for(auto& pair:circuit)for(auto& c:pair)c.FlushTiny(still);
     }
   };
   // Each direct pair has its own solo-calibrated force, board and room.
@@ -1765,7 +1707,6 @@ struct Piano::Impl {
   int attackFrames=0;
   float spreadLine[roomSpreads][spreadSize]{};
   int spreadDelay[roomSpreads]{};
-  double dcPole=0;
   float boardRim[points+1][maxModes]{}; // the edge's places, and last all of them alike
   float casePulse[points+1]{},caseLow[points+1]{},caseLowPole=0;
   int catchIn[keyCount]{},catches=0;  // samples until a key's hammer is caught (-1: none), and how many wait
@@ -5133,13 +5074,13 @@ struct Piano::Impl {
         path.earlyShelfIn[c0Idx]=path.earlyShelfState[c0Idx]=0;
         path.earlyShelfIn[c1Idx]=path.earlyShelfState[c1Idx]=0;
       }
-      MicCircuit c0=path.circuit[m][0],c1=path.circuit[m][1];
+      auto c0=path.circuit[m][0],c1=path.circuit[m][1];
       const float rShare=roomShare[m];
       if(left){
         const double lvl=levelNow[m];
         for(int s=0;s<frames;++s){
-          const double a=c0.run(o0[s]+earlyCh[0][s]+rShare*roomL[s],dcPole);
-          const double b=m==micTube?a:c1.run(o1[s]+earlyCh[1][s]+rShare*roomR[s],dcPole);
+          const double a=c0.Process(o0[s]+earlyCh[0][s]+rShare*roomL[s]);
+          const double b=m==micTube?a:c1.Process(o1[s]+earlyCh[1][s]+rShare*roomR[s]);
           sumL[s]+=lvl*a;sumR[s]+=lvl*b;
         }
       }else{
@@ -5147,8 +5088,8 @@ struct Piano::Impl {
         float* m0=mics?mics[c0Idx]:nullptr;
         float* m1=mics?mics[c1Idx]:nullptr;
         for(int s=0;s<frames;++s){
-          const double a=c0.run(o0[s]+earlyCh[0][s]+rShare*roomL[s],dcPole);
-          const double b=m==micTube?a:c1.run(o1[s]+earlyCh[1][s]+rShare*roomR[s],dcPole);
+          const double a=c0.Process(o0[s]+earlyCh[0][s]+rShare*roomL[s]);
+          const double b=m==micTube?a:c1.Process(o1[s]+earlyCh[1][s]+rShare*roomR[s]);
           const float directL=static_cast<float>(a),directR=static_cast<float>(b);
           localLoud=std::max(localLoud,std::max(fastAbsf(directL),fastAbsf(directR)));
           if(m0)m0[s]=sign*directL;
@@ -5229,8 +5170,8 @@ struct Piano::Impl {
       // then the mix, each at its level and polarity.
       double l=0,r=0;
       for(int m=firstMic;m<endMic;++m)if(heard[m]){
-        const double a=path.circuit[m][0].run(o[2*m][s]+early[2*m]+roomShare[m]*roomHeard[m][0],dcPole);
-        const double b=m==micTube?a:path.circuit[m][1].run(o[2*m+1][s]+early[2*m+1]+roomShare[m]*roomHeard[m][1],dcPole);
+        const double a=path.circuit[m][0].Process(o[2*m][s]+early[2*m]+roomShare[m]*roomHeard[m][0]);
+        const double b=m==micTube?a:path.circuit[m][1].Process(o[2*m+1][s]+early[2*m+1]+roomShare[m]*roomHeard[m][1]);
         if(left){l+=levelNow[m]*a;r+=levelNow[m]*b;}
         else{
           // The direct receiver keeps ringing through disconnection. Its
@@ -5323,7 +5264,6 @@ void Piano::prepare(double sampleRate){
   p.attackFrames=static_cast<int>(std::lround(.040*p.sampleRate));
   p.slew=static_cast<float>(1-std::pow(.75,48000./p.sampleRate));
   p.duplexLeak=std::exp(-2*pi*8/p.sampleRate);
-  p.dcPole=std::exp(-2*pi*10/p.sampleRate);
   {const double w=2*pi*frameCorner/p.sampleRate,alpha=std::sin(w)/std::sqrt(2.),c=std::cos(w),a0=1+alpha;
     for(Biquad& f:p.frameTravel){f.b0=f.b2=(1-c)/2/a0;f.b1=(1-c)/a0;f.a1=-2*c/a0;f.a2=(1-alpha)/a0;}}
   p.casePole=1-std::exp(-2*pi*caseHertz/p.sampleRate);
