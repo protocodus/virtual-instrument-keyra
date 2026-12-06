@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <cstring>
 // Four floats abreast. The plug-in's compilers take a plain loop four floats
 // at a time on their own; Reason's (the Jukebox SDK's) takes it one at a time
 // unless the source says four, and a sounding piano cost about twice there
@@ -30,6 +31,19 @@ struct Four {
   Four& operator+=(Four o) noexcept {v=v+o.v;return *this;}
   static Four mulAdd(Four addend,Four a,Four b) noexcept {return {addend.v+a.v*b.v};}
   static Four mulSub(Four minuend,Four a,Four b) noexcept {return {minuend.v-a.v*b.v};}
+  static bool anyMagBitsExceed(Four a,Four b,Four c,Four d,std::uint32_t limitBits) noexcept {
+    typedef std::uint32_t U4 __attribute__((vector_size(16)));
+    typedef std::int32_t I4 __attribute__((vector_size(16)));
+    const auto exceeded=[limitBits](Four x) noexcept {
+      U4 u;
+      __builtin_memcpy(&u,&x.v,sizeof(u));
+      return (u&0x7fffffffu)>limitBits;
+    };
+    const I4 mask=exceeded(a)|exceeded(b)|exceeded(c)|exceeded(d);
+    std::uint64_t lanes[2]{};
+    __builtin_memcpy(lanes,&mask,sizeof(lanes));
+    return (lanes[0]|lanes[1])!=0;
+  }
   static Four flushTiny(Four x) noexcept {
     typedef std::uint32_t U4 __attribute__((vector_size(16)));
     typedef std::int32_t I4 __attribute__((vector_size(16)));
@@ -62,6 +76,18 @@ struct Four {
   }
   static Four mulSub(Four minuend,Four a,Four b) noexcept {
     return {{minuend.v[0]-a.v[0]*b.v[0],minuend.v[1]-a.v[1]*b.v[1],minuend.v[2]-a.v[2]*b.v[2],minuend.v[3]-a.v[3]*b.v[3]}};
+  }
+  static bool anyMagBitsExceed(Four a,Four b,Four c,Four d,std::uint32_t limitBits) noexcept {
+    const auto mag=[](float x) noexcept {
+      std::uint32_t bits=0;
+      std::memcpy(&bits,&x,sizeof(bits));
+      return bits&0x7fffffffu;
+    };
+    const Four* vs[4]{&a,&b,&c,&d};
+    for(int n=0;n<4;++n)
+      for(int i=0;i<4;++i)
+        if(mag(vs[n]->v[i])>limitBits)return true;
+    return false;
   }
   static Four flushTiny(Four x) noexcept {
     constexpr float thr=1e-18f;
