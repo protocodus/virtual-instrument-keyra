@@ -2916,8 +2916,11 @@ struct Piano::Impl {
     float tailAcc[chunk]{};
     int k=kStart;
     const auto stepVec=[&](Four& re,Four& im,Four tr,Four ti,Four cr,Four ci) noexcept {
-      Four nr=tr*re-ti*im,ni=ti*re+tr*im;
-      if constexpr(hasCoupling){nr=nr-(cr*re-ci*im);ni=ni-(cr*im+ci*re);}
+      Four nr=Four::mulSub(tr*re,ti,im),ni=Four::mulAdd(tr*im,ti,re);
+      if constexpr(hasCoupling){
+        nr=nr-Four::mulSub(cr*re,ci,im);
+        ni=ni-Four::mulAdd(cr*im,ci,re);
+      }
       re=nr;im=ni;
     };
 #if defined(__aarch64__) || defined(_M_ARM64)
@@ -3033,9 +3036,9 @@ struct Piano::Impl {
         for(int s=0;s<frames;++s){
           for(int j=0;j<2;++j){
             acc[j][s]=Four::mulAdd(Four::mulAdd(acc[j][s],br0,im0[j]),br1,im1[j]);
-            const Four nr0=tr0[j]*re0[j]-ti0[j]*im0[j],ni0=ti0[j]*re0[j]+tr0[j]*im0[j];
+            const Four nr0=Four::mulSub(tr0[j]*re0[j],ti0[j],im0[j]),ni0=Four::mulAdd(tr0[j]*im0[j],ti0[j],re0[j]);
             re0[j]=nr0;im0[j]=ni0;
-            const Four nr1=tr1[j]*re1[j]-ti1[j]*im1[j],ni1=ti1[j]*re1[j]+tr1[j]*im1[j];
+            const Four nr1=Four::mulSub(tr1[j]*re1[j],ti1[j],im1[j]),ni1=Four::mulAdd(tr1[j]*im1[j],ti1[j],re1[j]);
             re1[j]=nr1;im1[j]=ni1;
           }
         }
@@ -3058,7 +3061,7 @@ struct Piano::Impl {
       for(int s=0;s<frames;++s){
         for(int j=0;j<strings;++j){
           acc[j][s]=Four::mulAdd(acc[j][s],br,im[j]);
-          const Four nr=tr[j]*re[j]-ti[j]*im[j],ni=ti[j]*re[j]+tr[j]*im[j];
+          const Four nr=Four::mulSub(tr[j]*re[j],ti[j],im[j]),ni=Four::mulAdd(tr[j]*im[j],ti[j],re[j]);
           re[j]=nr;im[j]=ni;
         }
       }
@@ -3128,13 +3131,13 @@ struct Piano::Impl {
 #endif
         for(int j=1;j<size;++j){sumRe+=re[j];sumIm+=im[j];}
         acc[s]=Four::mulAdd(acc[s],br,sumIm);
-        const Four bRe=cr*sumRe-ci*sumIm,bIm=cr*sumIm+ci*sumRe;
+        const Four bRe=Four::mulSub(cr*sumRe,ci,sumIm),bIm=Four::mulAdd(cr*sumIm,ci,sumRe);
 #if defined(__clang__)
 #pragma unroll
 #endif
         for(int j=0;j<size;++j){
-          const Four nr=(tr[j]*re[j]-ti[j]*im[j])-bRe;
-          const Four ni=(ti[j]*re[j]+tr[j]*im[j])-bIm;
+          const Four nr=Four::mulSub(tr[j]*re[j],ti[j],im[j])-bRe;
+          const Four ni=Four::mulAdd(tr[j]*im[j],ti[j],re[j])-bIm;
           re[j]=nr;im[j]=ni;
         }
       }
@@ -4790,19 +4793,18 @@ struct Piano::Impl {
             Four driveRe=m.lagInRe*drive,driveIm=m.lagInIm*drive;
             if constexpr (hasEnds){
               const OpenRowEnd& e=endRow[r];
-              driveRe+=e.re*pushing;driveIm+=e.im*pushing;
+              driveRe=Four::mulAdd(driveRe,e.re,pushing);driveIm=Four::mulAdd(driveIm,e.im,pushing);
             }
-            const Four re=m.turnRe*m.re-m.turnIm*m.im-driveRe;
-            const Four im=m.turnIm*m.re+m.turnRe*m.im-driveIm;
+            const Four re=Four::mulSub(m.turnRe*m.re,m.turnIm,m.im)-driveRe;
+            const Four im=Four::mulAdd(m.turnIm*m.re,m.turnRe,m.im)-driveIm;
             m.re=re;m.im=im;
-            sum[strand]+=m.out*im;gives[strand]+=m.back*im;};
+            sum[strand]=Four::mulAdd(sum[strand],m.out,im);gives[strand]=Four::mulAdd(gives[strand],m.back,im);};
           const auto stepDuplex=[&](int r,int strand){
             OpenRow& m=row[r];
-            const Four driveRe=m.lagInRe*last;
-            const Four re=m.turnRe*m.re-m.turnIm*m.im-driveRe;
-            const Four im=m.turnIm*m.re+m.turnRe*m.im;
+            const Four re=Four::mulSub(Four::mulSub(m.turnRe*m.re,m.turnIm,m.im),m.lagInRe,last);
+            const Four im=Four::mulAdd(m.turnIm*m.re,m.turnRe,m.im);
             m.re=re;m.im=im;
-            sum[strand]+=m.out*im;};
+            sum[strand]=Four::mulAdd(sum[strand],m.out,im);};
           if(ag.anySpeak)for(int r=0;r<ag.speakRows;r+=2){step(r,moving,0);step(r+1,moving,1);}
           if(ag.duplexRows){
             if(ag.allDuplex){stepDuplex(bankPartials,0);stepDuplex(bankPartials+1,1);}

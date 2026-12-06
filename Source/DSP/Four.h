@@ -28,6 +28,7 @@ struct Four {
   Four operator*(Four o) const noexcept {return {v*o.v};}
   Four& operator+=(Four o) noexcept {v=v+o.v;return *this;}
   static Four mulAdd(Four addend,Four a,Four b) noexcept {return {addend.v+a.v*b.v};}
+  static Four mulSub(Four minuend,Four a,Four b) noexcept {return {minuend.v-a.v*b.v};}
   static Four flushTiny(Four x) noexcept {
     typedef std::uint32_t U4 __attribute__((vector_size(16)));
     typedef std::int32_t I4 __attribute__((vector_size(16)));
@@ -56,6 +57,9 @@ struct Four {
   Four& operator+=(Four o) noexcept {*this=*this+o;return *this;}
   static Four mulAdd(Four addend,Four a,Four b) noexcept {
     return {{addend.v[0]+a.v[0]*b.v[0],addend.v[1]+a.v[1]*b.v[1],addend.v[2]+a.v[2]*b.v[2],addend.v[3]+a.v[3]*b.v[3]}};
+  }
+  static Four mulSub(Four minuend,Four a,Four b) noexcept {
+    return {{minuend.v[0]-a.v[0]*b.v[0],minuend.v[1]-a.v[1]*b.v[1],minuend.v[2]-a.v[2]*b.v[2],minuend.v[3]-a.v[3]*b.v[3]}};
   }
   static Four flushTiny(Four x) noexcept {
     constexpr float thr=1e-18f;
