@@ -77,6 +77,11 @@ target_compile_features(KeyraDSP PUBLIC cxx_std_20)
 set_target_properties(KeyraDSP PROPERTIES POSITION_INDEPENDENT_CODE ON)
 if(MSVC)
     target_compile_options(KeyraDSP PRIVATE /W4 /permissive-)
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+        # Keep the piano's recursive string and bridge state independent of
+        # host block boundaries in optimized Windows builds.
+        set_property(SOURCE Source/DSP/PianoModel.cpp APPEND PROPERTY COMPILE_OPTIONS /fp:strict)
+    endif()
 else()
     target_compile_options(KeyraDSP PRIVATE -Wall -Wextra -Wpedantic)
 endif()
