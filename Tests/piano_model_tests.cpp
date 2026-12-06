@@ -4,6 +4,7 @@
 // the bridge. The keys, pedals and controls as a front end meets them are in
 // engine_tests.cpp.
 #include "DSP/PianoModel.h"
+#include "DSP/Four.h"
 #include "DSP/KeyVoicing.h"
 #include <algorithm>
 #include <array>
@@ -1788,6 +1789,1543 @@ int main(){
     check(c4DefDb>-80.&&e7DefDb>-80.,"default Mechanics adds measurable hammer felt/shank/catch/capo attack");
     check(std::abs((c4MaxDb-c4DefDb)-9.54)<1.5&&std::abs((e7MaxDb-e7DefDb)-9.54)<1.5,
           "maximum Mechanics scales strike mechanics +6 dB to +9.5 dB over default");
+  }
+  {
+    // Commit 1 regressions: Four::flushTiny NaN/Inf parity, airTail block invariance across
+    // off-boundary emissions and second burst, body-fade key-up deferral, and report() bounds.
+    const float tiny=1e-18f;
+    const float above=std::nextafter(tiny,1.f);
+    const float inf=std::numeric_limits<float>::infinity();
+    const float qnan=std::numeric_limits<float>::quiet_NaN();
+    const keyra::Four vec=keyra::Four::flushTiny({{tiny,above,-above,qnan}});
+    check(vec[0]==0.f&&vec[1]==above&&vec[2]==-above&&vec[3]==0.f,
+          "Four::flushTiny zeroes sub-threshold and NaN while keeping values above threshold");
+    const keyra::Four vecInf=keyra::Four::flushTiny({{inf,-inf,-tiny,0.f}});
+    check(std::isinf(vecInf[0])&&vecInf[0]>0.f&&std::isinf(vecInf[1])&&vecInf[1]<0.f&&vecInf[2]==0.f&&vecInf[3]==0.f,
+          "Four::flushTiny preserves +-Inf while zeroing -threshold");
+
+    const auto badLow=piano.report(static_cast<Body>(-1),60-21);
+    const auto badHigh=piano.report(static_cast<Body>(keyra::model::bodyCount),60-21);
+    const auto concertMid=piano.report(Body::concertGrand,60-21);
+    const auto uprightMid=piano.report(Body::upright,60-21);
+    const auto equalReport=[](const Piano::KeyReport& a,const Piano::KeyReport& b){
+      return a.strings==b.strings&&a.partials==b.partials&&a.hertz==b.hertz&&a.length==b.length
+          &&a.tension==b.tension&&a.inharmonicity==b.inharmonicity&&a.stretchCents==b.stretchCents&&a.hammerMass==b.hammerMass;
+    };
+    check(!equalReport(concertMid,uprightMid)&&equalReport(badLow,concertMid)&&equalReport(badHigh,concertMid),
+          "Piano::report clamps invalid Body enum safely to Concert Grand");
+
+    // Off-boundary airTail emission + full >16k decay + 2080-slot drain while awake + restart.
+    auto airRender=[](int blockSize,bool emitKeyUp,bool dryClose,bool sustainBass=true){
+      Piano m;m.prepare(rate);
+      Controls c=bare();c.sympathetic=c.duplex=0;c.mechanics=0.f;c.roomHeard=!dryClose;
+      std::fill_n(c.mic,keyra::model::micCount,0.f);
+      c.mic[dryClose?keyra::model::micClose:keyra::model::micLive]=1.f;
+      m.setControls(c);
+      // Keep the engine awake via silent-mechanics string sustain when testing cross-block air+sustain equality.
+      if(sustainBass){m.holdDamper(keyOf(28),true);m.strike(keyOf(28),.2f);}
+      c.mechanics=1.f;m.setControls(c);
+      const int total=24000;
+      std::vector<float> l(total),r(total),liveL(total),liveR(total);
+      std::array<float*,2*keyra::model::micCount> stems{};
+      int pos=0;
+      auto advanceTo=[&](int target){
+        while(pos<target){
+          const int n=std::min(blockSize,target-pos);
+          stems[2*keyra::model::micLive]=liveL.data()+pos;
+          stems[2*keyra::model::micLive+1]=liveR.data()+pos;
+          m.process(l.data()+pos,r.data()+pos,stems.data(),n);
+          pos+=n;
+        }
+      };
+      advanceTo(31);
+      if(emitKeyUp)m.triggerKeyUp(keyOf(60),.8f,.1f,dryClose?0.f:1.f,1,.5f);
+      advanceTo(20000);
+      m.triggerPedal(true,2);
+      advanceTo(total);
+      return std::pair<std::vector<float>,std::vector<float>>{l,liveL};
+    };
+    const auto air1=airRender(1,true,false),air7=airRender(7,true,false),air31=airRender(31,true,false),air256=airRender(256,true,false);
+    check(air1==air7&&air1==air31&&air1==air256,"airTail off-boundary emission, full drain, and restart stay bit-exact across block sizes");
+    // Independent isolated drain verification (no held bass string): dry Close air-only burst drains to zero before sample 20000 restart.
+    const auto airDrained=airRender(31,true,true,false),airClean=airRender(31,false,true,false);
+    float maxPreRestartDiff=0.f,maxRestartDiff=0.f;
+    for(int i=19500;i<20000;++i)
+      maxPreRestartDiff=std::max(maxPreRestartDiff,std::abs(airDrained.first[i]-airClean.first[i]));
+    for(int i=20000;i<22500;++i)
+      maxRestartDiff=std::max(maxRestartDiff,std::abs(airDrained.first[i]-airClean.first[i]));
+    // Keep pre-restart tail strictly silent (-180 dBFS) while allowing 1-ULP float rounding at the ~0.19 restart transient from sub-1e-11 HPF residual.
+    check(maxPreRestartDiff<1e-9f&&maxRestartDiff<1e-7f,"airRing drains to silence without bass masking before restart");
+
+    // Short tap pressed + released during 20 ms body fade defers keyDown/keyUp onto destination cleanly
+    // (including 0 -> 0.8 mechanics switch), preserves keyDown-before-keyUp transient order, and isolates release from damping.
+    const auto runFadeTap=[&](bool sendKeyDown,bool sendRelease,float initialMech){
+      Controls c=bare();c.body=Body::concertGrand;c.mechanics=initialMech;
+      b.start(c);piano.holdDamper(keyOf(48),true);piano.strike(keyOf(48),.7f);b.run(.04);
+      c.body=Body::parlorGrand;c.mechanics=.8f;piano.setControls(c);b.run(.004);
+      if(sendKeyDown)piano.triggerKeyDown(keyOf(76),.85f,1);
+      piano.holdDamper(keyOf(76),true);
+      piano.strike(keyOf(76),.85f,0.f,1);
+      b.run(.012); // 12 ms hold inside fade: keyDown impact fires at +3.2 ms (.0632), keyUp return at +12 ms (.072)
+      piano.holdDamper(keyOf(76),false);
+      if(sendRelease)piano.triggerKeyUp(keyOf(76),.85f,.012f,1.f,2,.5f);
+      piano.holdDamper(keyOf(48),false);
+      b.run(.08);
+      return b.take;
+    };
+    const Take tapWithRel=runFadeTap(true,true,.8f),tapNoRel=runFadeTap(true,false,.8f);
+    const Take tapNoDown=runFadeTap(false,false,.8f),tapZeroToMed=runFadeTap(true,true,0.f),tapZeroNoRel=runFadeTap(true,false,0.f);
+    double preKeyUpDiff=0,keyDownImpactSq=0,destRelDiff=0,zeroToMedDiff=0;
+    for(std::size_t i=tapWithRel.at(.048);i<tapWithRel.at(.070);++i)
+      preKeyUpDiff=std::max(preKeyUpDiff,std::max(std::abs(double(tapWithRel.left[i]-tapNoRel.left[i])),
+                                                  std::abs(double(tapWithRel.right[i]-tapNoRel.right[i]))));
+    for(std::size_t i=tapWithRel.at(.063);i<tapWithRel.at(.070);++i){
+      const double dl=tapNoRel.left[i]-tapNoDown.left[i],dr=tapNoRel.right[i]-tapNoDown.right[i];
+      keyDownImpactSq+=dl*dl+dr*dr;
+    }
+    for(std::size_t i=tapWithRel.at(.072);i<tapWithRel.at(.095);++i){
+      const double dl=tapWithRel.left[i]-tapNoRel.left[i],dr=tapWithRel.right[i]-tapNoRel.right[i];
+      destRelDiff+=dl*dl+dr*dr;
+      const double zl=tapZeroToMed.left[i]-tapZeroNoRel.left[i],zr=tapZeroToMed.right[i]-tapZeroNoRel.right[i];
+      zeroToMedDiff+=zl*zl+zr*zr;
+    }
+    const std::size_t kdWin=2*(tapWithRel.at(.070)-tapWithRel.at(.063)),destWin=2*(tapWithRel.at(.095)-tapWithRel.at(.072));
+    check(tapWithRel.finite()&&preKeyUpDiff<1e-9&&std::sqrt(keyDownImpactSq/kdWin)>1e-4
+          &&std::sqrt(destRelDiff/destWin)>1e-4&&std::sqrt(zeroToMedDiff/destWin)>1e-4,
+          "fade-deferred keyDown precedes keyUp on destination with isolated release sound (even from 0 mechanics)");
+
+    // Re-striking a key during the same fade clears stale deferred keyUp (exact match vs never queuing keyUp).
+    const auto runRestrikeDuringFade=[&](bool queueStaleKeyUp){
+      Controls c=bare();c.body=Body::concertGrand;c.mechanics=.8f;
+      b.start(c);piano.holdDamper(keyOf(48),true);piano.strike(keyOf(48),.7f);b.run(.04);
+      c.body=Body::parlorGrand;piano.setControls(c);b.run(.002);
+      piano.triggerKeyDown(keyOf(76),.85f,1);piano.holdDamper(keyOf(76),true);piano.strike(keyOf(76),.85f,0.f,1);
+      b.run(.004);
+      piano.holdDamper(keyOf(76),false);
+      if(queueStaleKeyUp)piano.triggerKeyUp(keyOf(76),.85f,.004f,1.f,2,.5f);
+      b.run(.004);
+      piano.triggerKeyDown(keyOf(76),.75f,3);piano.holdDamper(keyOf(76),true);piano.strike(keyOf(76),.75f,0.f,3);
+      piano.holdDamper(keyOf(48),false);
+      b.run(.20);
+      return b.take;
+    };
+    const Take restruckWithStale=runRestrikeDuringFade(true),restruckClean=runRestrikeDuringFade(false);
+    double restrikeDiff=0;
+    for(std::size_t i=restruckWithStale.at(.040);i<restruckWithStale.at(.140);++i)
+      restrikeDiff=std::max(restrikeDiff,std::max(std::abs(double(restruckWithStale.left[i]-restruckClean.left[i])),
+                                                  std::abs(double(restruckWithStale.right[i]-restruckClean.right[i]))));
+    check(restruckWithStale.finite()&&restrikeDiff<1e-9&&restruckWithStale.db(.12,.22)>-40,
+          "re-striking during BodyFade clears prior deferred keyUp with zero stale burst on destination");
+
+    // Deferred damped tap isolates release action from string/keyDown/shank and measures live destination RMS at contact time.
+    const auto isolatedFadeBrush=[&](float strikeVel){
+      const auto runBrush=[&](bool emitKeyUp){
+        Controls c=bare();c.body=Body::concertGrand;c.mechanics=1.f;
+        b.start(c);piano.holdDamper(keyOf(48),true);piano.strike(keyOf(48),.7f);b.run(.04);
+        c.body=Body::parlorGrand;piano.setControls(c);b.run(.004);
+        piano.triggerKeyDown(keyOf(60),strikeVel,1);
+        piano.holdDamper(keyOf(60),true);
+        piano.strike(keyOf(60),strikeVel,0.f,1);
+        b.run(.012);
+        piano.holdDamper(keyOf(60),false);
+        if(emitKeyUp)piano.triggerKeyUp(keyOf(60),.1f,.012f,1.f,2,.5f); // fixed keyUp strikeVel, only live string RMS varies
+        piano.holdDamper(keyOf(48),false);
+        b.run(.10);
+        return b.take;
+      };
+      Take on=runBrush(true),off=runBrush(false);
+      for(std::size_t i=0;i<on.left.size();++i){on.left[i]-=off.left[i];on.right[i]-=off.right[i];}
+      return on;
+    };
+    const double quietFadeBrush=isolatedFadeBrush(.06f).db(.092,.152)+isolatedFadeBrush(.06f).above(1000,.092,.152);
+    const double ringFadeBrush=isolatedFadeBrush(1.f).db(.092,.152)+isolatedFadeBrush(1.f).above(1000,.092,.152);
+    check(ringFadeBrush>quietFadeBrush+6.,
+          "deferred damped release isolates brush and measures destination string energy at contact time");
+
+    // Deferred damped release stays block-size invariant across 1-, 32-, and 256-sample host blocks.
+    {
+      const auto renderFadeTapBlocks=[&](int blockSize){
+        Piano m;m.prepare(rate);
+        Controls c=bare();c.body=Body::concertGrand;c.mechanics=1.f;
+        m.setControls(c);
+        const int total=8000;
+        std::vector<float> l(total),r(total);
+        int pos=0;
+        auto advanceTo=[&](int target){
+          while(pos<target){
+            const int n=std::min(blockSize,target-pos);
+            m.process(l.data()+pos,r.data()+pos,n);
+            pos+=n;
+          }
+        };
+        m.holdDamper(keyOf(48),true);m.strike(keyOf(48),.7f);
+        advanceTo(1920);
+        c.body=Body::parlorGrand;m.setControls(c);
+        advanceTo(1920+192);
+        m.triggerKeyDown(keyOf(60),.95f,1);m.holdDamper(keyOf(60),true);m.strike(keyOf(60),.95f,0.f,1);
+        advanceTo(1920+192+577); // odd 577-sample spacing to cross 16-sample chunk alignment too
+        m.holdDamper(keyOf(60),false);
+        m.triggerKeyUp(keyOf(60),.1f,.012f,1.f,2,.5f);
+        m.holdDamper(keyOf(48),false);
+        advanceTo(total);
+        return l;
+      };
+      const auto b1=renderFadeTapBlocks(1),b32=renderFadeTapBlocks(32),b256=renderFadeTapBlocks(256);
+      float diff1_256=0.f,diff32_256=0.f;
+      for(std::size_t i=0;i<b1.size();++i){
+        diff1_256=std::max(diff1_256,std::abs(b1[i]-b256[i]));
+        diff32_256=std::max(diff32_256,std::abs(b32[i]-b256[i]));
+      }
+      check(diff1_256<1e-6f&&diff32_256<1e-6f,
+            "deferred damped fade release and live brush stay invariant across 1/32/256 host blocks");
+    }
+
+    // Live restrike after fade completion cancels a pending scheduled release so no stale thump/brush fires.
+    {
+      const auto runLiveCancel=[&](bool scheduleOldRelease){
+        Controls c=bare();c.body=Body::concertGrand;c.mechanics=1.f;
+        b.start(c);piano.holdDamper(keyOf(48),true);piano.strike(keyOf(48),.7f);b.run(.04);
+        c.body=Body::parlorGrand;piano.setControls(c);b.run(.001);
+        piano.triggerKeyDown(keyOf(60),.85f,1);piano.holdDamper(keyOf(60),true);piano.strike(keyOf(60),.85f,0.f,1);
+        b.run(.020); // .061: deferredReleaseFloor[60] still ~18ms ahead
+        piano.holdDamper(keyOf(60),false);
+        if(scheduleOldRelease)piano.triggerKeyUp(keyOf(60),.85f,.020f,1.f,2,.5f); // queues scheduledRelease at .079
+        b.run(.004); // .065: restrike before .079 must cancel scheduledRelease[60]
+        piano.triggerKeyDown(keyOf(60),.90f,3);piano.holdDamper(keyOf(60),true);piano.strike(keyOf(60),.90f,0.f,3);
+        piano.holdDamper(keyOf(48),false);
+        b.run(.08);
+        return b.take;
+      };
+      const Take canceled=runLiveCancel(true),clean=runLiveCancel(false);
+      double cancelDiff=0;
+      for(std::size_t i=canceled.at(.065);i<canceled.left.size();++i)
+        cancelDiff=std::max(cancelDiff,std::max(std::abs(double(canceled.left[i]-clean.left[i])),
+                                                std::abs(double(canceled.right[i]-clean.right[i]))));
+      check(cancelDiff<1e-9,
+            "live restrike cancels pending scheduled damper thump and brush on that key");
+    }
+
+    // Deferred release spacing works for strike() without triggerKeyDown() AND preserves a 9-key chord's impacts.
+    {
+      const auto runStrikeOnly=[&](bool sendRelease){
+        Controls c=bare();c.body=Body::concertGrand;c.mechanics=1.f;
+        b.start(c);piano.holdDamper(keyOf(48),true);piano.strike(keyOf(48),.7f);b.run(.04);
+        c.body=Body::parlorGrand;piano.setControls(c);b.run(.004);
+        piano.holdDamper(keyOf(60),true);piano.strike(keyOf(60),.9f,0.f,1); // no triggerKeyDown()
+        b.run(.012);
+        piano.holdDamper(keyOf(60),false);
+        if(sendRelease)piano.triggerKeyUp(keyOf(60),.9f,.012f,1.f,2,.5f);
+        piano.holdDamper(keyOf(48),false);
+        b.run(.08);
+        return b.take;
+      };
+      const Take soRel=runStrikeOnly(true),soNoRel=runStrikeOnly(false);
+      double preSoDiff=0,postSoSq=0;
+      for(std::size_t i=soRel.at(.060);i<soRel.at(.070);++i)
+        preSoDiff=std::max(preSoDiff,std::max(std::abs(double(soRel.left[i]-soNoRel.left[i])),
+                                              std::abs(double(soRel.right[i]-soNoRel.right[i]))));
+      for(std::size_t i=soRel.at(.072);i<soRel.at(.095);++i){
+        const double dl=soRel.left[i]-soNoRel.left[i],dr=soRel.right[i]-soNoRel.right[i];
+        postSoSq+=dl*dl+dr*dr;
+      }
+      check(preSoDiff<1e-9&&std::sqrt(postSoSq/(2*(soRel.at(.095)-soRel.at(.072))))>1e-4,
+            "deferred release preserves strike->keyUp spacing even without triggerKeyDown");
+
+      // Staggered post-fade releases preserve caller spacing instead of snapping to one deadline.
+      const auto runStaggeredPostFade=[&](bool rel1,bool rel2){
+        Controls c=bare();c.body=Body::concertGrand;c.mechanics=1.f;
+        b.start(c);piano.holdDamper(keyOf(48),true);piano.strike(keyOf(48),.7f);b.run(.04);
+        c.body=Body::parlorGrand;piano.setControls(c);b.run(.001);
+        const int k1=keyOf(64),k2=keyOf(67);
+        piano.triggerKeyDown(k1,.85f,1);piano.holdDamper(k1,true);piano.strike(k1,.85f,0.f,1);
+        piano.triggerKeyDown(k2,.85f,2);piano.holdDamper(k2,true);piano.strike(k2,.85f,0.f,2);
+        b.run(.020); // .061: fade ended at .060; press offset is 19 ms
+        piano.holdDamper(k1,false);
+        if(rel1)piano.triggerKeyUp(k1,.85f,.020f,1.f,10,.5f); // scheduled at .080
+        b.run(.014); // .075: 14 ms later
+        piano.holdDamper(k2,false);
+        if(rel2)piano.triggerKeyUp(k2,.85f,.034f,1.f,11,.5f); // scheduled at .094 (14 ms after k1)
+        piano.holdDamper(keyOf(48),false);
+        b.run(.045);
+        return b.take;
+      };
+      const Take stagBoth=runStaggeredPostFade(true,true),stagOnly1=runStaggeredPostFade(true,false),stagOnly2=runStaggeredPostFade(false,true);
+      double stagPreK1=0,stagWin1=0,stagBetween=0,stagWin2=0;
+      for(std::size_t i=stagBoth.at(.060);i<stagBoth.at(.078);++i){
+        const double dl1=stagBoth.left[i]-stagOnly2.left[i],dr1=stagBoth.right[i]-stagOnly2.right[i];
+        const double dl2=stagBoth.left[i]-stagOnly1.left[i],dr2=stagBoth.right[i]-stagOnly1.right[i];
+        stagPreK1=std::max({stagPreK1,std::abs(dl1),std::abs(dr1),std::abs(dl2),std::abs(dr2)});
+      }
+      for(std::size_t i=stagBoth.at(.079);i<stagBoth.at(.092);++i){
+        const double dl=stagBoth.left[i]-stagOnly2.left[i],dr=stagBoth.right[i]-stagOnly2.right[i];
+        stagWin1+=dl*dl+dr*dr;
+        const double bl=stagBoth.left[i]-stagOnly1.left[i],br=stagBoth.right[i]-stagOnly1.right[i];
+        stagBetween=std::max({stagBetween,std::abs(bl),std::abs(br)});
+      }
+      for(std::size_t i=stagBoth.at(.093);i<stagBoth.at(.110);++i){
+        const double dl=stagBoth.left[i]-stagOnly1.left[i],dr=stagBoth.right[i]-stagOnly1.right[i];
+        stagWin2+=dl*dl+dr*dr;
+      }
+      check(stagPreK1<1e-9&&stagBetween<1e-9
+            &&std::sqrt(stagWin1/(2*(stagBoth.at(.092)-stagBoth.at(.079))))>1e-4
+            &&std::sqrt(stagWin2/(2*(stagBoth.at(.110)-stagBoth.at(.093))))>1e-4,
+            "staggered post-fade note-offs preserve spacing rather than collapsing onto one deadline");
+
+      // Staggered presses + staggered releases (A at +1 ms, B at +18 ms; A off at +21 ms, B off at +25 ms)
+      // must keep A firing before B instead of reversing onto B first.
+      const auto runStaggeredPressAndRelease=[&](bool relA,bool relB){
+        Controls c=bare();c.body=Body::concertGrand;c.mechanics=1.f;
+        b.start(c);piano.holdDamper(keyOf(48),true);piano.strike(keyOf(48),.7f);b.run(.04);
+        c.body=Body::parlorGrand;piano.setControls(c);
+        const int kA=keyOf(64),kB=keyOf(67);
+        b.run(.001); // .041 (+1 ms)
+        piano.triggerKeyDown(kA,.90f,1);piano.holdDamper(kA,true);piano.strike(kA,.90f,0.f,1);
+        b.run(.017); // .058 (+18 ms)
+        piano.triggerKeyDown(kB,.90f,2);piano.holdDamper(kB,true);piano.strike(kB,.90f,0.f,2);
+        b.run(.003); // .061 (+21 ms, 1 ms after fadeEnd)
+        piano.holdDamper(kA,false);
+        if(relA)piano.triggerKeyUp(kA,.90f,.020f,1.f,10,.5f);
+        b.run(.004); // .065 (+25 ms, 5 ms after fadeEnd)
+        piano.holdDamper(kB,false);
+        if(relB)piano.triggerKeyUp(kB,.90f,.007f,1.f,11,.5f);
+        piano.holdDamper(keyOf(48),false);
+        b.run(.040);
+        return b.take;
+      };
+      const Take spBoth=runStaggeredPressAndRelease(true,true),spOnlyA=runStaggeredPressAndRelease(true,false),spOnlyB=runStaggeredPressAndRelease(false,true);
+      double spEarly=0,spWinA=0,spBeforeB=0,spWinB=0;
+      for(std::size_t i=spBoth.at(.060);i<spBoth.at(.079);++i){
+        const double dla=spBoth.left[i]-spOnlyB.left[i],dra=spBoth.right[i]-spOnlyB.right[i];
+        const double dlb=spBoth.left[i]-spOnlyA.left[i],drb=spBoth.right[i]-spOnlyA.right[i];
+        spEarly=std::max({spEarly,std::abs(dla),std::abs(dra),std::abs(dlb),std::abs(drb)});
+      }
+      for(std::size_t i=spBoth.at(.080);i<spBoth.at(.083);++i){
+        const double dl=spBoth.left[i]-spOnlyB.left[i],dr=spBoth.right[i]-spOnlyB.right[i];
+        spWinA+=dl*dl+dr*dr;
+        const double bl=spBoth.left[i]-spOnlyA.left[i],br=spBoth.right[i]-spOnlyA.right[i];
+        spBeforeB=std::max({spBeforeB,std::abs(bl),std::abs(br)});
+      }
+      for(std::size_t i=spBoth.at(.084);i<spBoth.at(.100);++i){
+        const double dl=spBoth.left[i]-spOnlyA.left[i],dr=spBoth.right[i]-spOnlyA.right[i];
+        spWinB+=dl*dl+dr*dr;
+      }
+      check(spEarly<1e-9&&spBeforeB<1e-9
+            &&std::sqrt(spWinA/(2*(spBoth.at(.083)-spBoth.at(.080))))>1e-4
+            &&std::sqrt(spWinB/(2*(spBoth.at(.100)-spBoth.at(.084))))>1e-4,
+            "staggered presses and post-fade note-offs preserve A-before-B release order");
+
+      // Releasing a newly re-tapped ringing string during a body fade updates the outgoing damper velocity immediately.
+      const auto runOutgoingRelVel=[&](float tapRelVel){
+        Controls c=bare();c.body=Body::concertGrand;c.mechanics=0.f;
+        b.start(c);piano.holdDamper(keyOf(60),true);piano.strike(keyOf(60),.9f);b.run(.04);
+        piano.holdDamper(keyOf(60),false);piano.triggerKeyUp(keyOf(60),.9f,.04f,1.f,1,0.f);
+        // Switch body immediately while C4 still rings.
+        c.body=Body::parlorGrand;piano.setControls(c);b.run(.001);
+        piano.triggerKeyDown(keyOf(60),.85f,2);piano.holdDamper(keyOf(60),true);piano.strike(keyOf(60),.85f,0.f,2);
+        b.run(.001);
+        piano.holdDamper(keyOf(60),false);piano.triggerKeyUp(keyOf(60),.85f,.001f,1.f,3,tapRelVel);
+        b.run(.020);
+        return b.take;
+      };
+      const Take outRvSlow=runOutgoingRelVel(0.f),outRvFast=runOutgoingRelVel(1.f);
+      const double outRvDiff=outRvSlow.db(.052,.059)-outRvFast.db(.052,.059);
+      std::cout<<"Outgoing fade tap releaseVel C4 slow-fast diff: "<<outRvDiff<<" dB\n";
+      check(outRvDiff>0.15,
+            "releasing a re-tapped ringing key during body fade updates outgoing damper release velocity");
+
+      // Soft + hard keys pressed together at +1 ms, released at +2 ms and +7 ms during fade,
+      // carry the soft key's extra replay delay forward so the 5 ms release gap survives (~69.6 ms & ~74.6 ms).
+      const auto runSoftHardFadeGap=[&](bool relSoft,bool relHard){
+        Controls c=bare();c.body=Body::concertGrand;c.mechanics=1.f;
+        b.start(c);piano.holdDamper(keyOf(48),true);piano.strike(keyOf(48),.7f);b.run(.04);
+        c.body=Body::parlorGrand;piano.setControls(c);b.run(.001); // .041 (+1 ms)
+        const int kSoft=keyOf(64),kHard=keyOf(67);
+        piano.triggerKeyDown(kSoft,.05f,1);piano.holdDamper(kSoft,true);piano.strike(kSoft,.05f,0.f,1); // ~9.6 ms delay
+        piano.triggerKeyDown(kHard,.95f,2);piano.holdDamper(kHard,true);piano.strike(kHard,.95f,0.f,2); // ~2.4 ms delay
+        b.run(.001); // .042 (+2 ms)
+        piano.holdDamper(kSoft,false);
+        if(relSoft)piano.triggerKeyUp(kSoft,.50f,.001f,1.f,10,.5f); // target ~ .0696
+        b.run(.005); // .047 (+7 ms, 5 ms gap)
+        piano.holdDamper(kHard,false);
+        if(relHard)piano.triggerKeyUp(kHard,.95f,.006f,1.f,11,.5f); // target ~ .0746 (5 ms later)
+        piano.holdDamper(keyOf(48),false);
+        b.run(.055);
+        return b.take;
+      };
+      const Take shBoth=runSoftHardFadeGap(true,true),shOnlySoft=runSoftHardFadeGap(true,false),shNone=runSoftHardFadeGap(false,false);
+      double shPre=0,shSoftWin=0,shGapBeforeHard=0,shHardWin=0;
+      for(std::size_t i=shBoth.at(.060);i<shBoth.at(.0685);++i){
+        const double l=shBoth.left[i]-shNone.left[i],r=shBoth.right[i]-shNone.right[i];
+        shPre=std::max({shPre,std::abs(l),std::abs(r)});
+      }
+      for(std::size_t i=shBoth.at(.0695);i<shBoth.at(.0735);++i){
+        const double ls=shBoth.left[i]-shNone.left[i],rs=shBoth.right[i]-shNone.right[i];
+        shSoftWin+=ls*ls+rs*rs;
+        const double lh=shBoth.left[i]-shOnlySoft.left[i],rh=shBoth.right[i]-shOnlySoft.right[i];
+        shGapBeforeHard=std::max({shGapBeforeHard,std::abs(lh),std::abs(rh)});
+      }
+      for(std::size_t i=shBoth.at(.0745);i<shBoth.at(.090);++i){
+        const double lh=shBoth.left[i]-shOnlySoft.left[i],rh=shBoth.right[i]-shOnlySoft.right[i];
+        shHardWin+=lh*lh+rh*rh;
+      }
+      const double shSoftRms=std::sqrt(shSoftWin/(2*(shBoth.at(.0735)-shBoth.at(.0695))));
+      const double shHardRms=std::sqrt(shHardWin/(2*(shBoth.at(.090)-shBoth.at(.0745))));
+      check(shPre<1e-9&&shGapBeforeHard<1e-9&&shSoftRms>1e-4&&shHardRms>1e-4,
+            "soft key extra replay delay carries forward so subsequent hard key keeps release gap");
+
+      // Shared key held from pre-fade AND re-struck during fade emits only ONE return (on destination) when released in-fade.
+      const auto runSharedInFadeRelease=[&](bool sendKeyUp){
+        Controls c=bare();c.body=Body::concertGrand;c.mechanics=1.f;
+        b.start(c);piano.holdDamper(keyOf(48),true);piano.strike(keyOf(48),.7f);
+        piano.triggerKeyDown(keyOf(60),.8f,1);piano.holdDamper(keyOf(60),true);piano.strike(keyOf(60),.8f,0.f,1);
+        b.run(.04); // C4 held on outgoing body before switch
+        c.body=Body::parlorGrand;piano.setControls(c);b.run(.002);
+        piano.triggerKeyDown(keyOf(60),.85f,2);piano.holdDamper(keyOf(60),true);piano.strike(keyOf(60),.85f,0.f,2);
+        b.run(.004); // .046
+        piano.holdDamper(keyOf(60),false);
+        if(sendKeyUp)piano.triggerKeyUp(keyOf(60),.85f,.004f,1.f,3,.5f);
+        piano.holdDamper(keyOf(48),false);
+        b.run(.060);
+        return b.take;
+      };
+      const Take shRel=runSharedInFadeRelease(true),shNoRel=runSharedInFadeRelease(false);
+      double sharedOutLeak=0,sharedDestSq=0;
+      for(std::size_t i=shRel.at(.046);i<shRel.at(.059);++i)
+        sharedOutLeak=std::max({sharedOutLeak,std::abs(double(shRel.left[i]-shNoRel.left[i])),
+                                std::abs(double(shRel.right[i]-shNoRel.right[i]))});
+      for(std::size_t i=shRel.at(.062);i<shRel.at(.085);++i){
+        const double dl=shRel.left[i]-shNoRel.left[i],dr=shRel.right[i]-shNoRel.right[i];
+        sharedDestSq+=dl*dl+dr*dr;
+      }
+      check(sharedOutLeak<1e-9&&std::sqrt(sharedDestSq/(2*(shRel.at(.085)-shRel.at(.062))))>1e-4,
+            "shared key released during fade emits single return on destination, none on outgoing");
+
+      // Re-striking a key during a 2nd body switch while its old return is scheduled cancels the pending return.
+      const auto runSecondSwitchCancelPending=[&](bool queueOldRelease){
+        Controls c=bare();c.body=Body::concertGrand;c.mechanics=1.f;
+        b.start(c);piano.holdDamper(keyOf(48),true);piano.strike(keyOf(48),.7f);b.run(.04);
+        c.body=Body::parlorGrand;piano.setControls(c);b.run(.004);
+        piano.triggerKeyDown(keyOf(60),.85f,1);piano.holdDamper(keyOf(60),true);piano.strike(keyOf(60),.85f,0.f,1);
+        b.run(.012);
+        piano.holdDamper(keyOf(60),false);
+        if(queueOldRelease)piano.triggerKeyUp(keyOf(60),.85f,.012f,1.f,2,.5f); // scheduled at .072
+        b.run(.006); // .062: fade1 ended at .060
+        c.body=Body::babyGrand;piano.setControls(c);
+        b.run(.004); // .066: inside fade2 (ends .082); restrike before .072 cancels old scheduled release
+        piano.triggerKeyDown(keyOf(60),.90f,3);piano.holdDamper(keyOf(60),true);piano.strike(keyOf(60),.90f,0.f,3);
+        b.run(.030);
+        return b.take;
+      };
+      const Take sw2Can=runSecondSwitchCancelPending(true),sw2Clean=runSecondSwitchCancelPending(false);
+      double sw2StaleDiff=0;
+      for(std::size_t i=sw2Can.at(.066);i<sw2Can.at(.081);++i)
+        sw2StaleDiff=std::max({sw2StaleDiff,std::abs(double(sw2Can.left[i]-sw2Clean.left[i])),
+                               std::abs(double(sw2Can.right[i]-sw2Clean.right[i]))});
+      check(sw2StaleDiff<1e-9,
+            "re-striking during a 2nd body switch cancels previously queued damper return");
+
+      // Tied same-sample chord release during fade keeps both returns synchronized regardless of pitch/velocity ordering.
+      for(bool lowIsHard:{true,false}){
+        const auto runTiedChordOrder=[&](bool relLow,bool relHigh){
+          Controls c=bare();c.body=Body::concertGrand;c.mechanics=1.f;
+          b.start(c);piano.holdDamper(keyOf(48),true);piano.strike(keyOf(48),.7f);b.run(.04);
+          c.body=Body::parlorGrand;piano.setControls(c);b.run(.001);
+          const int kLow=keyOf(60),kHigh=keyOf(72);
+          const float vLow=lowIsHard?.95f:.05f,vHigh=lowIsHard?.05f:.95f;
+          piano.triggerKeyDown(kLow,vLow,1);piano.holdDamper(kLow,true);piano.strike(kLow,vLow,0.f,1);
+          piano.triggerKeyDown(kHigh,vHigh,2);piano.holdDamper(kHigh,true);piano.strike(kHigh,vHigh,0.f,2);
+          b.run(.002);
+          piano.holdDamper(kLow,false);piano.holdDamper(kHigh,false);
+          if(relLow)piano.triggerKeyUp(kLow,.85f,.002f,1.f,10,.5f);
+          if(relHigh)piano.triggerKeyUp(kHigh,.85f,.002f,1.f,11,.5f);
+          piano.holdDamper(keyOf(48),false);
+          b.run(.055);
+          return b.take;
+        };
+        const Take both=runTiedChordOrder(true,true),none=runTiedChordOrder(false,false);
+        const Take onlySoft=lowIsHard?runTiedChordOrder(false,true):runTiedChordOrder(true,false);
+        double earlyDiff=0,hardSq=0,softSq=0;
+        std::size_t hardOnset=0,softOnset=0;
+        for(std::size_t i=both.at(.060);i<both.at(.0685);++i)
+          earlyDiff=std::max({earlyDiff,
+                              std::abs(double(both.left[i]-none.left[i])),std::abs(double(both.right[i]-none.right[i])),
+                              std::abs(double(both.left[i]-onlySoft.left[i])),std::abs(double(both.right[i]-onlySoft.right[i]))});
+        for(std::size_t i=both.at(.069);i<both.at(.090);++i){
+          const double hl=both.left[i]-onlySoft.left[i],hr=both.right[i]-onlySoft.right[i];
+          const double sl=onlySoft.left[i]-none.left[i],sr=onlySoft.right[i]-none.right[i];
+          if(hardOnset==0&&std::max(std::abs(hl),std::abs(hr))>1e-6)hardOnset=i;
+          if(softOnset==0&&std::max(std::abs(sl),std::abs(sr))>1e-6)softOnset=i;
+          hardSq+=hl*hl+hr*hr;softSq+=sl*sl+sr*sr;
+        }
+        const std::size_t w=2*(both.at(.090)-both.at(.069));
+        check(earlyDiff<1e-9&&hardOnset>=both.at(.0694)&&hardOnset<=both.at(.0702)
+              &&softOnset>=both.at(.0694)&&softOnset<=both.at(.0702)
+              &&std::abs(static_cast<long long>(hardOnset)-static_cast<long long>(softOnset))<=24
+              &&std::sqrt(hardSq/w)>1e-4&&std::sqrt(softSq/w)>1e-4,
+              "same-sample chord release during fade stays synchronized for both pitch orderings");
+      }
+
+      // Inherited fadeLag is preserved across a 2nd body fade even if the last
+      // scheduled release from Fade #1 fires just before Fade #2 finishes.
+      {
+        const auto runSecondFadeLagPreserved=[&](bool beforeSwitch,bool releaseLate){
+          Controls c=bare();c.body=Body::concertGrand;c.mechanics=1.f;
+          b.start(c);piano.holdDamper(keyOf(48),true);piano.strike(keyOf(48),.7f);b.run(.04);
+          c.body=Body::parlorGrand;piano.setControls(c);b.run(.001); // .041 (+1 ms Fade #1)
+          const int kSlow=keyOf(64),kPrev=keyOf(62),kLate=keyOf(72);
+          piano.triggerKeyDown(kSlow,.05f,1);piano.holdDamper(kSlow,true);piano.strike(kSlow,.05f,0.f,1);
+          piano.triggerKeyDown(kPrev,.85f,2);piano.holdDamper(kPrev,true);piano.strike(kPrev,.85f,0.f,2);
+          b.run(.001); // .042
+          piano.holdDamper(kSlow,false);piano.triggerKeyUp(kSlow,.05f,.001f,1.f,10,.5f);
+          b.run(.018); // .060: Fade #1 ends (inherited fadeLag ~27.67 ms = 1328 samples)
+          const double tPrevRel=(2992+(beforeSwitch?-2:2))/rate-b.now();
+          b.run(tPrevRel);
+          piano.holdDamper(kPrev,false);piano.triggerKeyUp(kPrev,.85f,.021f,1.f,11,.5f);
+          b.run(.070-b.now());
+          c.body=Body::babyGrand;piano.setControls(c); // Fade #2 [.070 .. .090]
+          b.run(.086-b.now());
+          piano.triggerKeyDown(kLate,.95f,3);piano.holdDamper(kLate,true);piano.strike(kLate,.95f,0.f,3);
+          b.run(.002); // .088
+          piano.holdDamper(kLate,false);
+          if(releaseLate)piano.triggerKeyUp(kLate,.95f,.002f,1.f,12,.5f);
+          piano.holdDamper(keyOf(48),false);
+          b.run(.045);
+          return b.take;
+        };
+        const auto measureOnset=[&](const Take& on,const Take& off){
+          double pre=0,postSq=0;std::size_t onset=0;
+          for(std::size_t i=on.at(.088);i<on.at(.1145);++i)
+            pre=std::max({pre,std::abs(double(on.left[i]-off.left[i])),std::abs(double(on.right[i]-off.right[i]))});
+          for(std::size_t i=on.at(.115);i<on.at(.128);++i){
+            const double dl=on.left[i]-off.left[i],dr=on.right[i]-off.right[i];
+            if(onset==0&&std::max(std::abs(dl),std::abs(dr))>1e-6)onset=i;
+            postSq+=dl*dl+dr*dr;
+          }
+          const std::size_t w=2*(on.at(.128)-on.at(.115));
+          return std::tuple<double,std::size_t,double>{pre,onset,std::sqrt(postSq/w)};
+        };
+        const Take bOn=runSecondFadeLagPreserved(true,true),bOff=runSecondFadeLagPreserved(true,false);
+        const Take aOn=runSecondFadeLagPreserved(false,true),aOff=runSecondFadeLagPreserved(false,false);
+        const auto [preB,onsetB,rmsB]=measureOnset(bOn,bOff);
+        const auto [preA,onsetA,rmsA]=measureOnset(aOn,aOff);
+        check(preB<1e-9&&preA<1e-9&&onsetB==onsetA
+              &&onsetB>=bOn.at(.1152)&&onsetB<=bOn.at(.1162)
+              &&rmsB>1e-4&&rmsA>1e-4,
+              "inherited fadeLag is continuous when an earlier scheduled release crosses the 2nd fade switch");
+      }
+
+      // Queued return more than 20 ms ahead survives a 2nd body switch and remains audible on the destination body.
+      const auto runSecondSwitchFutureReturn=[&](bool sendHeldRelease){
+        Controls c=bare();c.body=Body::concertGrand;c.mechanics=1.f;
+        b.start(c);piano.holdDamper(keyOf(48),true);piano.strike(keyOf(48),.7f);b.run(.04);
+        c.body=Body::parlorGrand;piano.setControls(c);b.run(.001); // .041 (+1 ms): fadeCommonOffset = 19 ms
+        const int kSoft=keyOf(64),kHeld=keyOf(69);
+        piano.triggerKeyDown(kSoft,.05f,1);piano.holdDamper(kSoft,true);piano.strike(kSoft,.05f,0.f,1);
+        piano.triggerKeyDown(kHeld,.85f,2);piano.holdDamper(kHeld,true);piano.strike(kHeld,.85f,0.f,2);
+        b.run(.001); // .042 (+2 ms): release kSoft -> fadeReplayShift ~ 8.6 ms
+        piano.holdDamper(kSoft,false);piano.triggerKeyUp(kSoft,.50f,.001f,1.f,10,.5f);
+        b.run(.020); // .062: Fade #1 ended at .060
+        piano.holdDamper(kHeld,false);
+        if(sendHeldRelease)piano.triggerKeyUp(kHeld,.85f,.021f,1.f,11,.5f); // scheduled ~ .062 + .019 + .0086 = .0896
+        b.run(.001); // .063: start Fade #2 [.063 .. .083] while .0896 return is > 20 ms ahead
+        c.body=Body::babyGrand;piano.setControls(c);
+        piano.holdDamper(keyOf(48),false);
+        b.run(.050);
+        return b.take;
+      };
+      const Take futRel=runSecondSwitchFutureReturn(true),futNoRel=runSecondSwitchFutureReturn(false);
+      double futPre=0,futPostSq=0;
+      for(std::size_t i=futRel.at(.063);i<futRel.at(.088);++i)
+        futPre=std::max({futPre,std::abs(double(futRel.left[i]-futNoRel.left[i])),
+                         std::abs(double(futRel.right[i]-futNoRel.right[i]))});
+      for(std::size_t i=futRel.at(.089);i<futRel.at(.105);++i){
+        const double dl=futRel.left[i]-futNoRel.left[i],dr=futRel.right[i]-futNoRel.right[i];
+        futPostSq+=dl*dl+dr*dr;
+      }
+      check(futPre<1e-9&&std::sqrt(futPostSq/(2*(futRel.at(.105)-futRel.at(.089))))>1e-4,
+            "queued return >20 ms ahead survives 2nd body switch and fires audibly on destination");
+
+      // Mixed-velocity 9-key chord: slow first key (allocated first, ~9.6 ms delay) must not be evicted
+      // by faster keys releasing at +4 ms (>24 slots total requested before slow key fires).
+      const auto runMixedVelocityChord=[&](bool includeSlowKeyDown){
+        Controls c=bare();c.body=Body::concertGrand;c.mechanics=1.f;
+        b.start(c);piano.holdDamper(keyOf(48),true);piano.strike(keyOf(48),.7f);b.run(.04);
+        c.body=Body::parlorGrand;piano.setControls(c);b.run(.004);
+        if(includeSlowKeyDown)piano.triggerKeyDown(keyOf(55),.05f,1);
+        piano.holdDamper(keyOf(55),true);piano.strike(keyOf(55),.05f,0.f,1);
+        for(int n=1;n<9;++n){
+          const int k=keyOf(55+n);
+          piano.triggerKeyDown(k,.99f,static_cast<std::uint32_t>(n+1));
+          piano.holdDamper(k,true);
+          piano.strike(k,.99f,0.f,static_cast<std::uint32_t>(n+1));
+        }
+        b.run(.004); // +4 ms: 8 fast impacts (.99 -> 2.1 ms) have fired, slow key 55 (~9.6 ms) still waiting
+        for(int n=1;n<9;++n){
+          const int k=keyOf(55+n);
+          piano.holdDamper(k,false);
+          piano.triggerKeyUp(k,.99f,.004f,1.f,static_cast<std::uint32_t>(20+n),.5f);
+        }
+        piano.holdDamper(keyOf(55),false);piano.holdDamper(keyOf(48),false);
+        b.run(.08);
+        return b.take;
+      };
+      const Take mixWithSlow=runMixedVelocityChord(true),mixNoSlow=runMixedVelocityChord(false);
+      double slowImpactSq=0;
+      for(std::size_t i=mixWithSlow.at(.068);i<mixWithSlow.at(.080);++i){
+        const double dl=mixWithSlow.left[i]-mixNoSlow.left[i],dr=mixWithSlow.right[i]-mixNoSlow.right[i];
+        slowImpactSq+=dl*dl+dr*dr;
+      }
+      check(std::sqrt(slowImpactSq/(2*(mixWithSlow.at(.080)-mixWithSlow.at(.068))))>1e-5,
+            "mixed-velocity chord protects unfired slow keyDown impact when faster keys release");
+
+      // Overlapping presses on the same key during fade time release from the surviving 2nd press (not the 1st).
+      const auto runOverlappingFadePress=[&](bool sendRelease){
+        Controls c=bare();c.body=Body::concertGrand;c.mechanics=1.f;
+        b.start(c);piano.holdDamper(keyOf(48),true);piano.strike(keyOf(48),.7f);b.run(.04);
+        c.body=Body::parlorGrand;piano.setControls(c);b.run(.001);
+        piano.triggerKeyDown(keyOf(76),.85f,1);piano.holdDamper(keyOf(76),true);piano.strike(keyOf(76),.85f,0.f,1); // 1st press +1 ms
+        b.run(.013);
+        piano.triggerKeyDown(keyOf(76),.85f,2);piano.holdDamper(keyOf(76),true);piano.strike(keyOf(76),.85f,0.f,2); // 2nd press +14 ms
+        b.run(.002); // +16 ms (2 ms after 2nd press)
+        piano.holdDamper(keyOf(76),false);
+        if(sendRelease)piano.triggerKeyUp(keyOf(76),.85f,.002f,1.f,3,.5f);
+        piano.holdDamper(keyOf(48),false);
+        b.run(.08);
+        return b.take;
+      };
+      const Take overlapRel=runOverlappingFadePress(true),overlapNoRel=runOverlappingFadePress(false);
+      double overlapEarlySq=0;
+      for(std::size_t i=overlapRel.at(.064);i<overlapRel.at(.072);++i){
+        const double dl=overlapRel.left[i]-overlapNoRel.left[i],dr=overlapRel.right[i]-overlapNoRel.right[i];
+        overlapEarlySq+=dl*dl+dr*dr;
+      }
+      check(std::sqrt(overlapEarlySq/(2*(overlapRel.at(.072)-overlapRel.at(.064))))>1e-4,
+            "overlapping fade presses time the surviving keyUp from the 2nd press");
+
+      // Second body switch during a scheduled delayed return must not re-fire an outgoing release if re-tapped.
+      const auto runSecondSwitchDuringDelay=[&](bool sendSecondTapRelease){
+        Controls c=bare();c.body=Body::concertGrand;c.mechanics=1.f;
+        b.start(c);piano.holdDamper(keyOf(48),true);piano.strike(keyOf(48),.7f);b.run(.04);
+        c.body=Body::parlorGrand;piano.setControls(c);b.run(.004);
+        piano.triggerKeyDown(keyOf(60),.85f,1);piano.holdDamper(keyOf(60),true);piano.strike(keyOf(60),.85f,0.f,1);
+        b.run(.012);
+        piano.holdDamper(keyOf(60),false);piano.triggerKeyUp(keyOf(60),.85f,.012f,1.f,2,.5f); // scheduled at .072
+        piano.holdDamper(keyOf(48),false);
+        b.run(.006); // .062: fade1 ended at .060, scheduledRelease[60] still waiting for .072
+        c.body=Body::babyGrand;piano.setControls(c);
+        b.run(.002); // .064: inside fade2
+        piano.triggerKeyDown(keyOf(60),.85f,3);piano.holdDamper(keyOf(60),true);piano.strike(keyOf(60),.85f,0.f,3);
+        piano.holdDamper(keyOf(60),false);
+        if(sendSecondTapRelease)piano.triggerKeyUp(keyOf(60),.85f,.001f,1.f,4,.5f);
+        b.run(.04);
+        return b.take;
+      };
+      const Take tap2On=runSecondSwitchDuringDelay(true),tap2Off=runSecondSwitchDuringDelay(false);
+      double spuriousOutSecondTap=0;
+      for(std::size_t i=tap2On.at(.064);i<tap2On.at(.071);++i)
+        spuriousOutSecondTap=std::max(spuriousOutSecondTap,std::max(std::abs(double(tap2On.left[i]-tap2Off.left[i])),
+                                                                    std::abs(double(tap2On.right[i]-tap2Off.right[i]))));
+      check(spuriousOutSecondTap<1e-9,
+            "second fade switch while return is queued does not emit spurious outgoing return");
+
+      // Held fade-replayed key released 5 ms into a 2nd body switch preserves its queued schedule across the switch.
+      const auto runSecondSwitchHeldRelease=[&](bool sendRelease){
+        Controls c=bare();c.body=Body::concertGrand;c.mechanics=1.f;
+        b.start(c);piano.holdDamper(keyOf(48),true);piano.strike(keyOf(48),.7f);b.run(.04);
+        c.body=Body::parlorGrand;piano.setControls(c);b.run(.001); // +1 ms into Fade #1 -> 19 ms offset
+        const int k=keyOf(64);
+        piano.triggerKeyDown(k,.85f,1);piano.holdDamper(k,true);piano.strike(k,.85f,0.f,1);
+        b.run(.023); // .064: keep held past Fade #1 end
+        c.body=Body::babyGrand;piano.setControls(c);
+        b.run(.005); // .069: +5 ms into Fade #2 (ends at .084) -> return scheduled at .069 + .019 = .088
+        piano.holdDamper(k,false);
+        if(sendRelease)piano.triggerKeyUp(k,.85f,.028f,1.f,2,.5f);
+        piano.holdDamper(keyOf(48),false);
+        b.run(.040);
+        return b.take;
+      };
+      const Take sw2Rel=runSecondSwitchHeldRelease(true),sw2NoRel=runSecondSwitchHeldRelease(false);
+      double sw2Early=0,sw2Sq=0;
+      for(std::size_t i=sw2Rel.at(.069);i<sw2Rel.at(.087);++i)
+        sw2Early=std::max({sw2Early,std::abs(double(sw2Rel.left[i]-sw2NoRel.left[i])),
+                           std::abs(double(sw2Rel.right[i]-sw2NoRel.right[i]))});
+      for(std::size_t i=sw2Rel.at(.088);i<sw2Rel.at(.105);++i){
+        const double dl=sw2Rel.left[i]-sw2NoRel.left[i],dr=sw2Rel.right[i]-sw2NoRel.right[i];
+        sw2Sq+=dl*dl+dr*dr;
+      }
+      check(sw2Early<1e-9&&std::sqrt(sw2Sq/(2*(sw2Rel.at(.105)-sw2Rel.at(.088))))>1e-4,
+            "held fade-replayed key released during a 2nd body switch preserves timing across fade end");
+
+      // Tied same-sample post-fade chord release (pressed 1 ms before fade end, released at fade end)
+      // stays synchronized regardless of MIDI release ordering.
+      for(bool hardFirst:{true,false}){
+        const auto runTiedPostFade=[&](bool relHard,bool relSoft){
+          Controls c=bare();c.body=Body::concertGrand;c.mechanics=1.f;
+          b.start(c);piano.holdDamper(keyOf(48),true);piano.strike(keyOf(48),.7f);b.run(.04);
+          c.body=Body::parlorGrand;piano.setControls(c);b.run(.019); // .059 (+19 ms -> commonOffset = 1 ms)
+          const int kHard=keyOf(64),kSoft=keyOf(67);
+          piano.triggerKeyDown(kHard,.95f,1);piano.holdDamper(kHard,true);piano.strike(kHard,.95f,0.f,1); // ~2.4 ms
+          piano.triggerKeyDown(kSoft,.05f,2);piano.holdDamper(kSoft,true);piano.strike(kSoft,.05f,0.f,2); // ~9.6 ms
+          b.run(.001); // .060: fade ended -> both replayed at .060, released simultaneously right at .060
+          piano.holdDamper(kHard,false);piano.holdDamper(kSoft,false);
+          if(hardFirst){
+            if(relHard)piano.triggerKeyUp(kHard,.95f,.001f,1.f,10,.5f);
+            if(relSoft)piano.triggerKeyUp(kSoft,.50f,.001f,1.f,11,.5f);
+          }else{
+            if(relSoft)piano.triggerKeyUp(kSoft,.50f,.001f,1.f,11,.5f);
+            if(relHard)piano.triggerKeyUp(kHard,.95f,.001f,1.f,10,.5f);
+          }
+          piano.holdDamper(keyOf(48),false);
+          b.run(.045);
+          return b.take;
+        };
+        const Take both=runTiedPostFade(true,true),onlySoft=runTiedPostFade(false,true),none=runTiedPostFade(false,false);
+        double earlySplit=0,hardSq=0,softSq=0;
+        std::size_t hardOnset=0,softOnset=0;
+        for(std::size_t i=both.at(.060);i<both.at(.0685);++i)
+          earlySplit=std::max({earlySplit,
+                               std::abs(double(both.left[i]-none.left[i])),std::abs(double(both.right[i]-none.right[i])),
+                               std::abs(double(both.left[i]-onlySoft.left[i])),std::abs(double(both.right[i]-onlySoft.right[i]))});
+        for(std::size_t i=both.at(.069);i<both.at(.090);++i){
+          const double hl=both.left[i]-onlySoft.left[i],hr=both.right[i]-onlySoft.right[i];
+          const double sl=onlySoft.left[i]-none.left[i],sr=onlySoft.right[i]-none.right[i];
+          if(hardOnset==0&&std::max(std::abs(hl),std::abs(hr))>1e-6)hardOnset=i;
+          if(softOnset==0&&std::max(std::abs(sl),std::abs(sr))>1e-6)softOnset=i;
+          hardSq+=hl*hl+hr*hr;softSq+=sl*sl+sr*sr;
+        }
+        const std::size_t w=2*(both.at(.090)-both.at(.069));
+        check(earlySplit<1e-9&&hardOnset>=both.at(.0694)&&hardOnset<=both.at(.0702)
+              &&softOnset>=both.at(.0694)&&softOnset<=both.at(.0702)
+              &&std::abs(static_cast<long long>(hardOnset)-static_cast<long long>(softOnset))<=24
+              &&std::sqrt(hardSq/w)>1e-4&&std::sqrt(softSq/w)>1e-4,
+              "same-sample post-fade chord release keeps both returns synchronized in both note-off orders");
+      }
+
+      // Release A before a 2nd body switch (+3 ms) and B during the 2nd body switch (+7 ms):
+      // B must NOT jump ahead of A or fire early before A's scheduled deadline (.082).
+      const auto runSecondSwitchOrderPreserved=[&](bool relA,bool relB){
+        Controls c=bare();c.body=Body::concertGrand;c.mechanics=1.f;
+        b.start(c);piano.holdDamper(keyOf(48),true);piano.strike(keyOf(48),.7f);b.run(.04);
+        c.body=Body::parlorGrand;piano.setControls(c);b.run(.001); // .041 (+1 ms): commonOffset = 19 ms
+        const int kA=keyOf(64),kB=keyOf(67);
+        piano.triggerKeyDown(kA,.85f,1);piano.holdDamper(kA,true);piano.strike(kA,.85f,0.f,1);
+        piano.triggerKeyDown(kB,.85f,2);piano.holdDamper(kB,true);piano.strike(kB,.85f,0.f,2);
+        b.run(.022); // .063 (+3 ms after replay): release A -> queued at .082
+        piano.holdDamper(kA,false);
+        if(relA)piano.triggerKeyUp(kA,.85f,.022f,1.f,10,.5f);
+        b.run(.002); // .065 (+5 ms): start Fade #2 [.065 .. .085]
+        c.body=Body::babyGrand;piano.setControls(c);
+        b.run(.002); // .067 (+7 ms): release B during Fade #2 -> queued at .086 (after A and after Fade #2 end)
+        piano.holdDamper(kB,false);
+        if(relB)piano.triggerKeyUp(kB,.85f,.026f,1.f,11,.5f);
+        piano.holdDamper(keyOf(48),false);
+        b.run(.040);
+        return b.take;
+      };
+      const Take swOrdBoth=runSecondSwitchOrderPreserved(true,true),swOrdOnlyA=runSecondSwitchOrderPreserved(true,false);
+      const Take swOrdNone=runSecondSwitchOrderPreserved(false,false);
+      double swOrdPreA=0,swOrdWinA=0,swOrdBeforeB=0,swOrdWinB=0;
+      for(std::size_t i=swOrdBoth.at(.067);i<swOrdBoth.at(.081);++i)
+        swOrdPreA=std::max({swOrdPreA,std::abs(double(swOrdBoth.left[i]-swOrdNone.left[i])),
+                            std::abs(double(swOrdBoth.right[i]-swOrdNone.right[i]))});
+      for(std::size_t i=swOrdBoth.at(.082);i<swOrdBoth.at(.085);++i){
+        const double dl=swOrdBoth.left[i]-swOrdNone.left[i],dr=swOrdBoth.right[i]-swOrdNone.right[i];
+        swOrdWinA+=dl*dl+dr*dr;
+        swOrdBeforeB=std::max({swOrdBeforeB,std::abs(double(swOrdBoth.left[i]-swOrdOnlyA.left[i])),
+                               std::abs(double(swOrdBoth.right[i]-swOrdOnlyA.right[i]))});
+      }
+      for(std::size_t i=swOrdBoth.at(.086);i<swOrdBoth.at(.102);++i){
+        const double dl=swOrdBoth.left[i]-swOrdOnlyA.left[i],dr=swOrdBoth.right[i]-swOrdOnlyA.right[i];
+        swOrdWinB+=dl*dl+dr*dr;
+      }
+      check(swOrdPreA<1e-9&&swOrdBeforeB<1e-9
+            &&std::sqrt(swOrdWinA/(2*(swOrdBoth.at(.085)-swOrdBoth.at(.082))))>1e-4
+            &&std::sqrt(swOrdWinB/(2*(swOrdBoth.at(.102)-swOrdBoth.at(.086))))>1e-4,
+            "second body switch preserves A-before-B release order when B releases after fade starts");
+
+      // Held fade-replayed keys A and B keep their fade timing across a 2nd body switch when A releases just before
+      // Fade #2 ends (.081 -> .100) and B releases 1 sample after Fade #2 ends (.083 -> .102).
+      const auto runHeldAcrossSecondSwitch=[&](bool relA,bool relB){
+        Controls c=bare();c.body=Body::concertGrand;c.mechanics=1.f;
+        b.start(c);piano.holdDamper(keyOf(48),true);piano.strike(keyOf(48),.7f);b.run(.04);
+        c.body=Body::parlorGrand;piano.setControls(c);b.run(.001); // .041 (+1 ms): cohortOffset = 19 ms
+        const int kA=keyOf(64),kB=keyOf(67);
+        piano.triggerKeyDown(kA,.85f,1);piano.holdDamper(kA,true);piano.strike(kA,.85f,0.f,1);
+        piano.triggerKeyDown(kB,.85f,2);piano.holdDamper(kB,true);piano.strike(kB,.85f,0.f,2);
+        b.run(.021); // .062: Fade #1 ended at .060
+        c.body=Body::babyGrand;piano.setControls(c); // Fade #2 [.062 .. .082]
+        b.run(.019); // .081: 1 ms before Fade #2 ends
+        piano.holdDamper(kA,false);
+        if(relA)piano.triggerKeyUp(kA,.85f,.040f,1.f,10,.5f); // scheduled at .100
+        std::array<float,64> l{},r{};
+        int pos=0;
+        while(pos<48){const int n=std::min(16,48-pos);piano.process(l.data()+pos,r.data()+pos,n);b.take.left.insert(b.take.left.end(),l.begin()+pos,l.begin()+pos+n);b.take.right.insert(b.take.right.end(),r.begin()+pos,r.begin()+pos+n);pos+=n;} // .082: Fade #2 finishes
+        while(pos<96){const int n=1;piano.process(l.data(),r.data(),n);b.take.left.push_back(l[0]);b.take.right.push_back(r[0]);++pos;} // advance 48 more samples to .083
+        piano.holdDamper(kB,false);
+        if(relB)piano.triggerKeyUp(kB,.85f,.042f,1.f,11,.5f); // scheduled at .102 (2 ms after A)
+        piano.holdDamper(keyOf(48),false);
+        b.run(.040);
+        return b.take;
+      };
+      const Take hcBoth=runHeldAcrossSecondSwitch(true,true),hcOnlyA=runHeldAcrossSecondSwitch(true,false),hcNone=runHeldAcrossSecondSwitch(false,false);
+      double hcPre=0,hcWinA=0,hcBetween=0,hcWinB=0;
+      for(std::size_t i=hcBoth.at(.082);i<hcBoth.at(.099);++i)
+        hcPre=std::max({hcPre,std::abs(double(hcBoth.left[i]-hcNone.left[i])),std::abs(double(hcBoth.right[i]-hcNone.right[i]))});
+      for(std::size_t i=hcBoth.at(.100);i<hcBoth.at(.1015);++i){
+        const double dl=hcBoth.left[i]-hcNone.left[i],dr=hcBoth.right[i]-hcNone.right[i];
+        hcWinA+=dl*dl+dr*dr;
+        hcBetween=std::max({hcBetween,std::abs(double(hcBoth.left[i]-hcOnlyA.left[i])),std::abs(double(hcBoth.right[i]-hcOnlyA.right[i]))});
+      }
+      for(std::size_t i=hcBoth.at(.102);i<hcBoth.at(.118);++i){
+        const double dl=hcBoth.left[i]-hcOnlyA.left[i],dr=hcBoth.right[i]-hcOnlyA.right[i];
+        hcWinB+=dl*dl+dr*dr;
+      }
+      const double hcWinARms=std::sqrt(hcWinA/(2*(hcBoth.at(.1015)-hcBoth.at(.100))));
+      const double hcWinBRms=std::sqrt(hcWinB/(2*(hcBoth.at(.118)-hcBoth.at(.102))));
+      check(hcPre<1e-9&&hcBetween<1e-9&&hcWinARms>1e-4&&hcWinBRms>1e-4,
+            "held fade-replayed key B released after Fade #2 stays behind A rather than firing immediately");
+
+      // Tied same-sample chord release during a 2nd body fade stays synchronized in both note-off orders.
+      for(bool hardFirst:{true,false}){
+        const auto runTiedSecondFade=[&](bool relHard,bool relSoft){
+          Controls c=bare();c.body=Body::concertGrand;c.mechanics=1.f;
+          b.start(c);piano.holdDamper(keyOf(48),true);piano.strike(keyOf(48),.7f);b.run(.04);
+          c.body=Body::parlorGrand;piano.setControls(c);b.run(.019); // .059: cohortOffset = 1 ms
+          const int kHard=keyOf(64),kSoft=keyOf(67);
+          piano.triggerKeyDown(kHard,.95f,1);piano.holdDamper(kHard,true);piano.strike(kHard,.95f,0.f,1); // ~2.4 ms
+          piano.triggerKeyDown(kSoft,.05f,2);piano.holdDamper(kSoft,true);piano.strike(kSoft,.05f,0.f,2); // ~9.6 ms
+          b.run(.001); // .060: Fade #1 ended -> start Fade #2 immediately and release both at .060
+          c.body=Body::babyGrand;piano.setControls(c);
+          piano.holdDamper(kHard,false);piano.holdDamper(kSoft,false);
+          if(hardFirst){
+            if(relHard)piano.triggerKeyUp(kHard,.95f,.001f,1.f,10,.5f);
+            if(relSoft)piano.triggerKeyUp(kSoft,.50f,.001f,1.f,11,.5f);
+          }else{
+            if(relSoft)piano.triggerKeyUp(kSoft,.50f,.001f,1.f,11,.5f);
+            if(relHard)piano.triggerKeyUp(kHard,.95f,.001f,1.f,10,.5f);
+          }
+          piano.holdDamper(keyOf(48),false);
+          b.run(.045);
+          return b.take;
+        };
+        const Take both=runTiedSecondFade(true,true),onlySoft=runTiedSecondFade(false,true),none=runTiedSecondFade(false,false);
+        double earlySplit=0,hardSq=0,softSq=0;
+        std::size_t hardOnset=0,softOnset=0;
+        for(std::size_t i=both.at(.060);i<both.at(.0685);++i)
+          earlySplit=std::max({earlySplit,
+                               std::abs(double(both.left[i]-none.left[i])),std::abs(double(both.right[i]-none.right[i])),
+                               std::abs(double(both.left[i]-onlySoft.left[i])),std::abs(double(both.right[i]-onlySoft.right[i]))});
+        for(std::size_t i=both.at(.069);i<both.at(.090);++i){
+          const double hl=both.left[i]-onlySoft.left[i],hr=both.right[i]-onlySoft.right[i];
+          const double sl=onlySoft.left[i]-none.left[i],sr=onlySoft.right[i]-none.right[i];
+          if(hardOnset==0&&std::max(std::abs(hl),std::abs(hr))>1e-6)hardOnset=i;
+          if(softOnset==0&&std::max(std::abs(sl),std::abs(sr))>1e-6)softOnset=i;
+          hardSq+=hl*hl+hr*hr;softSq+=sl*sl+sr*sr;
+        }
+        const std::size_t w=2*(both.at(.090)-both.at(.069));
+        check(earlySplit<1e-9&&hardOnset>=both.at(.0694)&&hardOnset<=both.at(.0702)
+              &&softOnset>=both.at(.0694)&&softOnset<=both.at(.0702)
+              &&std::abs(static_cast<long long>(hardOnset)-static_cast<long long>(softOnset))<=24
+              &&std::sqrt(hardSq/w)>1e-4&&std::sqrt(softSq/w)>1e-4,
+              "same-sample chord release during 2nd fade keeps returns synchronized in both note-off orders");
+      }
+
+      // 1) Mixed-cohort same-sample note-offs (old 19 ms key from Fade #1 + soft 1 ms/9.6 ms key from Fade #2)
+      //    at Fade #2 boundary give identical deadlines regardless of MIDI order.
+      {
+        const auto runMixedCohortOrder=[&](bool softFirst,bool relOld,bool relSoft){
+          Controls c=bare();c.body=Body::concertGrand;c.mechanics=1.f;
+          b.start(c);piano.holdDamper(keyOf(48),true);piano.strike(keyOf(48),.7f);b.run(.04);
+          c.body=Body::parlorGrand;piano.setControls(c);b.run(.001); // .041 (+1 ms): 19 ms lag
+          const int kOld=keyOf(64),kSoft=keyOf(67);
+          piano.triggerKeyDown(kOld,.85f,1);piano.holdDamper(kOld,true);piano.strike(kOld,.85f,0.f,1);
+          b.run(.019); // .060: Fade #1 ends -> kOld held with 19 ms lag
+          c.body=Body::babyGrand;piano.setControls(c);b.run(.019); // .079: 1 ms before Fade #2 ends
+          piano.triggerKeyDown(kSoft,.05f,2);piano.holdDamper(kSoft,true);piano.strike(kSoft,.05f,0.f,2); // ~9.6 ms minDelay
+          b.run(.001); // .080: Fade #2 ends; release BOTH on .080 -> both must fire at .080 + .019 = .099
+          piano.holdDamper(kOld,false);piano.holdDamper(kSoft,false);
+          if(softFirst){
+            if(relSoft)piano.triggerKeyUp(kSoft,.50f,.001f,1.f,10,.5f);
+            if(relOld)piano.triggerKeyUp(kOld,.85f,.040f,1.f,11,.5f);
+          }else{
+            if(relOld)piano.triggerKeyUp(kOld,.85f,.040f,1.f,11,.5f);
+            if(relSoft)piano.triggerKeyUp(kSoft,.50f,.001f,1.f,10,.5f);
+          }
+          piano.holdDamper(keyOf(48),false);
+          b.run(.040);
+          return b.take;
+        };
+        const Take mcSoft=runMixedCohortOrder(true,true,true),mcOld=runMixedCohortOrder(false,true,true);
+        const Take mcOnlyOld=runMixedCohortOrder(true,true,false),mcOnlySoft=runMixedCohortOrder(true,false,true);
+        const Take mcNone=runMixedCohortOrder(true,false,false);
+        double orderDiff=0,earlyDiff=0,oldSq=0,softSq=0;
+        std::size_t oldOnset=0,softOnset=0;
+        for(std::size_t i=0;i<mcSoft.left.size();++i)
+          orderDiff=std::max({orderDiff,std::abs(double(mcSoft.left[i]-mcOld.left[i])),std::abs(double(mcSoft.right[i]-mcOld.right[i]))});
+        for(std::size_t i=mcSoft.at(.080);i<mcSoft.at(.098);++i)
+          earlyDiff=std::max({earlyDiff,std::abs(double(mcSoft.left[i]-mcNone.left[i])),std::abs(double(mcSoft.right[i]-mcNone.right[i]))});
+        for(std::size_t i=mcSoft.at(.098);i<mcSoft.at(.115);++i){
+          const double ol=mcSoft.left[i]-mcOnlySoft.left[i],orr=mcSoft.right[i]-mcOnlySoft.right[i];
+          const double sl=mcSoft.left[i]-mcOnlyOld.left[i],sr=mcSoft.right[i]-mcOnlyOld.right[i];
+          if(oldOnset==0&&std::max(std::abs(ol),std::abs(orr))>1e-6)oldOnset=i;
+          if(softOnset==0&&std::max(std::abs(sl),std::abs(sr))>1e-6)softOnset=i;
+          oldSq+=ol*ol+orr*orr;softSq+=sl*sl+sr*sr;
+        }
+        const std::size_t mcW=2*(mcSoft.at(.115)-mcSoft.at(.098));
+        check(orderDiff<1e-9&&earlyDiff<1e-9
+              &&oldOnset>=mcSoft.at(.0988)&&oldOnset<=mcSoft.at(.0996)
+              &&softOnset>=mcSoft.at(.0988)&&softOnset<=mcSoft.at(.0996)
+              &&std::sqrt(oldSq/mcW)>1e-4&&std::sqrt(softSq/mcW)>1e-4,
+              "mixed-cohort same-sample releases are MIDI-order invariant and both fire at the common deadline");
+      }
+
+      // 4) Note-ons straddling the fade boundary (kRep during fade, kLive after fade) preserve kRep-before-kLive
+      //    release order with zero overtaking when kRep is released first and kLive 5 ms later.
+      {
+        const auto runStraddlingChord=[&](bool relRep,bool relLive){
+          Controls c=bare();c.body=Body::concertGrand;c.mechanics=1.f;
+          b.start(c);piano.holdDamper(keyOf(48),true);piano.strike(keyOf(48),.7f);b.run(.04);
+          c.body=Body::parlorGrand;piano.setControls(c);b.run(.001); // .041 (+1 ms): fadeLag = 19 ms
+          const int kRep=keyOf(64),kLive=keyOf(67);
+          piano.triggerKeyDown(kRep,.85f,1);piano.holdDamper(kRep,true);piano.strike(kRep,.85f,0.f,1);
+          b.run(.020); // .061: Fade #1 ended at .060 -> press kLive right after fade
+          piano.triggerKeyDown(kLive,.85f,2);piano.holdDamper(kLive,true);piano.strike(kLive,.85f,0.f,2);
+          b.run(.002); // .063: release kRep first -> .082
+          piano.holdDamper(kRep,false);
+          if(relRep)piano.triggerKeyUp(kRep,.85f,.022f,1.f,10,.5f);
+          b.run(.005); // .068: release kLive 5 ms later -> .087
+          piano.holdDamper(kLive,false);
+          if(relLive)piano.triggerKeyUp(kLive,.85f,.007f,1.f,11,.5f);
+          piano.holdDamper(keyOf(48),false);
+          b.run(.040);
+          return b.take;
+        };
+        const Take stBoth=runStraddlingChord(true,true),stOnlyRep=runStraddlingChord(true,false),stNone=runStraddlingChord(false,false);
+        double stPre=0,stBetween=0,stRepSq=0,stLiveSq=0;
+        for(std::size_t i=stBoth.at(.063);i<stBoth.at(.0815);++i)
+          stPre=std::max({stPre,std::abs(double(stBoth.left[i]-stNone.left[i])),std::abs(double(stBoth.right[i]-stNone.right[i]))});
+        for(std::size_t i=stBoth.at(.082);i<stBoth.at(.0865);++i){
+          const double dl=stBoth.left[i]-stNone.left[i],dr=stBoth.right[i]-stNone.right[i];
+          stRepSq+=dl*dl+dr*dr;
+          stBetween=std::max({stBetween,std::abs(double(stBoth.left[i]-stOnlyRep.left[i])),std::abs(double(stBoth.right[i]-stOnlyRep.right[i]))});
+        }
+        for(std::size_t i=stBoth.at(.087);i<stBoth.at(.105);++i){
+          const double dl=stBoth.left[i]-stOnlyRep.left[i],dr=stBoth.right[i]-stOnlyRep.right[i];
+          stLiveSq+=dl*dl+dr*dr;
+        }
+        check(stPre<1e-9&&stBetween<1e-9
+              &&std::sqrt(stRepSq/(2*(stBoth.at(.0865)-stBoth.at(.082))))>1e-4
+              &&std::sqrt(stLiveSq/(2*(stBoth.at(.105)-stBoth.at(.087))))>1e-4,
+              "chord straddling fade boundary preserves kRep-before-kLive release order and 5 ms gap");
+      }
+
+      // 5) Shared key-down floor is established at finishBodyFade so releasing a soft held key 1 sample before vs after
+      //    the hard key's raw 2.4 ms deadline does not shift the already-scheduled hard key's return.
+      {
+        const auto runBoundarySoftMove=[&](int softReleaseSampleOffset,bool relHard){
+          Controls c=bare();c.body=Body::concertGrand;c.mechanics=1.f;
+          b.start(c);piano.holdDamper(keyOf(48),true);piano.strike(keyOf(48),.7f);b.run(.04);
+          c.body=Body::parlorGrand;piano.setControls(c);b.run(.019); // .059 (+19 ms)
+          const int kHard=keyOf(64),kSoft=keyOf(67);
+          piano.triggerKeyDown(kHard,.95f,1);piano.holdDamper(kHard,true);piano.strike(kHard,.95f,0.f,1);
+          piano.triggerKeyDown(kSoft,.05f,2);piano.holdDamper(kSoft,true);piano.strike(kSoft,.05f,0.f,2);
+          b.run(.001); // .060: fade ends -> shared lag already set to 9.625 ms (not 2.4 ms)
+          piano.holdDamper(kHard,false);
+          if(relHard)piano.triggerKeyUp(kHard,.95f,.001f,1.f,10,.5f); // hard @ .069625
+          std::array<float,64> l{},r{};
+          for(int s=0;s<softReleaseSampleOffset;++s){
+            piano.process(l.data(),r.data(),1);
+            b.take.left.push_back(l[0]);b.take.right.push_back(r[0]);
+          }
+          piano.holdDamper(kSoft,false);
+          piano.triggerKeyUp(kSoft,.50f,.003f,1.f,11,.5f);
+          piano.holdDamper(keyOf(48),false);
+          b.run(.040);
+          return b.take;
+        };
+        const Take bBoth=runBoundarySoftMove(114,true),bOnlySoft=runBoundarySoftMove(114,false);
+        const Take aBoth=runBoundarySoftMove(116,true),aOnlySoft=runBoundarySoftMove(116,false);
+        double hardPre=0,hardSq=0;
+        std::size_t bOnset=0,aOnset=0;
+        for(std::size_t i=bBoth.at(.060);i<bBoth.at(.0694);++i)
+          hardPre=std::max({hardPre,std::abs(double(bBoth.left[i]-bOnlySoft.left[i])),std::abs(double(bBoth.right[i]-bOnlySoft.right[i])),
+                            std::abs(double(aBoth.left[i]-aOnlySoft.left[i])),std::abs(double(aBoth.right[i]-aOnlySoft.right[i]))});
+        for(std::size_t i=bBoth.at(.060);i<bBoth.at(.085);++i){
+          const double bL=bBoth.left[i]-bOnlySoft.left[i],bR=bBoth.right[i]-bOnlySoft.right[i];
+          const double aL=aBoth.left[i]-aOnlySoft.left[i],aR=aBoth.right[i]-aOnlySoft.right[i];
+          if(bOnset==0&&std::max(std::abs(bL),std::abs(bR))>1e-6)bOnset=i;
+          if(aOnset==0&&std::max(std::abs(aL),std::abs(aR))>1e-6)aOnset=i;
+          hardSq+=bL*bL+bR*bR;
+        }
+        check(hardPre<1e-9&&bOnset>=bBoth.at(.0694)&&bOnset<=bBoth.at(.0702)&&bOnset==aOnset
+              &&std::sqrt(hardSq/(2*(bBoth.at(.085)-bBoth.at(.060))))>1e-4,
+              "shared fadeLag settled at replay prevents second note-off near 2.4 ms from shifting first key");
+      }
+
+      // 6) During a 2nd body switch with small existing lag (3 ms), releasing a newly tapped Fade #2 key at +2 ms
+      //    raises fadeLag immediately so an old key released at +3 ms still fires AFTER the new key instead of +6 ms.
+      {
+        const auto runFade2TapBeforeOld=[&](bool relNew,bool relOld){
+          Controls c=bare();c.body=Body::concertGrand;c.mechanics=1.f;
+          b.start(c);piano.holdDamper(keyOf(48),true);piano.strike(keyOf(48),.7f);b.run(.04);
+          c.body=Body::parlorGrand;piano.setControls(c);b.run(.017); // .057 (+17 ms): 3 ms lag
+          const int kOld=keyOf(64),kNew=keyOf(67);
+          piano.triggerKeyDown(kOld,.95f,1);piano.holdDamper(kOld,true);piano.strike(kOld,.95f,0.f,1);
+          b.run(.005); // .062: Fade #1 ended at .060 -> start Fade #2 [.062 .. .082]
+          c.body=Body::babyGrand;piano.setControls(c);
+          b.run(.001); // .063 (+1 ms into Fade #2): press kNew
+          piano.triggerKeyDown(kNew,.90f,2);piano.holdDamper(kNew,true);piano.strike(kNew,.90f,0.f,2);
+          b.run(.001); // .064 (+2 ms): release kNew -> finish=.082, downDelay~2.8 ms -> neededLag~20.8 ms -> fires ~.0848
+          piano.holdDamper(kNew,false);
+          if(relNew)piano.triggerKeyUp(kNew,.90f,.001f,1.f,10,.5f);
+          b.run(.001); // .065 (+3 ms): release kOld -> must wait for raised lag (~.0858, NOT .068!)
+          piano.holdDamper(kOld,false);
+          if(relOld)piano.triggerKeyUp(kOld,.95f,.025f,1.f,11,.5f);
+          piano.holdDamper(keyOf(48),false);
+          b.run(.040);
+          return b.take;
+        };
+        const Take f2Both=runFade2TapBeforeOld(true,true),f2OnlyNew=runFade2TapBeforeOld(true,false),f2None=runFade2TapBeforeOld(false,false);
+        double f2Pre=0,f2Between=0,f2NewSq=0,f2OldSq=0;
+        for(std::size_t i=f2Both.at(.065);i<f2Both.at(.084);++i)
+          f2Pre=std::max({f2Pre,std::abs(double(f2Both.left[i]-f2None.left[i])),std::abs(double(f2Both.right[i]-f2None.right[i]))});
+        for(std::size_t i=f2Both.at(.0845);i<f2Both.at(.0855);++i){
+          const double nl=f2Both.left[i]-f2None.left[i],nr=f2Both.right[i]-f2None.right[i];
+          f2NewSq+=nl*nl+nr*nr;
+          f2Between=std::max({f2Between,std::abs(double(f2Both.left[i]-f2OnlyNew.left[i])),std::abs(double(f2Both.right[i]-f2OnlyNew.right[i]))});
+        }
+        for(std::size_t i=f2Both.at(.0858);i<f2Both.at(.102);++i){
+          const double ol=f2Both.left[i]-f2OnlyNew.left[i],orr=f2Both.right[i]-f2OnlyNew.right[i];
+          f2OldSq+=ol*ol+orr*orr;
+        }
+        check(f2Pre<1e-9&&f2Between<1e-9
+              &&std::sqrt(f2NewSq/(2*(f2Both.at(.0855)-f2Both.at(.0845))))>1e-4
+              &&std::sqrt(f2OldSq/(2*(f2Both.at(.102)-f2Both.at(.0858))))>1e-4,
+              "later key-up during 2nd fade sees lag raised by earlier in-fade release without overtaking");
+      }
+
+      // 7) Live key struck while fadeLag=19 ms stays active keeps its 19 ms lag even if the last earlier queued
+      //    release drains between T-1 and T+1.
+      {
+        const auto runLiveDrainContinuous=[&](int relOffsetMs,bool relLive){
+          Controls c=bare();c.body=Body::concertGrand;c.mechanics=1.f;
+          b.start(c);piano.holdDamper(keyOf(48),true);piano.strike(keyOf(48),.7f);b.run(.04);
+          c.body=Body::parlorGrand;piano.setControls(c);b.run(.001); // .041 (+1 ms): fadeLag = 19 ms
+          const int kRep=keyOf(64),kLive=keyOf(67);
+          piano.triggerKeyDown(kRep,.85f,1);piano.holdDamper(kRep,true);piano.strike(kRep,.85f,0.f,1);
+          b.run(.020); // .061: Fade #1 ended at .060 -> release kRep at .061 -> sr[kRep] drains at T = .080
+          piano.holdDamper(kRep,false);piano.triggerKeyUp(kRep,.85f,.020f,1.f,10,.5f);
+          b.run(.004); // .065: strike live key kLive while fadeLag == 19 ms
+          piano.triggerKeyDown(kLive,.85f,2);piano.holdDamper(kLive,true);piano.strike(kLive,.85f,0.f,2);
+          b.run(.001*relOffsetMs); // relOffsetMs=14 -> .079 (T-1 ms); relOffsetMs=16 -> .081 (T+1 ms)
+          piano.holdDamper(kLive,false);
+          if(relLive)piano.triggerKeyUp(kLive,.85f,.015f,1.f,11,.5f);
+          piano.holdDamper(keyOf(48),false);
+          b.run(.040);
+          return b.take;
+        };
+        const Take dBefore=runLiveDrainContinuous(14,true),dBeforeNo=runLiveDrainContinuous(14,false);
+        const Take dAfter=runLiveDrainContinuous(16,true),dAfterNo=runLiveDrainContinuous(16,false);
+        std::size_t beforeOn=0,afterOn=0;
+        for(std::size_t i=dBefore.at(.078);i<dBefore.at(.115);++i)
+          if(beforeOn==0&&std::max(std::abs(double(dBefore.left[i]-dBeforeNo.left[i])),std::abs(double(dBefore.right[i]-dBeforeNo.right[i])))>1e-5)beforeOn=i;
+        for(std::size_t i=dAfter.at(.078);i<dAfter.at(.115);++i)
+          if(afterOn==0&&std::max(std::abs(double(dAfter.left[i]-dAfterNo.left[i])),std::abs(double(dAfter.right[i]-dAfterNo.right[i])))>1e-5)afterOn=i;
+        check(beforeOn>=dBefore.at(.0975)&&beforeOn<=dBefore.at(.0988)
+              &&afterOn>=dAfter.at(.0995)&&afterOn<=dAfter.at(.1008)
+              &&afterOn>beforeOn&&afterOn-beforeOn<120,
+              "live key pressed under active fadeLag keeps continuous lag after earlier queued return drains");
+      }
+
+      // 8) Same-sample note-offs during fade for pre-fade key A and in-fade key B (while fadeLag==0 initially)
+      //    route identically regardless of (A,B) vs (B,A) MIDI call order.
+      {
+        const auto runSameSampleOutAndIn=[&](bool aFirst,bool relA,bool relB){
+          Controls c=bare();c.body=Body::concertGrand;c.mechanics=1.f;
+          b.start(c);piano.holdDamper(keyOf(48),true);piano.strike(keyOf(48),.7f);
+          const int kA=keyOf(64),kB=keyOf(67);
+          piano.triggerKeyDown(kA,.85f,1);piano.holdDamper(kA,true);piano.strike(kA,.85f,0.f,1);
+          b.run(.04); // kA held before switch
+          c.body=Body::parlorGrand;piano.setControls(c);b.run(.005); // .045: strike kB in fade
+          piano.triggerKeyDown(kB,.85f,2);piano.holdDamper(kB,true);piano.strike(kB,.85f,0.f,2);
+          b.run(.005); // .050: release both at same sample (fadeLag was 0 at start of .050)
+          piano.holdDamper(kA,false);piano.holdDamper(kB,false);
+          if(aFirst){
+            if(relA)piano.triggerKeyUp(kA,.85f,.050f,1.f,10,.5f);
+            if(relB)piano.triggerKeyUp(kB,.85f,.005f,1.f,11,.5f);
+          }else{
+            if(relB)piano.triggerKeyUp(kB,.85f,.005f,1.f,11,.5f);
+            if(relA)piano.triggerKeyUp(kA,.85f,.050f,1.f,10,.5f);
+          }
+          piano.holdDamper(keyOf(48),false);
+          b.run(.045);
+          return b.take;
+        };
+        const Take ab=runSameSampleOutAndIn(true,true,true),ba=runSameSampleOutAndIn(false,true,true);
+        const Take onlyB=runSameSampleOutAndIn(true,false,true);
+        double ordDiff=0,outASq=0;
+        for(std::size_t i=0;i<ab.left.size();++i)
+          ordDiff=std::max({ordDiff,std::abs(double(ab.left[i]-ba.left[i])),std::abs(double(ab.right[i]-ba.right[i]))});
+        for(std::size_t i=ab.at(.050);i<ab.at(.059);++i){
+          const double dl=ab.left[i]-onlyB.left[i],dr=ab.right[i]-onlyB.right[i];
+          outASq+=dl*dl+dr*dr;
+        }
+        check(ordDiff<1e-9&&std::sqrt(outASq/(2*(ab.at(.059)-ab.at(.050))))>1e-4,
+              "same-sample fade note-offs for pre-fade A and in-fade B stay order-invariant");
+      }
+
+      // 9) Key tapped completely within Fade #2 (while held Fade #1 key kept fadeLag > 0) clears fadeTimingActive
+      //    at replay so subsequent unrelated live notes have zero leftover release lag once Fade #1/2 releases drain.
+      {
+        const auto runZeroLagAfterFullDrain=[&](bool relLive){
+          Controls c=bare();c.body=Body::concertGrand;c.mechanics=1.f;
+          b.start(c);piano.holdDamper(keyOf(48),true);piano.strike(keyOf(48),.7f);b.run(.04);
+          c.body=Body::parlorGrand;piano.setControls(c);b.run(.001); // .041 (+1 ms): fadeLag = 19 ms
+          const int kOld=keyOf(64),kTap=keyOf(67),kLive=keyOf(72);
+          piano.triggerKeyDown(kOld,.85f,1);piano.holdDamper(kOld,true);piano.strike(kOld,.85f,0.f,1);
+          b.run(.021); // .062: Fade #1 ended -> start Fade #2 [.062 .. .082]
+          c.body=Body::babyGrand;piano.setControls(c);
+          b.run(.002); // .064: tap kTap inside Fade #2 while fadeLag == 19 ms
+          piano.triggerKeyDown(kTap,.85f,2);piano.holdDamper(kTap,true);piano.strike(kTap,.85f,0.f,2);
+          b.run(.003); // .067: release both kTap (queued in Fade #2) and kOld -> both drain by ~.086
+          piano.holdDamper(kTap,false);piano.triggerKeyUp(kTap,.85f,.003f,1.f,10,.5f);
+          piano.holdDamper(kOld,false);piano.triggerKeyUp(kOld,.85f,.026f,1.f,11,.5f);
+          b.run(.043); // .110: all Fade #1 and Fade #2 notes and queued releases have long drained
+          piano.triggerKeyDown(kLive,.85f,3);piano.holdDamper(kLive,true);piano.strike(kLive,.85f,0.f,3);
+          b.run(.005); // .115: release live note -> must emit IMMEDIATELY (0 lag), not 19 ms later
+          piano.holdDamper(kLive,false);
+          if(relLive)piano.triggerKeyUp(kLive,.85f,.005f,1.f,12,.5f);
+          piano.holdDamper(keyOf(48),false);
+          b.run(.020);
+          return b.take;
+        };
+        const Take zRel=runZeroLagAfterFullDrain(true),zNoRel=runZeroLagAfterFullDrain(false);
+        double zImmediateSq=0;
+        for(std::size_t i=zRel.at(.115);i<zRel.at(.123);++i){
+          const double dl=zRel.left[i]-zNoRel.left[i],dr=zRel.right[i]-zNoRel.right[i];
+          zImmediateSq+=dl*dl+dr*dr;
+        }
+        check(std::sqrt(zImmediateSq/(2*(zRel.at(.123)-zRel.at(.115))))>1e-4,
+              "in-fade released key during 2nd switch clears fadeTimingActive so fadeLag resets after drain");
+      }
+
+      // 10) Cancelled soft tap followed by a hard restrike in the same fade does NOT pollute the replacement note's release lag.
+      {
+        const auto runCancelledTapLag=[&](bool relReplacement){
+          Controls c=bare();c.body=Body::concertGrand;c.mechanics=1.f;
+          b.start(c);piano.holdDamper(keyOf(48),true);piano.strike(keyOf(48),.7f);b.run(.04);
+          c.body=Body::parlorGrand;piano.setControls(c);b.run(.001); // .041
+          const int k=keyOf(76);
+          piano.triggerKeyDown(k,.05f,1);piano.holdDamper(k,true);piano.strike(k,.05f,0.f,1);
+          b.run(.001); // .042: soft tap released -> would have ~27.6 ms lag
+          piano.holdDamper(k,false);piano.triggerKeyUp(k,.05f,.001f,1.f,10,.5f);
+          b.run(.016); // .058 (+18 ms): hard restrike cancels the soft tap
+          piano.triggerKeyDown(k,.95f,2);piano.holdDamper(k,true);piano.strike(k,.95f,0.f,2);
+          b.run(.007); // .065 (fade ended at .060): release replacement note
+          piano.holdDamper(k,false);
+          if(relReplacement)piano.triggerKeyUp(k,.95f,.007f,1.f,11,.5f);
+          piano.holdDamper(keyOf(48),false);
+          b.run(.040);
+          return b.take;
+        };
+        const Take repOn=runCancelledTapLag(true),repOff=runCancelledTapLag(false);
+        std::size_t repOnset=0;double repSq=0;
+        for(std::size_t i=repOn.at(.065);i<repOn.at(.085);++i){
+          const double dl=repOn.left[i]-repOff.left[i],dr=repOn.right[i]-repOff.right[i];
+          if(repOnset==0&&std::max(std::abs(dl),std::abs(dr))>1e-5)repOnset=i;
+          repSq+=dl*dl+dr*dr;
+        }
+        check(repOnset>=repOn.at(.0668)&&repOnset<=repOn.at(.0692)
+              &&std::sqrt(repSq/(2*(repOn.at(.085)-repOn.at(.065))))>1e-4,
+              "cancelled soft tap does not leak 28 ms lag into replacement hard restrike release");
+      }
+
+      // 11) Pre-fade held key keeps continuous immediate release timing regardless of when tracked keys' fade queue drains.
+      {
+        const auto runPreFadeAcrossDrain=[&](int relOffsetMs,bool relPre){
+          Controls c=bare();c.body=Body::concertGrand;c.mechanics=1.f;
+          b.start(c);piano.holdDamper(keyOf(48),true);piano.strike(keyOf(48),.7f);
+          const int kPre=keyOf(60),kRep=keyOf(64);
+          b.run(.010);
+          piano.triggerKeyDown(kPre,.85f,1);piano.holdDamper(kPre,true);piano.strike(kPre,.85f,0.f,1);
+          b.run(.030); // .040
+          c.body=Body::parlorGrand;piano.setControls(c);b.run(.001); // .041: kRep sets 19 ms lag
+          piano.triggerKeyDown(kRep,.85f,2);piano.holdDamper(kRep,true);piano.strike(kRep,.85f,0.f,2);
+          b.run(.020); // .061: release kRep -> drains at T = .080
+          piano.holdDamper(kRep,false);piano.triggerKeyUp(kRep,.85f,.020f,1.f,10,.5f);
+          b.run(.001*relOffsetMs); // 18 -> .079 (T-1 ms), 20 -> .081 (T+1 ms)
+          piano.holdDamper(kPre,false);
+          if(relPre)piano.triggerKeyUp(kPre,.85f,.069f,1.f,11,.5f);
+          piano.holdDamper(keyOf(48),false);
+          b.run(.035);
+          return b.take;
+        };
+        const Take preB=runPreFadeAcrossDrain(18,true),preBNo=runPreFadeAcrossDrain(18,false);
+        const Take preA=runPreFadeAcrossDrain(20,true),preANo=runPreFadeAcrossDrain(20,false);
+        std::size_t onB=0,onA=0;
+        for(std::size_t i=preB.at(.0785);i<preB.at(.105);++i)
+          if(onB==0&&std::max(std::abs(double(preB.left[i]-preBNo.left[i])),std::abs(double(preB.right[i]-preBNo.right[i])))>1e-5)onB=i;
+        for(std::size_t i=preA.at(.0785);i<preA.at(.105);++i)
+          if(onA==0&&std::max(std::abs(double(preA.left[i]-preANo.left[i])),std::abs(double(preA.right[i]-preANo.right[i])))>1e-5)onA=i;
+        check(onB>=preB.at(.079)&&onB<=preB.at(.0805)
+              &&onA>=preA.at(.081)&&onA<=preA.at(.0825)
+              &&onA>onB&&onA-onB<144,
+              "pre-fade held key fires continuously across tracked fade-queue drain without 19 ms discontinuity");
+      }
+
+      // 12) Same-sample chord note-on order (A,B) vs (B,A) when A owns the sole scheduledRelease inherits identical lag.
+      {
+        const auto runChordNoteOnOrder=[&](bool aFirst,bool relB){
+          Controls c=bare();c.body=Body::concertGrand;c.mechanics=1.f;
+          b.start(c);piano.holdDamper(keyOf(48),true);piano.strike(keyOf(48),.7f);b.run(.04);
+          c.body=Body::parlorGrand;piano.setControls(c);b.run(.001); // .041: 19 ms lag
+          const int kA=keyOf(64),kB=keyOf(67);
+          piano.triggerKeyDown(kA,.85f,1);piano.holdDamper(kA,true);piano.strike(kA,.85f,0.f,1);
+          b.run(.020); // .061: release kA -> sole scheduledRelease at .080
+          piano.holdDamper(kA,false);piano.triggerKeyUp(kA,.85f,.020f,1.f,10,.5f);
+          b.run(.009); // .070 (before .080): re-strike kA and add kB in same sample
+          if(aFirst){
+            piano.triggerKeyDown(kA,.85f,2);piano.holdDamper(kA,true);piano.strike(kA,.85f,0.f,2);
+            piano.triggerKeyDown(kB,.85f,3);piano.holdDamper(kB,true);piano.strike(kB,.85f,0.f,3);
+          }else{
+            piano.triggerKeyDown(kB,.85f,3);piano.holdDamper(kB,true);piano.strike(kB,.85f,0.f,3);
+            piano.triggerKeyDown(kA,.85f,2);piano.holdDamper(kA,true);piano.strike(kA,.85f,0.f,2);
+          }
+          b.run(.005); // .075: release both -> should delay +19 ms to .094 in BOTH note-on orders
+          piano.holdDamper(kA,false);piano.holdDamper(kB,false);
+          piano.triggerKeyUp(kA,.85f,.005f,1.f,11,.5f);
+          if(relB)piano.triggerKeyUp(kB,.85f,.005f,1.f,12,.5f);
+          piano.holdDamper(keyOf(48),false);
+          b.run(.040);
+          return b.take;
+        };
+        const Take ab=runChordNoteOnOrder(true,true),abNoB=runChordNoteOnOrder(true,false);
+        const Take ba=runChordNoteOnOrder(false,true),baNoB=runChordNoteOnOrder(false,false);
+        double preAB=0,preBA=0,bSqAB=0,bSqBA=0;std::size_t onAB=0,onBA=0;
+        for(std::size_t i=ab.at(.075);i<ab.at(.0934);++i){
+          preAB=std::max({preAB,std::abs(double(ab.left[i]-abNoB.left[i])),std::abs(double(ab.right[i]-abNoB.right[i]))});
+          preBA=std::max({preBA,std::abs(double(ba.left[i]-baNoB.left[i])),std::abs(double(ba.right[i]-baNoB.right[i]))});
+        }
+        for(std::size_t i=ab.at(.075);i<ab.at(.105);++i){
+          const double dlA=ab.left[i]-abNoB.left[i],drA=ab.right[i]-abNoB.right[i];
+          const double dlB=ba.left[i]-baNoB.left[i],drB=ba.right[i]-baNoB.right[i];
+          if(onAB==0&&std::max(std::abs(dlA),std::abs(drA))>1e-5)onAB=i;
+          if(onBA==0&&std::max(std::abs(dlB),std::abs(drB))>1e-5)onBA=i;
+          bSqAB+=dlA*dlA+drA*drA;bSqBA+=dlB*dlB+drB*drB;
+        }
+        check(preAB<1e-9&&preBA<1e-9&&onAB==onBA&&onAB>=ab.at(.0935)&&onAB<=ab.at(.0948)
+              &&std::sqrt(bSqAB/(2*(ab.at(.105)-ab.at(.075))))>1e-4
+              &&std::sqrt(bSqBA/(2*(ba.at(.105)-ba.at(.075))))>1e-4,
+              "same-sample chord note-on order inherits identical fadeLag when clearing sole scheduled release");
+      }
+
+      // 13) Same-sample fadeOut note-offs (kTap,kOld) vs (kOld,kTap) followed by kTap cancellation
+      //     leave identical non-provisional deadlines for kOld on outgoing body.
+      {
+        const auto runProvisionalCancelOrder=[&](bool tapFirst,bool relOld){
+          Controls c=bare();c.body=Body::concertGrand;c.mechanics=1.f;
+          b.start(c);piano.holdDamper(keyOf(48),true);piano.strike(keyOf(48),.7f);b.run(.04);
+          c.body=Body::parlorGrand;piano.setControls(c);b.run(.017); // .057: fadeBaseLag = 3 ms
+          const int kOld=keyOf(64),kTap=keyOf(67);
+          piano.triggerKeyDown(kOld,.95f,1);piano.holdDamper(kOld,true);piano.strike(kOld,.95f,0.f,1);
+          b.run(.005); // .062: Fade #1 ended -> start Fade #2 [.062 .. .082]
+          c.body=Body::babyGrand;piano.setControls(c);
+          b.run(.001); // .063: soft kTap
+          piano.triggerKeyDown(kTap,.05f,2);piano.holdDamper(kTap,true);piano.strike(kTap,.05f,0.f,2);
+          b.run(.001); // .064: release both in either order
+          piano.holdDamper(kTap,false);piano.holdDamper(kOld,false);
+          if(tapFirst){
+            piano.triggerKeyUp(kTap,.05f,.001f,1.f,10,.5f);
+            if(relOld)piano.triggerKeyUp(kOld,.95f,.024f,1.f,11,.5f);
+          }else{
+            if(relOld)piano.triggerKeyUp(kOld,.95f,.024f,1.f,11,.5f);
+            piano.triggerKeyUp(kTap,.05f,.001f,1.f,10,.5f);
+          }
+          b.run(.0015); // .0655 (before .067): hard re-strike cancels kTap
+          piano.triggerKeyDown(kTap,.95f,3);piano.holdDamper(kTap,true);piano.strike(kTap,.95f,0.f,3);
+          piano.holdDamper(keyOf(48),false);
+          b.run(.035);
+          return b.take;
+        };
+        const Take toBoth=runProvisionalCancelOrder(true,true),otBoth=runProvisionalCancelOrder(false,true);
+        const Take otNoOld=runProvisionalCancelOrder(false,false);
+        double ordDiff=0,oldSq=0;std::size_t oldOnset=0;
+        for(std::size_t i=0;i<toBoth.left.size();++i)
+          ordDiff=std::max({ordDiff,std::abs(double(toBoth.left[i]-otBoth.left[i])),std::abs(double(toBoth.right[i]-otBoth.right[i]))});
+        for(std::size_t i=toBoth.at(.064);i<toBoth.at(.080);++i){
+          const double dl=toBoth.left[i]-otNoOld.left[i],dr=toBoth.right[i]-otNoOld.right[i];
+          if(oldOnset==0&&std::max(std::abs(dl),std::abs(dr))>1e-5)oldOnset=i;
+          oldSq+=dl*dl+dr*dr;
+        }
+        check(ordDiff<1e-9&&oldOnset>=toBoth.at(.0666)&&oldOnset<=toBoth.at(.0678)
+              &&std::sqrt(oldSq/(2*(toBoth.at(.080)-toBoth.at(.064))))>1e-4,
+              "provisional fadeOut lag cancellation leaves identical floor deadlines regardless of release order");
+      }
+
+      // 14) Held fade-replayed treble key keeps its fadeLag across 2 s natural idle sleep.
+      {
+        const auto runPostSleepRelease=[&](bool relE7,double& relAtSec){
+          Controls c=bare();c.body=Body::concertGrand;c.mechanics=1.f;
+          b.start(c);piano.holdDamper(keyOf(48),true);piano.strike(keyOf(48),.7f);b.run(.04);
+          c.body=Body::parlorGrand;piano.setControls(c);b.run(.001); // .041: 19 ms lag
+          const int kE7=keyOf(100);
+          piano.triggerKeyDown(kE7,.85f,1);piano.holdDamper(kE7,true);piano.strike(kE7,.85f,0.f,1);
+          b.run(.019); // .060: fade ended
+          piano.holdDamper(keyOf(48),false);
+          for(int s=0;s<48&&!piano.silent();++s)b.run(.25);
+          check(piano.silent(),"held treble E7 puts Piano to sleep before post-sleep release");
+          relAtSec=b.now();
+          piano.holdDamper(kE7,false);
+          if(relE7)piano.triggerKeyUp(kE7,.85f,static_cast<float>(relAtSec-.060),1.f,10,.5f);
+          b.run(.040);
+          return b.take;
+        };
+        double tRel1=0,tRel2=0;
+        const Take slOn=runPostSleepRelease(true,tRel1),slOff=runPostSleepRelease(false,tRel2);
+        std::size_t slOnset=0;double pre=0,postSq=0;
+        for(std::size_t i=slOn.at(tRel1);i<slOn.at(tRel1+.0185);++i)
+          pre=std::max({pre,std::abs(double(slOn.left[i]-slOff.left[i])),std::abs(double(slOn.right[i]-slOff.right[i]))});
+        for(std::size_t i=slOn.at(tRel1);i<slOn.at(tRel1+.035);++i){
+          const double dl=slOn.left[i]-slOff.left[i],dr=slOn.right[i]-slOff.right[i];
+          if(slOnset==0&&std::max(std::abs(dl),std::abs(dr))>1e-5)slOnset=i;
+          postSq+=dl*dl+dr*dr;
+        }
+        check(tRel1==tRel2&&pre<1e-9&&slOnset>=slOn.at(tRel1+.0185)&&slOnset<=slOn.at(tRel1+.0202)
+              &&std::sqrt(postSq/(2*(slOn.at(tRel1+.035)-slOn.at(tRel1))))>1e-4,
+              "held fade-replayed treble key preserves release lag across natural 2 s sleep");
+      }
+
+      // 2) Brief hard tap inside Fade #2 (64..65 ms) when an earlier Fade #1 note-off (62 ms) is queued at 89.6 ms
+      //    does not overtake the earlier return (~92.6 ms vs ~89.6 ms).
+      {
+        const auto runSecondSwitchTapOrder=[&](bool relTap){
+          Controls c=bare();c.body=Body::concertGrand;c.mechanics=1.f;
+          b.start(c);piano.holdDamper(keyOf(48),true);piano.strike(keyOf(48),.7f);b.run(.04);
+          c.body=Body::parlorGrand;piano.setControls(c);b.run(.001); // .041 (+1 ms): offset 19 ms
+          const int kSoft=keyOf(60),kHeld=keyOf(64),kTap=keyOf(69);
+          piano.triggerKeyDown(kSoft,.05f,1);piano.holdDamper(kSoft,true);piano.strike(kSoft,.05f,0.f,1);
+          piano.triggerKeyDown(kHeld,.85f,2);piano.holdDamper(kHeld,true);piano.strike(kHeld,.85f,0.f,2);
+          b.run(.001); // .042 (+2 ms): fadeLag -> 27.625 ms
+          piano.holdDamper(kSoft,false);piano.triggerKeyUp(kSoft,.50f,.001f,1.f,10,.5f);
+          b.run(.020); // .062: Fade #1 ended at .060; kHeld releases at .062 -> scheduled at .089625
+          piano.holdDamper(kHeld,false);piano.triggerKeyUp(kHeld,.85f,.021f,1.f,11,.5f);
+          b.run(.001); // .063: start Fade #2 [.063 .. .083]
+          c.body=Body::babyGrand;piano.setControls(c);
+          b.run(.001); // .064: tap kTap inside Fade #2
+          piano.triggerKeyDown(kTap,.95f,3);piano.holdDamper(kTap,true);piano.strike(kTap,.95f,0.f,3);
+          b.run(.001); // .065: release kTap inside Fade #2 -> must fire at .065 + .027625 = .092625 (after .089625)
+          piano.holdDamper(kTap,false);
+          if(relTap)piano.triggerKeyUp(kTap,.95f,.001f,1.f,12,.5f);
+          piano.holdDamper(keyOf(48),false);
+          b.run(.050);
+          return b.take;
+        };
+        const Take tapRel=runSecondSwitchTapOrder(true),tapNoRel=runSecondSwitchTapOrder(false);
+        double preOrderLeak=0,tapPostSq=0;
+        for(std::size_t i=tapRel.at(.083);i<tapRel.at(.0915);++i)
+          preOrderLeak=std::max({preOrderLeak,std::abs(double(tapRel.left[i]-tapNoRel.left[i])),std::abs(double(tapRel.right[i]-tapNoRel.right[i]))});
+        for(std::size_t i=tapRel.at(.0925);i<tapRel.at(.108);++i){
+          const double dl=tapRel.left[i]-tapNoRel.left[i],dr=tapRel.right[i]-tapNoRel.right[i];
+          tapPostSq+=dl*dl+dr*dr;
+        }
+        check(preOrderLeak<1e-9&&std::sqrt(tapPostSq/(2*(tapRel.at(.108)-tapRel.at(.0925))))>1e-4,
+              "in-fade tap during 2nd switch respects queued fadeLag instead of overtaking earlier return");
+      }
+
+      // 3) Two Fade #1 held keys retain their 27.6 ms lag across Fade #2 EVEN WITH an unrelated new strike in Fade #2.
+      {
+        const auto runHeldShiftWithFade2Strike=[&](bool relA,bool relB){
+          Controls c=bare();c.body=Body::concertGrand;c.mechanics=1.f;
+          b.start(c);piano.holdDamper(keyOf(48),true);piano.strike(keyOf(48),.7f);b.run(.04);
+          c.body=Body::parlorGrand;piano.setControls(c);b.run(.001); // .041 (+1 ms)
+          const int kSoft=keyOf(60),kA=keyOf(64),kB=keyOf(67),kUnrel=keyOf(72);
+          piano.triggerKeyDown(kSoft,.05f,1);piano.holdDamper(kSoft,true);piano.strike(kSoft,.05f,0.f,1);
+          piano.triggerKeyDown(kA,.85f,2);piano.holdDamper(kA,true);piano.strike(kA,.85f,0.f,2);
+          piano.triggerKeyDown(kB,.85f,3);piano.holdDamper(kB,true);piano.strike(kB,.85f,0.f,3);
+          b.run(.001); // .042: fadeLag -> 27.625 ms
+          piano.holdDamper(kSoft,false);piano.triggerKeyUp(kSoft,.50f,.001f,1.f,10,.5f);
+          b.run(.020); // .062: Fade #1 ended at .060
+          c.body=Body::babyGrand;piano.setControls(c);
+          b.run(.002); // .064: unrelated strike in Fade #2 [.062 .. .082]
+          piano.triggerKeyDown(kUnrel,.90f,4);piano.holdDamper(kUnrel,true);piano.strike(kUnrel,.90f,0.f,4);
+          b.run(.017); // .081: release A 1 ms before Fade #2 ends -> .081 + .027625 = .108625
+          piano.holdDamper(kA,false);
+          if(relA)piano.triggerKeyUp(kA,.85f,.040f,1.f,11,.5f);
+          b.run(.002); // .083: release B 1 ms after Fade #2 ends -> .083 + .027625 = .110625 (exact 2 ms gap)
+          piano.holdDamper(kB,false);
+          if(relB)piano.triggerKeyUp(kB,.85f,.042f,1.f,12,.5f);
+          piano.holdDamper(kUnrel,false);piano.holdDamper(keyOf(48),false);
+          b.run(.050);
+          return b.take;
+        };
+        const Take hsBoth=runHeldShiftWithFade2Strike(true,true),hsOnlyA=runHeldShiftWithFade2Strike(true,false),hsNone=runHeldShiftWithFade2Strike(false,false);
+        double hsPre=0,hsBetween=0,hsWinASq=0,hsWinBSq=0;
+        for(std::size_t i=hsBoth.at(.082);i<hsBoth.at(.1075);++i)
+          hsPre=std::max({hsPre,std::abs(double(hsBoth.left[i]-hsNone.left[i])),std::abs(double(hsBoth.right[i]-hsNone.right[i]))});
+        for(std::size_t i=hsBoth.at(.1085);i<hsBoth.at(.110);++i){
+          const double dl=hsBoth.left[i]-hsNone.left[i],dr=hsBoth.right[i]-hsNone.right[i];
+          hsWinASq+=dl*dl+dr*dr;
+          hsBetween=std::max({hsBetween,std::abs(double(hsBoth.left[i]-hsOnlyA.left[i])),std::abs(double(hsBoth.right[i]-hsOnlyA.right[i]))});
+        }
+        for(std::size_t i=hsBoth.at(.1105);i<hsBoth.at(.126);++i){
+          const double dl=hsBoth.left[i]-hsOnlyA.left[i],dr=hsBoth.right[i]-hsOnlyA.right[i];
+          hsWinBSq+=dl*dl+dr*dr;
+        }
+        check(hsPre<1e-9&&hsBetween<1e-9
+              &&std::sqrt(hsWinASq/(2*(hsBoth.at(.110)-hsBoth.at(.1085))))>1e-4
+              &&std::sqrt(hsWinBSq/(2*(hsBoth.at(.126)-hsBoth.at(.1105))))>1e-4,
+              "held keys keep soft replay shift across Fade #2 even when Fade #2 strikes another key");
+      }
+    }
+
+    // Release velocity applies continuously when the damper starts seating across the fade boundary (even Mechanics=0).
+    {
+      const auto runRelVelBoundary=[&](int relSample,float rv){
+        Controls c=bare();c.body=Body::concertGrand;c.mechanics=0.f;
+        b.start(c);piano.holdDamper(keyOf(48),true);piano.strike(keyOf(48),.7f);b.run(.04);
+        c.body=Body::parlorGrand;piano.setControls(c);
+        std::array<float,64> l{},r{};
+        int cur=0;
+        const auto stepTo=[&](int target){
+          while(cur<target){
+            const int n=std::min(64,target-cur);
+            piano.process(l.data(),r.data(),n);
+            b.take.left.insert(b.take.left.end(),l.begin(),l.begin()+n);
+            b.take.right.insert(b.take.right.end(),r.begin(),r.begin()+n);
+            cur+=n;
+          }
+        };
+        stepTo(48);
+        piano.triggerKeyDown(keyOf(60),.85f,1);piano.holdDamper(keyOf(60),true);piano.strike(keyOf(60),.85f,0.f,1);
+        stepTo(relSample);
+        piano.holdDamper(keyOf(60),false);piano.triggerKeyUp(keyOf(60),.85f,.019f,1.f,2,rv);
+        piano.holdDamper(keyOf(48),false);
+        b.run(.08);
+        return b.take;
+      };
+      const Take beforeFast=runRelVelBoundary(959,1.f),beforeSlow=runRelVelBoundary(959,0.f);
+      const Take afterFast=runRelVelBoundary(961,1.f),afterSlow=runRelVelBoundary(961,0.f);
+      check(beforeSlow.db(.070,.095)>beforeFast.db(.070,.095)+1.
+            &&afterSlow.db(.070,.095)>afterFast.db(.070,.095)+1.
+            &&std::abs(beforeFast.db(.070,.095)-afterFast.db(.070,.095))<0.5,
+            "release velocity applies immediately when damper seats across the fade boundary");
+    }
+
+    // Releasing a fade-deferred key 1 sample before vs 1 sample after the 20 ms fade boundary preserves
+    // keyDown-before-keyUp transient ordering and gives continuous decay without a 19 ms tap jump.
+    const auto runFadeBoundaryRelease=[&](int relSampleFromFadeStart,bool sendRelease){
+      Controls c=bare();c.body=Body::concertGrand;c.mechanics=.8f;
+      b.start(c);piano.holdDamper(keyOf(48),true);piano.strike(keyOf(48),.7f);b.run(.04);
+      c.body=Body::parlorGrand;piano.setControls(c);
+      std::array<float,64> l{},r{};
+      int cur=0;
+      const auto stepTo=[&](int target){
+        while(cur<target){
+          const int n=std::min(64,target-cur);
+          piano.process(l.data(),r.data(),n);
+          b.take.left.insert(b.take.left.end(),l.begin(),l.begin()+n);
+          b.take.right.insert(b.take.right.end(),r.begin(),r.begin()+n);
+          cur+=n;
+        }
+      };
+      stepTo(48); // +1 ms into 960-sample fade (keyDown impact at +3.2 ms -> .0632)
+      piano.triggerKeyDown(keyOf(76),.85f,1);piano.holdDamper(keyOf(76),true);piano.strike(keyOf(76),.85f,0.f,1);
+      stepTo(relSampleFromFadeStart);
+      piano.holdDamper(keyOf(76),false);
+      if(sendRelease)piano.triggerKeyUp(keyOf(76),.85f,.019f,1.f,2,.5f);
+      piano.holdDamper(keyOf(48),false);
+      b.run(.10);
+      return b.take;
+    };
+    const Take relBeforeEnd=runFadeBoundaryRelease(959,true),relAfterEnd=runFadeBoundaryRelease(961,true),relAfterNoUp=runFadeBoundaryRelease(961,false);
+    double boundaryOrderDiff=0,postRelBoundaryDiff=0;
+    for(std::size_t i=relAfterEnd.at(.060);i<relAfterEnd.at(.070);++i)
+      boundaryOrderDiff=std::max(boundaryOrderDiff,std::max(std::abs(double(relAfterEnd.left[i]-relAfterNoUp.left[i])),
+                                                            std::abs(double(relAfterEnd.right[i]-relAfterNoUp.right[i]))));
+    for(std::size_t i=relAfterEnd.at(.078);i<relAfterEnd.at(.105);++i){
+      const double dl=relAfterEnd.left[i]-relAfterNoUp.left[i],dr=relAfterEnd.right[i]-relAfterNoUp.right[i];
+      postRelBoundaryDiff+=dl*dl+dr*dr;
+    }
+    check(relBeforeEnd.finite()&&relAfterEnd.finite()&&boundaryOrderDiff<1e-9
+          &&std::sqrt(postRelBoundaryDiff/(2*(relAfterEnd.at(.105)-relAfterEnd.at(.078))))>1e-4
+          &&std::abs(relBeforeEnd.db(.08,.12)-relAfterEnd.db(.08,.12))<1.5,
+          "release across the 20 ms fade boundary preserves keyDown->keyUp order and continuous decay");
+
+    // Isolated pedal press during fade-out does not wake a quiet destination body.
+    {
+      Controls cs=bare();cs.body=Body::concertGrand;cs.sympathetic=.8f;cs.mechanics=0.f;
+      b.start(cs);piano.holdDamper(keyOf(48),true);piano.strike(keyOf(48),.7f);b.run(.04);
+      cs.body=Body::parlorGrand;piano.setControls(cs);b.run(.010);
+      piano.holdDamper(keyOf(48),false);piano.setPedal(1.f);
+      b.run(.020);
+      double tailPeak=0;
+      for(std::size_t i=b.take.at(.061);i<b.take.left.size();++i)
+        tailPeak=std::max(tailPeak,std::max(std::abs(double(b.take.left[i])),std::abs(double(b.take.right[i]))));
+      check(piano.silent()&&tailPeak<1e-9,
+            "isolated pedal press during body fade does not wake quiet destination body");
+    }
+
+    // Release of an earlier held key without a pending strike still sounds during a 2nd body switch.
+    const auto runSecondSwitchRelease=[&](bool sendRelease){
+      Controls c=bare();c.body=Body::concertGrand;c.mechanics=.8f;
+      b.start(c);piano.holdDamper(keyOf(55),true);piano.strike(keyOf(55),.7f);b.run(.03);
+      c.body=Body::parlorGrand;piano.setControls(c);b.run(.03);
+      piano.holdDamper(keyOf(60),true);piano.strike(keyOf(60),.7f);b.run(.01);
+      c.body=Body::babyGrand;piano.setControls(c);b.run(.004);
+      if(sendRelease)piano.triggerKeyUp(keyOf(55),.7f,.074f,1.f,3,.8f);
+      piano.holdDamper(keyOf(60),false);
+      b.run(.04);
+      return b.take;
+    };
+    const Take relOn=runSecondSwitchRelease(true),relOff=runSecondSwitchRelease(false);
+    double secondRelSq=0;
+    for(std::size_t i=relOn.at(.074);i<relOn.at(.090);++i){
+      const double dl=relOn.left[i]-relOff.left[i],dr=relOn.right[i]-relOff.right[i];
+      secondRelSq+=dl*dl+dr*dr;
+    }
+    check(std::sqrt(secondRelSq/(2*(relOn.at(.090)-relOn.at(.074))))>1e-4,
+          "release with no pending strike still fires on outgoing body during 2nd switch");
+
+    // Explicit damperContact=0 passed to Piano::triggerKeyUp during Upright->Concert fade keeps zero damper thump.
+    const auto runDirectZeroContact=[&](float contact){
+      Controls c=bare();c.body=Body::upright;c.mechanics=.8f;
+      b.start(c);
+      piano.holdDamper(keyOf(48),true);piano.strike(keyOf(48),.6f);b.run(.03);
+      c.body=Body::concertGrand;piano.setControls(c);b.run(.004);
+      piano.triggerKeyDown(keyOf(88),.85f,1);
+      b.run(.004);
+      piano.triggerKeyUp(keyOf(88),.85f,.004f,contact,2,.5f);
+      piano.holdDamper(keyOf(48),false);
+      b.run(.08);
+      return b.take;
+    };
+    const Take explicitZero=runDirectZeroContact(0.f),explicitFull=runDirectZeroContact(1.f);
+    double zeroVsFullSq=0;
+    for(std::size_t i=explicitZero.at(.050);i<explicitZero.at(.080);++i){
+      const double dl=explicitZero.left[i]-explicitFull.left[i],dr=explicitZero.right[i]-explicitFull.right[i];
+      zeroVsFullSq+=dl*dl+dr*dr;
+    }
+    check(explicitZero.finite()&&std::sqrt(zeroVsFullSq/(2*(explicitZero.at(.080)-explicitZero.at(.050))))>1e-4,
+          "explicit damperContact=0 keeps key-return only during Upright->Concert Grand fade");
+
+    // Held pedal value + clock survive body switch silence() so a subsequent small step measures real slow speed.
+    const auto postSwitchPedalDb=[&](bool fastStep){
+      Controls c=bare();c.body=Body::concertGrand;c.mechanics=1.f;
+      b.start(c);
+      piano.setPedal(.90f,1.f);
+      piano.holdDamper(keyOf(55),true);piano.strike(keyOf(55),.5f);b.run(.55);
+      piano.holdDamper(keyOf(55),false);
+      c.body=Body::babyGrand;piano.setControls(c);
+      if(fastStep){b.run(.018);piano.setPedal(.50f,1.f);b.run(.004);piano.setPedal(.94f,1.f);}
+      else{b.run(.022);piano.setPedal(.94f,1.f);}
+      const double tTrig=b.now();
+      piano.triggerPedal(true,1);
+      b.run(.05);
+      return b.take.db(tTrig,tTrig+.04);
+    };
+    const double slowPedalDb=postSwitchPedalDb(false),fastPedalDb=postSwitchPedalDb(true);
+    check(std::isfinite(slowPedalDb)&&std::isfinite(fastPedalDb)&&(fastPedalDb-slowPedalDb)>5.,
+          "post-switch pedal speed scales knock amplitude accurately from preserved clock and position");
   }
   std::cout<<"piano_model_failures="<<failures<<'\n';
   return failures?1:0;

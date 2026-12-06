@@ -136,7 +136,14 @@ struct Engine::Impl {
     const int key=note-21;
     for(const auto& owner:channels)if(owner.presses[key])return;
     const double held=static_cast<double>(clock-lastStrikeFrame[key])/sampleRate;
-    const float contact=key>=piano.firstUndampedKey()?0.f:piano.damperWeight(key);
+    const float contact=[&]{
+      for(const auto& owner:channels)if(owner.captured[key])return 0.f;
+      if(key<piano.firstUndampedKey())return piano.damperWeight(key);
+      const float s=std::min(sharedSustain(),static_cast<float>(pedalLift));
+      const double u=s<=.2f?0.:s>=.75f?1.:(s-.2)/.55;
+      const double on=1.-u;
+      return static_cast<float>(on*on);
+    }();
     piano.triggerKeyUp(key,lastStrikeVelocity[key],static_cast<float>(held),contact,nextChance(),releaseVelocity);
     if(!piano.silent())wake();
   }
@@ -224,6 +231,7 @@ void Engine::setParameters(const Parameters& input) noexcept {
   auto& p=*impl;auto& set=p.set;
   set=input;
   set.gain=bounded(input.gain,0,2);set.width=bounded(input.width);set.room=bounded(input.room);
+  set.dynamics=bounded(input.dynamics);
   // Wrappers combine their 400..480 Hz user range with host master tuning.
   set.tuning=bounded(input.tuning,300,600);set.mute=bounded(input.mute);
   set.sustain=bounded(input.sustain);set.sostenuto=bounded(input.sostenuto);set.soft=bounded(input.soft);
@@ -315,6 +323,7 @@ PedalState Engine::pedalState(int channel) const noexcept {
   return state;
 }
 int Engine::outputLatencySamples() const noexcept {return impl->output.DelaySamples();}
+bool Engine::silent() const noexcept {return impl->sleeping;}
 void Engine::setSteadyStrikesForMeasurement(bool enabled) noexcept {impl->steady=enabled;}
 void Engine::process(float* left,float* right,int frames) noexcept {process(left,right,nullptr,frames);}
 void Engine::process(float* left,float* right,float* const* mics,int frames) noexcept {

@@ -1630,16 +1630,121 @@ struct Piano::Impl {
   int fadeAt=0,fadeLength=0;
   Controls pendingControls{};
   struct PendingStrike {
-    bool struck=false,keyDown=false;
+    bool struck=false,keyDown=false,keyUp=false,awaitStrike=false;
     float velocity=0,soft=0,downVel=0,releaseVelocity=.5f;
-    std::uint32_t chance=0,downChance=0;
+    float upStrikeVel=0,upHeldSec=0,upDamperContact=0;
+    int refFadeAt=0,upFadeAt=0;
+    std::uint32_t chance=0,downChance=0,upChance=0;
   };
   PendingStrike pendingStrikes[keyCount]{};
   bool hasPendingStrikes=false;
+  struct PendingRelease {
+    bool active=false;
+    std::uint64_t at=0,minAt=0,releaseAt=0;
+    float strikeVel=0,heldSec=0,damperContact=0,releaseVel=.5f;
+    std::uint32_t chance=0;
+  };
+  PendingRelease scheduledReleases[keyCount]{};
+  int pendingReleaseCount=0;
+  bool fadeTimingActive[keyCount]{};
+  std::uint64_t fadeLag=0,fadeBaseLag=0;
+  float cachedMechanics=-1.f,cachedStrikeMechanicsGain=0.f;
+  void syncStrikeMechanicsGain() noexcept {
+    if(controls.mechanics!=cachedMechanics){
+      cachedMechanics=controls.mechanics;
+      cachedStrikeMechanicsGain=strikeMechanicsGain(controls.mechanics);
+    }
+  }
   void clearPendingStrikes() noexcept {
     if(!hasPendingStrikes)return;
     for(auto& ps:pendingStrikes)ps=PendingStrike{};
     hasPendingStrikes=false;
+  }
+  void clearFadeTiming() noexcept {
+    std::fill_n(fadeTimingActive,keyCount,false);
+    fadeLag=0;fadeBaseLag=0;
+  }
+  void maybeResetFadeLag() noexcept {
+    if(pendingReleaseCount!=0)return;
+    for(bool active:fadeTimingActive)if(active)return;
+    if(hasPendingStrikes)return;
+    fadeLag=0;fadeBaseLag=0;
+  }
+  void clearScheduledRelease(int key) noexcept {
+    if(scheduledReleases[key].active){scheduledReleases[key].active=false;--pendingReleaseCount;}
+    fadeTimingActive[key]=false;
+  }
+  void raiseFadeLag(std::uint64_t neededLag) noexcept {
+    if(neededLag<=fadeLag)return;
+    fadeLag=neededLag;
+    for(auto& sr:scheduledReleases)
+      if(sr.active){sr.at=std::max(sr.at,sr.releaseAt+fadeLag);sr.minAt=std::max(sr.minAt,sr.at);}
+  }
+  void recomputeFadeOutLag() noexcept {
+    std::uint64_t lag=fadeBaseLag;
+    const std::uint64_t finishClock=pedalClock+static_cast<std::uint64_t>(std::max(0,fadeLength-fadeAt));
+    const std::uint64_t fadeBaseClock=pedalClock>=static_cast<std::uint64_t>(fadeAt)
+        ?pedalClock-static_cast<std::uint64_t>(fadeAt):0;
+    for(int k=0;k<keyCount;++k){
+      const auto& ps=pendingStrikes[k];
+      if(!ps.keyUp||!(ps.struck||ps.keyDown))continue;
+      const std::uint64_t relClock=fadeBaseClock+static_cast<std::uint64_t>(ps.upFadeAt);
+      const std::uint64_t downDelay=ps.keyDown?static_cast<std::uint64_t>(keyDownDelaySamples(ps.downVel,sampleRate)):0;
+      const std::uint64_t floorAt=finishClock+downDelay+1;
+      if(floorAt>relClock)lag=std::max(lag,floorAt-relClock);
+    }
+    for(const auto& sr:scheduledReleases)
+      if(sr.active&&sr.minAt>sr.releaseAt)lag=std::max(lag,sr.minAt-sr.releaseAt);
+    fadeLag=lag;
+    for(auto& sr:scheduledReleases)
+      if(sr.active)sr.at=std::max(sr.minAt,sr.releaseAt+fadeLag);
+  }
+  void scheduleRelease(int key,std::uint64_t releaseClock,std::uint64_t floorClock,std::uint64_t targetClock,
+                       float strikeVel,float heldSec,float damperContact,std::uint32_t chance,float rv) noexcept {
+    auto& sr=scheduledReleases[key];
+    if(!sr.active){sr.active=true;++pendingReleaseCount;}
+    sr.releaseAt=releaseClock;sr.minAt=floorClock;sr.at=targetClock;sr.strikeVel=strikeVel;sr.heldSec=heldSec;
+    sr.damperContact=damperContact;sr.chance=chance;sr.releaseVel=rv;
+    if(controls.mechanics>0.f)wake();
+  }
+  static double actionSpread(std::uint32_t chance) noexcept {
+    if(!chance)return 1.;
+    double sum=0;
+    for(int k=0;k<4;++k){chance^=chance<<13;chance^=chance>>17;chance^=chance<<5;sum+=chance*(1./4294967296.)-.5;}
+    return std::pow(10.,(1.5*sum)/20.);
+  }
+  static int keyDownDelaySamples(double velocity,double sampleRate) noexcept {
+    return static_cast<int>(std::lround(mix(.010,.002,clamp(velocity,0.,1.))*sampleRate));
+  }
+  void emitKeyUp(int key,float strikeVelocity,float heldSeconds,float damperContact,
+                 std::uint32_t chance,float rv) noexcept {
+    if(!(controls.mechanics>0.f))return;
+    const double v=clamp(static_cast<double>(strikeVelocity),0.,1.);
+    const double dc=clamp(static_cast<double>(damperContact),0.,1.);
+    // 2 dB per second held (ln(10)/10 = 0.2302585).
+    const double fade=std::exp(-.2302585*clamp(static_cast<double>(heldSeconds),0.,8.));
+    const double m=controls.mechanics*actionSpread(chance);
+    const bool damped=dc>0.&&key<table->design.undamped;
+    int place;float share;placeOfKey(key,place,share);
+    const double releaseGain=mix(.65,1.35,rv);
+    const double velTrack=.20+.80*v*v;
+    const double rimImp=damped?-m*releaseGain*.0049*dc*velTrack*fade*sampleRate:0.;
+    const double keyRet=(.15+.85*v*v)*fade;
+    const double damperWeight=damped?dc*(1.-.45*clamp(key/66.,0.,1.))*velTrack*fade:0.;
+    const double airAmp=m*releaseGain*(.0336*keyRet+.0392*damperWeight)*(table->design.upright?1.1:1.);
+    const double thumpHz=damped?mix(95.,155.,clamp(key/66.,0.,1.)):220.;
+    const double woodHz=damped?mix(240.,480.,key/(keyCount-1.)):mix(460.,680.,key/(keyCount-1.));
+    const double feltHz=damped?1200.:2500.;
+    const std::uint32_t seed=chance^(static_cast<std::uint32_t>(key+1)*2246822519u)^0x9e3779b9u;
+    spawnAction(place,share,.20f,0,rimImp,thumpHz,woodHz,1.5,.9,feltHz,1.2,damped?.95:.75,airAmp,.008,seed);
+    if(damped){
+      const double liveRms=liveStringRms(voices[key]);
+      if(liveRms>1e-2){
+        const double u=key/(keyCount-1.);
+        const double brush=m*dc*mix(.75,1.25,rv)*clamp(liveRms/25.,0.,1.)*.063*(table->design.upright?1.1:1.);
+        spawnAction(place,share,.20f,0,0.,thumpHz,woodHz,1.5,.25,mix(650.,2200.,u),1.6,1.,brush,mix(.030,.012,u),seed^0x632be5abu);
+      }
+    }
   }
   // Each receiver path needs its own history: piano voicing precedes the
   // board, its radiation and reflections, and each microphone's nonlinear
@@ -1684,6 +1789,8 @@ struct Piano::Impl {
       for(auto& point:besideFilter)for(auto& stage:point){if(fastAbs(stage.z1)<still)stage.z1=0;if(fastAbs(stage.z2)<still)stage.z2=0;}
       for(auto& stage:lfHp){if(fastAbs(stage.z1)<still)stage.z1=0;if(fastAbs(stage.z2)<still)stage.z2=0;}
       for(auto& stage:lfLp){if(fastAbs(stage.z1)<still)stage.z1=0;if(fastAbs(stage.z2)<still)stage.z2=0;}
+      for(auto& bond:roomBondState)for(float& x:bond)if(fastAbsf(x)<still)x=0;
+      for(auto& top:roomTopState)for(float& x:top)if(fastAbsf(x)<still)x=0;
       roomTank.FlushTiny(still);
       for(float& x:earlyShelfIn)if(fastAbsf(x)<still)x=0;
       for(float& x:earlyShelfState)if(fastAbsf(x)<still)x=0;
@@ -1750,10 +1857,12 @@ struct Piano::Impl {
     share=static_cast<float>(at-place);
   }
   ActionBurst& claimAction() noexcept {
-    int best=0;
+    int best=-1;
     for(int i=0;i<actionSlots;++i){
       if(!actionPool[i].active)return actionPool[i];
-      if(actionPool[i].age>actionPool[best].age)best=i;
+      if(best<0||(actionPool[i].fired&&!actionPool[best].fired)
+         ||(actionPool[i].fired==actionPool[best].fired&&actionPool[i].age>actionPool[best].age))
+        best=i;
     }
     return actionPool[best];
   }
@@ -2329,7 +2438,7 @@ struct Piano::Impl {
     const int kPlace=std::min(points-2,static_cast<int>(placeAt));
     const float kShare=static_cast<float>(placeAt-kPlace);
     const double u=index/87.;
-    const float mStrike=strikeMechanicsGain(controls.mechanics);
+    const float mStrike=cachedStrikeMechanicsGain;
     // Allocate per-key flexural hammer-shank voice (220->520 Hz & 1.05->2.1 kHz).
     if(mStrike>0.f){
       c.shankSlot=index;
@@ -2529,13 +2638,15 @@ struct Piano::Impl {
               sumW+=wj;sumWV+=wj*V[j];
             }
             const double coeff=a*sumWV/(1+a*sumW);
-            double maxStep=0;
+            double maxStep=0;bool changed=false;
             for(int j=0;j<sCount;++j){
               const double dx=V[j]-coeff*invD[j];
-              x[j]=std::max(x[j]-dx,0.);
+              const double nextX=std::max(x[j]-dx,0.);
+              if(nextX!=x[j])changed=true;
+              x[j]=nextX;
               maxStep=std::max(maxStep,fastAbs(dx));
             }
-            if(maxStep<1e-12)break;
+            if(maxStep<1e-12||!changed)break;
           }
         }
         double totalForce=0,force[3]{};
@@ -2612,7 +2723,7 @@ struct Piano::Impl {
       if(departed||c.age>sampleRate*.08){
         c.active=false;
         if(departed){
-          const float mCatch=strikeMechanicsGain(controls.mechanics);
+          const float mCatch=cachedStrikeMechanicsGain;
           const Design& d=table->design;const double back=-c.velocity;
           const double delay=sampleRate*(d.catchSeconds+d.catchRun/back)*c.late;
           if(mCatch>0.f&&delay<=std::numeric_limits<int>::max()-s){
@@ -3716,9 +3827,14 @@ struct Piano::Impl {
     std::memset(own.bridge,0,sizeof(own.bridge));std::memset(own.nearEnd,0,sizeof(own.nearEnd));
     for(int j=0;j<contactSpan;++j)if(contacts[j].key==i){contacts[j].active=false;contacts[j].attackLeft=0;}
   }
-  void silence() noexcept {
+  void silence(bool resetFadeQueue=true) noexcept {
     std::fill_n(releaseVel,keyCount,.5f);
-    lastPedalVal=0.;pedalClock=lastPedalMoveSample=0;pedalSpeedScale=1.f;
+    if(resetFadeQueue){
+      clearFadeTiming();
+      for(auto& sr:scheduledReleases)sr.active=false;
+      pendingReleaseCount=0;
+    }
+    pedalSpeedScale=1.f;
     for(auto& v:voices){v.active=false;v.forcing=false;v.twoPole=false;v.sounding=0;v.damper=0;v.appliedDamper=-1;v.bloomLp=v.bloomEnv=v.bloomBandLp=v.bloomHpState=0;v.boltEnv=v.boltX1=v.boltX2=v.boltY1=v.boltY2=0;v.pluckMuteLeft=0;for(int m=0;m<maxLong;++m)v.longY1[m]=v.longY2[m]=0;
       std::memset(v.re,0,sizeof(v.re));std::memset(v.im,0,sizeof(v.im));std::memset(v.force,0,sizeof(v.force));}
     contactSpan=0;
@@ -3758,6 +3874,7 @@ struct Piano::Impl {
     rest();
   }
   void select() noexcept {
+    syncStrikeMechanicsGain();
     table=&tables[static_cast<int>(controls.body)];
     std::memset(attackVoicing,0,sizeof(attackVoicing));
     std::fill_n(hasAttack,keyCount,false);
@@ -3919,7 +4036,7 @@ struct Piano::Impl {
       if(ab.fired&&ab.env<still&&aSum<still){ab.active=false;continue;}
       sounding=true;
     }
-    if(airTail>0){airTail=std::max(0,airTail-chunk);sounding=true;}
+    if(airTail>0||pendingReleaseCount>0)sounding=true;
     if(outMoving){float furthest=0;
       for(int out=0;out<outs;++out){
         for(int part=0;part<2;++part)for(int k=0;k<modes;++k){
@@ -3988,10 +4105,11 @@ struct Piano::Impl {
       railRe=railIm=0;
       for(double& x:bridgeBack)x=0;
       for(int i=0;i<keyCount;++i){bankAwake[i]=false;bankEnergy[i]=0;}
+      std::memset(airRing,0,sizeof(airRing));airAt=0;airTail=0;airActive=false;
       rest();}
   }
   // `mics` as Piano::process has it, already at this chunk's first sample.
-  void renderChunk(float* left,float* right,float* const* mics,int frames) noexcept {
+  bool renderChunk(float* left,float* right,float* const* mics,int frames) noexcept {
     auto& mixRadiation=radiation[mainReceiver];
     bool mixHeard[micCount],stemHeard[micCount];
     int activeStems[micCount],stemCount=0;
@@ -4005,7 +4123,9 @@ struct Piano::Impl {
       stemHeard[m]=stem.computed[m]||(mics&&(mics[2*m]||mics[2*m+1]));
       if(stemHeard[m])activeStems[stemCount++]=m;
       if(mixRadiation.computed[m]&&!mixHeard[m]){
-        for(auto& c:mixRadiation.circuit[m])c.clear();
+        for(auto& c:mixRadiation.circuit[m])c.Clear();
+        std::fill_n(mixRadiation.roomBondState[m],3,0.f);
+        std::fill_n(mixRadiation.roomTopState[m],2,0.f);
         for(int ch=0;ch<2;++ch){
           const int out=2*m+ch;
           mixRadiation.earlyShelfIn[out]=0;mixRadiation.earlyShelfState[out]=0;
@@ -4217,7 +4337,7 @@ struct Piano::Impl {
     if(rimmed)for(int p=0;p<points;++p)for(int s=0;s<frames;++s)cased[s]+=caseSound*rim[p][s];
     // 16-slot hammer-shank flexural modes and deterministic felt-on-wire impact noise bursts.
     alignas(32) float airEmit[points][chunk]{};
-    bool hasAirEmit=false;
+    int lastAirEmit=-1;
     for(ShankVoice& sv:shankPool){
       if(!sv.active)continue;
       if(!rimmed){std::memset(rim,0,sizeof(rim));rimmed=true;}
@@ -4230,7 +4350,7 @@ struct Piano::Impl {
         if(y==0.f)continue;
         const float rY=sv.rimScale*y,aY=sv.airScale*y;
         rim[sv.place][s]+=a*rY;rim[sv.place+1][s]+=b*rY;cased[s]+=caseSound*rY;
-        airEmit[sv.place][s]+=a*aY;airEmit[sv.place+1][s]+=b*aY;hasAirEmit=true;
+        airEmit[sv.place][s]+=a*aY;airEmit[sv.place+1][s]+=b*aY;lastAirEmit=std::max(lastAirEmit,s);
       }
     }
     for(FeltBurst& fb:feltPool){
@@ -4248,7 +4368,7 @@ struct Piano::Impl {
             if(!rimmed){std::memset(rim,0,sizeof(rim));rimmed=true;}
             const float rY=fb.rimScale*y,aY=fb.airScale*y;
             rim[fb.place][s]+=a*rY;rim[fb.place+1][s]+=b*rY;cased[s]+=caseSound*rY;
-            airEmit[fb.place][s]+=a*aY;airEmit[fb.place+1][s]+=b*aY;hasAirEmit=true;
+            airEmit[fb.place][s]+=a*aY;airEmit[fb.place+1][s]+=b*aY;lastAirEmit=std::max(lastAirEmit,s);
           }
         }
       }
@@ -4278,10 +4398,10 @@ struct Piano::Impl {
           rim[ab.place+1][s]+=local*b*thump;
           cased[s]+=1.4f*thump;
           const float rimAir=4.e-4f*thump;
-          airEmit[ab.place][s]+=a*rimAir;airEmit[ab.place+1][s]+=b*rimAir;hasAirEmit=true;
+          airEmit[ab.place][s]+=a*rimAir;airEmit[ab.place+1][s]+=b*rimAir;lastAirEmit=std::max(lastAirEmit,s);
         }
         if(airY!=0.f){
-          airEmit[ab.place][s]+=a*airY;airEmit[ab.place+1][s]+=b*airY;hasAirEmit=true;
+          airEmit[ab.place][s]+=a*airY;airEmit[ab.place+1][s]+=b*airY;lastAirEmit=std::max(lastAirEmit,s);
         }
       }
     }
@@ -4294,7 +4414,7 @@ struct Piano::Impl {
         if(y!=0.f){
           const float spread=.1f*y;
           for(int p=2;p<=11;++p)airEmit[p][s]+=spread;
-          hasAirEmit=true;
+          lastAirEmit=std::max(lastAirEmit,s);
         }
       }
     }
@@ -4527,20 +4647,23 @@ struct Piano::Impl {
     }
     // Zero the whole ring, not just the delay line's length: its last
     // chunk's samples would otherwise wait there and sound when it wakes.
-    if(hasAirEmit)airTail=airSpan;
-    airActive=hasAirEmit||airTail>0;
-    if(airActive){
+    const bool runAir=(lastAirEmit>=0)||(airTail>0);
+    airActive=runAir;
+    if(runAir){
       const int first=std::min(frames,airSpan-airAt);
       for(int p=0;p<points;++p){
         std::copy_n(airEmit[p],first,airRing[p]+airAt);
         if(first<frames)std::copy_n(airEmit[p]+first,frames-first,airRing[p]);
       }
+      if(lastAirEmit>=0)airTail=std::max(0,airSpan-(frames-1-lastAirEmit));
+      else airTail=std::max(0,airTail-frames);
     }
     boardPressure(mixRadiation,0,micCount,struck,struckHf,answered,answeredHf,rim,rimmed,mixHeard,frames);
     for(int m=0;m<micCount;++m){
       sameBoard[m]=sameBoard[m]&&stemHeard[m]&&mixHeard[m]&&!stemDiverged[m];
       if(stemHeard[m]&&!sameBoard[m])boardPressure(radiation[m],m,m+1,stemStruck[m],stemStruckHf[m],answered,answeredHf,rim,rimmed,stemHeard,frames);
     }
+    airActive=airTail>0;
     float spreadKnock[chunk];
     constexpr float spreadCoeff=static_cast<float>(invPhi);
     for(int s=0;s<frames;++s){
@@ -4549,7 +4672,8 @@ struct Piano::Impl {
       for(int k=0;k<roomSpreads;++k){
         float* held=spreadLine[k];
         const float old=held[(pos-spreadDelay[k])&(spreadSize-1)],in=knock+spreadCoeff*old;
-        held[pos&(spreadSize-1)]=in;knock=old-spreadCoeff*in;}
+        float fb=in;if(fastAbsf(fb)<1e-18f)fb=0.f;
+        held[pos&(spreadSize-1)]=fb;knock=old-spreadCoeff*in;}
       spreadKnock[s]=knock;
     }
     diffuseBlock(mixRadiation,0,micCount,mixHeard,spreadKnock,frames);
@@ -4611,13 +4735,14 @@ struct Piano::Impl {
       std::fill_n(left,frames,0.f);std::fill_n(right,frames,0.f);
       if(mics)for(int c=0;c<2*micCount;++c)if(mics[c])std::fill_n(mics[c],frames,0.f);
       silence();
-      return;
+      return false;
     }
     lineAt+=frames;
     if(lineAt>=lineSpan)lineAt-=lineSpan;
     airAt+=frames;
     if(airAt>=airSpan)airAt-=airSpan;
     hfAt=(hfAt+frames)&(hfRingSize-1);
+    return true;
   }
   // When a solo and its stem have received identical forces since silence,
   // reuse the mix's board and room. Copy only this block's writes so a
@@ -5302,7 +5427,10 @@ void Piano::reset() noexcept {
   // Returning the wheel to centre while playing schedules the bank's retune
   // at the next chunk boundary. Silence clears that pending work.
   const bool doRetuneBank=p.bend!=0||p.retuneBank;
-  p.pedal=0;p.pedalSmooth=0;p.pedalKnown=false;for(bool& h:p.held)h=false;p.silence();
+  p.pedal=0;p.pedalSmooth=0;p.lastPedalVal=0.;p.pedalClock=0;p.lastPedalMoveSample=0;p.pedalKnown=false;
+  for(bool& h:p.held)h=false;
+  p.silence();
+  p.syncStrikeMechanicsGain();
   if(doRetuneBank){p.bend=0;p.tuneBank(true);}
 }
 void Piano::setControls(const Controls& input) noexcept {
@@ -5319,11 +5447,13 @@ void Piano::setControls(const Controls& input) noexcept {
   for(float& level:c.mic)level=clampf(level,0,2);
   if(p.fadeState==Impl::FadeState::fadeOut){p.pendingControls=c;return;}
   if(c.body!=old.body){
-    if(p.quiet){p.controls=c;p.fadeState=Impl::FadeState::idle;p.fadeAt=p.fadeLength=0;p.clearPendingStrikes();p.select();p.silence();return;}
+    if(p.quiet){p.controls=c;p.fadeState=Impl::FadeState::idle;p.fadeAt=p.fadeLength=0;p.clearPendingStrikes();p.select();p.silence(false);if(p.pendingReleaseCount>0&&c.mechanics>0.f)p.wake();return;}
     p.fadeLength=std::max(1,static_cast<int>(std::lround(.020*p.sampleRate)));
-    p.fadeAt=0;p.fadeState=Impl::FadeState::fadeOut;p.pendingControls=c;return;
+    p.fadeAt=0;p.fadeState=Impl::FadeState::fadeOut;p.pendingControls=c;p.clearPendingStrikes();
+    p.fadeBaseLag=p.fadeLag;return;
   }
   p.controls=c;
+  p.syncStrikeMechanicsGain();
   const Preparation oldEff=old.prepAmount>0.f?old.preparation:Preparation::none;
   const Preparation newEff=c.prepAmount>0.f?c.preparation:Preparation::none;
   const bool prepChanged=newEff!=oldEff||(newEff!=Preparation::none&&(c.prepAmount!=old.prepAmount||c.prepPosition!=old.prepPosition));
@@ -5344,13 +5474,19 @@ void Piano::setControls(const Controls& input) noexcept {
 void Piano::strike(int key,float velocity,float soft,std::uint32_t chance) noexcept {
   if(key<0||key>=keyCount||!(velocity>0))return;
   auto& p=*impl;
-  p.releaseVel[key]=.5f;
   if(p.fadeState==Impl::FadeState::fadeOut){
     auto& ps=p.pendingStrikes[key];
-    ps.struck=true;ps.velocity=velocity;ps.soft=soft;ps.chance=chance;ps.releaseVelocity=.5f;
+    if(ps.awaitStrike)ps.awaitStrike=false;else ps.refFadeAt=p.fadeAt;
+    ps.struck=true;ps.velocity=velocity;ps.soft=soft;ps.chance=chance;
+    ps.keyUp=false;ps.releaseVelocity=.5f;
     p.hasPendingStrikes=true;
+    p.clearScheduledRelease(key);
+    p.recomputeFadeOutLag();
     return;
   }
+  p.releaseVel[key]=.5f;
+  p.clearScheduledRelease(key);
+  if(p.fadeLag>0)p.fadeTimingActive[key]=true;
   Voice& v=p.voices[key];
   p.wake();
   // No previous blow of an idle voice is part of this key's own drive.
@@ -5413,7 +5549,9 @@ void Piano::strike(int key,float velocity,float soft,std::uint32_t chance) noexc
   p.setDrive(v,key,clampf(soft,0,1));
   p.startContact(key,clampf(velocity,0,1),clampf(soft,0,1),late,strength,chance);
 }
-void Piano::holdDamper(int key,bool held) noexcept {if(key>=0&&key<keyCount)impl->held[key]=held;}
+void Piano::holdDamper(int key,bool held) noexcept {
+  if(key>=0&&key<keyCount)impl->held[key]=held;
+}
 int Piano::firstUndampedKey() const noexcept {return impl->table->design.undamped;}
 float Piano::damperWeight(int key) const noexcept {
   return key>=0&&key<keyCount?impl->damperGoal(key,false):0.f;
@@ -5437,28 +5575,25 @@ void Piano::setPedal(float travel,float maxLift) noexcept {
   if(p.quiet&&p.pedalKnown&&p.controls.sympathetic>0&&(travel>p.pedal||wooshWake))p.wake();
   p.pedal=travel;p.pedalKnown=true;
 }
-namespace {
-double actionSpread(std::uint32_t chance) noexcept {
-  if(!chance)return 1.;
-  double sum=0;
-  for(int k=0;k<4;++k){chance^=chance<<13;chance^=chance>>17;chance^=chance<<5;sum+=chance*(1./4294967296.)-.5;}
-  return std::pow(10.,(1.5*sum)/20.);
-}
-}
 void Piano::triggerKeyDown(int key,float velocity,std::uint32_t chance) noexcept {
   auto& p=*impl;
-  if(key<0||key>=keyCount||!(velocity>0.f)||!(p.controls.mechanics>0.f))return;
+  if(key<0||key>=keyCount||!(velocity>0.f))return;
   if(p.fadeState==Impl::FadeState::fadeOut){
     auto& ps=p.pendingStrikes[key];
-    ps.keyDown=true;ps.downVel=velocity;ps.downChance=chance;
+    ps.keyDown=true;ps.awaitStrike=true;ps.refFadeAt=p.fadeAt;ps.downVel=velocity;ps.downChance=chance;ps.keyUp=false;
     p.hasPendingStrikes=true;
+    p.clearScheduledRelease(key);
+    p.recomputeFadeOutLag();
     return;
   }
+  p.clearScheduledRelease(key);
+  if(p.fadeLag>0)p.fadeTimingActive[key]=true;
+  if(!(p.controls.mechanics>0.f))return;
   const double v=clamp(static_cast<double>(velocity),0.,1.);
   const double u=key/(keyCount-1.);
-  const double m=p.controls.mechanics*actionSpread(chance);
+  const double m=p.controls.mechanics*Impl::actionSpread(chance);
   int place;float share;Impl::placeOfKey(key,place,share);
-  const int delay=static_cast<int>(std::lround(mix(.010,.002,v)*p.sampleRate));
+  const int delay=Impl::keyDownDelaySamples(v,p.sampleRate);
   const double rimImp=m*mix(1.,.55,u)*(.0022+.0055*v*v)*p.sampleRate;
   const double airAmp=m*(.024+.058*v*v)*(p.table->design.upright?1.1:1.);
   const std::uint32_t seed=chance^(static_cast<std::uint32_t>(key+1)*2654435761u)^0x1234567u;
@@ -5469,39 +5604,31 @@ void Piano::triggerKeyUp(int key,float strikeVelocity,float heldSeconds,float da
   if(key<0||key>=keyCount)return;
   const float rv=clampf(releaseVelocity,0,1);
   p.releaseVel[key]=rv;
-  if(p.pendingStrikes[key].struck)p.pendingStrikes[key].releaseVelocity=rv;
-  if(!(p.controls.mechanics>0.f))return;
-  const double v=clamp(static_cast<double>(strikeVelocity),0.,1.);
-  const double dc=clamp(static_cast<double>(damperContact),0.,1.);
-  // 2 dB per second held (ln(10)/10 = 0.2302585).
-  const double fade=std::exp(-.2302585*clamp(static_cast<double>(heldSeconds),0.,8.));
-  const double m=p.controls.mechanics*actionSpread(chance);
-  const bool damped=dc>0.&&key<p.table->design.undamped;
-  int place;float share;Impl::placeOfKey(key,place,share);
-  const double releaseGain=mix(.65,1.35,rv);
-  const double velTrack=.20+.80*v*v;
-  const double rimImp=damped?-m*releaseGain*.0049*dc*velTrack*fade*p.sampleRate:0.;
-  const double keyRet=(.15+.85*v*v)*fade;
-  const double damperWeight=damped?dc*(1.-.45*clamp(key/66.,0.,1.))*velTrack*fade:0.;
-  const double airAmp=m*releaseGain*(.0336*keyRet+.0392*damperWeight)*(p.table->design.upright?1.1:1.);
-  const double thumpHz=damped?mix(95.,155.,clamp(key/66.,0.,1.)):220.;
-  const double woodHz=damped?mix(240.,480.,key/(keyCount-1.)):mix(460.,680.,key/(keyCount-1.));
-  const double feltHz=damped?1200.:2500.;
-  const std::uint32_t seed=chance^(static_cast<std::uint32_t>(key+1)*2246822519u)^0x9e3779b9u;
-  p.spawnAction(place,share,.20f,0,rimImp,thumpHz,woodHz,1.5,.9,feltHz,1.2,damped?.95:.75,airAmp,.008,seed);
-  if(damped){
-    const double liveRms=Impl::liveStringRms(p.voices[key]);
-    if(liveRms>1e-2){
-      const double u=key/(keyCount-1.);
-      const double brush=m*dc*mix(.75,1.25,rv)*clamp(liveRms/25.,0.,1.)*.063*(p.table->design.upright?1.1:1.);
-      p.spawnAction(place,share,.20f,0,0.,thumpHz,woodHz,1.5,.25,mix(650.,2200.,u),1.6,1.,brush,mix(.030,.012,u),seed^0x632be5abu);
+  if(p.fadeState==Impl::FadeState::fadeOut){
+    auto& ps=p.pendingStrikes[key];
+    if(ps.struck||ps.keyDown){
+      ps.awaitStrike=false;ps.keyUp=true;ps.upStrikeVel=strikeVelocity;ps.upHeldSec=heldSeconds;
+      ps.upDamperContact=damperContact;ps.upChance=chance;ps.upFadeAt=p.fadeAt;ps.releaseVelocity=rv;
+      p.hasPendingStrikes=true;
+      p.recomputeFadeOutLag();
+      return;
     }
   }
+  const bool useFadeLag=p.fadeTimingActive[key];
+  p.fadeTimingActive[key]=false;
+  if(useFadeLag&&p.fadeLag>0){
+    const std::uint64_t floorLag=p.fadeState==Impl::FadeState::fadeOut?p.fadeBaseLag:p.fadeLag;
+    p.scheduleRelease(key,p.pedalClock,p.pedalClock+floorLag,p.pedalClock+p.fadeLag,
+                      strikeVelocity,heldSeconds,damperContact,chance,rv);
+    return;
+  }
+  p.maybeResetFadeLag();
+  p.emitKeyUp(key,strikeVelocity,heldSeconds,damperContact,chance,rv);
 }
 void Piano::triggerPedal(bool down,std::uint32_t chance) noexcept {
   auto& p=*impl;
   if(!(p.controls.mechanics>0.f))return;
-  const double m=p.controls.mechanics*p.pedalSpeedScale*actionSpread(chance);
+  const double m=p.controls.mechanics*p.pedalSpeedScale*Impl::actionSpread(chance);
   const double bodyScale=p.table->design.upright?.75:1.;
   const double rimImp=m*bodyScale*(down?.0066:-.0042)*p.sampleRate;
   const double airAmp=m*bodyScale*(down?.0135:.0105);
@@ -5523,38 +5650,93 @@ void Piano::process(float* left,float* right,float* const* mics,int frames) noex
   if(!left||!right||frames<=0)return;
   auto& p=*impl;
   const auto finishBodyFade=[&]() noexcept {
-    p.controls=p.pendingControls;p.select();p.silence();
+    const int fadeEnd=p.fadeAt;
+    const std::uint64_t fadeBaseClock=p.pedalClock>=static_cast<std::uint64_t>(fadeEnd)?p.pedalClock-static_cast<std::uint64_t>(fadeEnd):0;
+    p.controls=p.pendingControls;p.select();p.silence(false);
     p.fadeState=Impl::FadeState::idle;p.fadeAt=p.fadeLength=0;
     if(p.hasPendingStrikes){
+      const std::uint64_t inheritedLag=p.fadeLag;
       Impl::PendingStrike copy[keyCount];
       std::copy(std::begin(p.pendingStrikes),std::end(p.pendingStrikes),copy);
       p.clearPendingStrikes();
+      int minRefFadeAt=fadeEnd;
+      for(int k=0;k<keyCount;++k)if(copy[k].keyDown||copy[k].struck)minRefFadeAt=std::min(minRefFadeAt,copy[k].refFadeAt);
+      std::uint64_t neededLag=std::max(inheritedLag,static_cast<std::uint64_t>(std::max(0,fadeEnd-minRefFadeAt)));
       for(int k=0;k<keyCount;++k){
         if(copy[k].keyDown)triggerKeyDown(k,copy[k].downVel,copy[k].downChance);
         if(copy[k].struck){
           strike(k,copy[k].velocity,copy[k].soft,copy[k].chance);
           p.releaseVel[k]=copy[k].releaseVelocity;
         }
+        if(copy[k].keyDown||copy[k].struck){
+          const int downDelay=copy[k].keyDown?Impl::keyDownDelaySamples(copy[k].downVel,p.sampleRate):0;
+          const std::uint64_t minAt=p.pedalClock+static_cast<std::uint64_t>(downDelay+1);
+          const std::uint64_t relOrReplay=copy[k].keyUp?(fadeBaseClock+static_cast<std::uint64_t>(copy[k].upFadeAt)):p.pedalClock;
+          if(minAt>relOrReplay)neededLag=std::max(neededLag,minAt-relOrReplay);
+          p.fadeTimingActive[k]=!copy[k].keyUp;
+        }
       }
+      p.raiseFadeLag(neededLag);
+      for(int k=0;k<keyCount;++k){
+        if(!copy[k].keyUp)continue;
+        p.releaseVel[k]=copy[k].releaseVelocity;
+        const std::uint64_t relClock=fadeBaseClock+static_cast<std::uint64_t>(copy[k].upFadeAt);
+        const std::uint64_t target=relClock+p.fadeLag;
+        p.scheduleRelease(k,relClock,target,target,
+                          copy[k].upStrikeVel,copy[k].upHeldSec,copy[k].upDamperContact,copy[k].upChance,copy[k].releaseVelocity);
+      }
+      for(auto& sr:p.scheduledReleases)if(sr.active)sr.minAt=std::max(sr.minAt,sr.at);
+      p.maybeResetFadeLag();
     }
+    for(auto& sr:p.scheduledReleases)if(sr.active)sr.minAt=std::max(sr.minAt,sr.at);
+    p.fadeBaseLag=p.fadeLag;
+    p.maybeResetFadeLag();
   };
   for(int done=0;done<frames;){
+    int stepCap=frames-done;
+    if(p.pendingReleaseCount>0){
+      for(int k=0;k<keyCount;++k){
+        auto& sr=p.scheduledReleases[k];
+        if(!sr.active)continue;
+        if(sr.at<=p.pedalClock){
+          sr.active=false;--p.pendingReleaseCount;
+          p.emitKeyUp(k,sr.strikeVel,sr.heldSec,sr.damperContact,sr.chance,sr.releaseVel);
+        }else{
+          const std::uint64_t rem=sr.at-p.pedalClock;
+          if(rem<static_cast<std::uint64_t>(stepCap))stepCap=static_cast<int>(rem);
+        }
+      }
+      if(p.pendingReleaseCount==0)p.maybeResetFadeLag();
+    }
+    if(p.fadeLag>0&&p.pendingReleaseCount==0)p.maybeResetFadeLag();
     if(p.phase==0&&!p.quiet)p.boundary();
     if(p.quiet){
-      if(p.fadeState==Impl::FadeState::fadeOut)finishBodyFade();
-      if(p.quiet){
+      if(p.fadeState==Impl::FadeState::fadeOut){finishBodyFade();continue;}
+      if(p.quiet&&p.pendingReleaseCount==0){
         p.pedalClock+=static_cast<std::uint64_t>(frames-done);
         std::fill_n(left+done,frames-done,0.f);std::fill_n(right+done,frames-done,0.f);
         if(mics)for(int c=0;c<2*micCount;++c)if(mics[c])std::fill_n(mics[c]+done,frames-done,0.f);
         return;
       }
+      if(p.quiet){
+        p.pedalClock+=static_cast<std::uint64_t>(stepCap);
+        std::fill_n(left+done,stepCap,0.f);std::fill_n(right+done,stepCap,0.f);
+        if(mics)for(int c=0;c<2*micCount;++c)if(mics[c])std::fill_n(mics[c]+done,stepCap,0.f);
+        done+=stepCap;
+        continue;
+      }
     }
-    int n=std::min(chunk-p.phase,frames-done);
+    int n=std::min(chunk-p.phase,std::min(stepCap,frames-done));
     if(p.fadeState==Impl::FadeState::fadeOut)n=std::min(n,std::max(1,p.fadeLength-p.fadeAt));
     float* at[2*micCount]{};
     if(mics)for(int c=0;c<2*micCount;++c)at[c]=mics[c]?mics[c]+done:nullptr;
     p.pedalClock+=static_cast<std::uint64_t>(n);
-    p.renderChunk(left+done,right+done,mics?at:nullptr,n);
+    const bool ok=p.renderChunk(left+done,right+done,mics?at:nullptr,n);
+    if(!ok){
+      done+=n;p.phase=0;
+      if(p.fadeState==Impl::FadeState::fadeOut){p.fadeAt+=n;if(p.fadeAt>=p.fadeLength)finishBodyFade();}
+      continue;
+    }
     if(p.fadeState==Impl::FadeState::fadeOut){
       const int len=std::max(1,p.fadeLength);
       for(int s=0;s<n;++s){
@@ -5569,7 +5751,7 @@ void Piano::process(float* left,float* right,float* const* mics,int frames) noex
     if(p.fadeState==Impl::FadeState::fadeOut&&p.fadeAt>=p.fadeLength)finishBodyFade();
   }
 }
-bool Piano::silent() const noexcept {return impl->quiet;}
+bool Piano::silent() const noexcept {return impl->quiet&&impl->pendingReleaseCount==0;}
 Body Piano::soundingBody() const noexcept {return impl->controls.body;}
 int Piano::fadeRemaining() const noexcept {
   const auto& p=*impl;
@@ -5602,7 +5784,9 @@ void Piano::pullKey(int key,float gain,float onsetRatio) noexcept {
   impl->pullAttackChange[key]=gain>=0?gain*(onsetRatio-1):0;
 }
 Piano::KeyReport Piano::report(Body body,int key) const noexcept {
-  const KeyData& k=impl->tables[static_cast<int>(body)].keys[std::max(0,std::min(keyCount-1,key))];
+  const int b=static_cast<int>(body);
+  const int bi=(b>=0&&b<bodyCount)?b:0;
+  const KeyData& k=impl->tables[bi].keys[std::max(0,std::min(keyCount-1,key))];
   return {k.strings,k.partials,k.hertz,k.length,k.tension,k.inharmonicity,k.stretchCents,k.hammerMass};
 }
 }}

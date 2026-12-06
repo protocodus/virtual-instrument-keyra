@@ -47,6 +47,7 @@ public:
 
 private:
     static float input(double value) noexcept {
+        if (!(value == value)) return 0.f;
         return static_cast<float>(std::clamp(.5 * value, -4., 4.));
     }
 
@@ -82,7 +83,7 @@ private:
 
     Stage primary_;
     std::array<Frame, 2 * maxBlock> delay_{};
-    std::array<double, 4> blockGains_{};
+    std::array<double, 4> blockGains_{1., 1., 1., 1.};
     int blockSize_ = 1, sampleIndex_ = 0, blockIndex_ = 0, phase_ = 0;
     float blockPeak_ = 0.f;
     double phaseScale_ = 1., startGain_ = 1., endGain_ = 1.;

@@ -1017,6 +1017,137 @@ int main(){
     b.run(.08);
     check(b.take.db(tHit+.025,b.now())>-40,"note triggered during Engine 20 ms Body fade survives onto new Body");
   }
+  {
+    // Commit 1 regressions: dynamics parameter sanitization and exact Mechanics exponent.
+    const double exactExp=std::log(static_cast<double>(keyra::defaultMechanicsGain)/keyra::maximumMechanicsGain)
+                          /std::log(static_cast<double>(keyra::defaultMechanicsPosition));
+    check(std::abs(keyra::mechanicsControlDetail::exponent()-exactExp)<1e-15,
+          "MechanicsControl constexpr exponent matches exact log ratio");
+    const auto renderWithDynamics=[](float dyn){
+      keyra::Engine eng(48000);
+      auto p=strings();p.dynamics=dyn;
+      eng.setParameters(p);
+      eng.setSteadyStrikesForMeasurement(false);
+      eng.noteOn(60,.8f);
+      std::vector<float> out(4096*2);
+      std::vector<float> l(4096),r(4096);
+      eng.process(l.data(),r.data(),4096);
+      for(int i=0;i<4096;++i){out[2*i]=l[i];out[2*i+1]=r[i];}
+      return out;
+    };
+    const auto refZero=renderWithDynamics(0.f);
+    const auto badThird=renderWithDynamics(-1.f/3.f);
+    const auto badNan=renderWithDynamics(std::numeric_limits<float>::quiet_NaN());
+    check(badThird==refZero&&badNan==refZero,"invalid dynamics clamps to 0 instead of diverging or NaN-collapsing");
+
+    // Engine Upright -> Concert Grand mid-fade tap+release on MIDI 88 supplies destination damper contact
+    // (note 48 stays held throughout so no other release contaminates MIDI 88's damper thump isolation).
+    const auto engineMechOnly88=[&](float sustainPedal){
+      const auto runOne=[&](float mech){
+        auto p=strings();p.body=keyra::model::Body::upright;p.mechanics=mech;p.sustain=sustainPedal;
+        b.start(p);e.noteOn(48,.6f);b.run(.03);
+        p.body=keyra::model::Body::concertGrand;e.setParameters(p);b.run(.004);
+        e.noteOn(88,.85f);b.run(.004);
+        e.noteOff(88,.5f);
+        b.run(.08);
+        e.noteOff(48,.5f);
+        return b.take;
+      };
+      Take on=runOne(.8f),off=runOne(0.f);
+      for(std::size_t i=0;i<on.audio.size();++i)on.audio[i]-=off.audio[i];
+      return on;
+    };
+    const Take engU2gUp=engineMechOnly88(0.f),engU2gPedal=engineMechOnly88(.9f);
+    double engDamp88Sq=0;
+    const std::size_t u2gA=engU2gUp.at(.054),u2gB=engU2gUp.at(.090);
+    for(std::size_t i=2*u2gA;i<2*u2gB;++i){
+      const double d=engU2gUp.audio[i]-engU2gPedal.audio[i];
+      engDamp88Sq+=d*d;
+    }
+    check(std::sqrt(engDamp88Sq/static_cast<double>(2*(u2gB-u2gA)))>1e-4,
+          "Engine Upright->Concert Grand fade captures destination damper contact on MIDI 88");
+
+    // Sostenuto capture during an Upright -> Concert Grand fade suppresses the undamped-key fallback damper thump on MIDI 88.
+    const auto engineSostCaptured88Mech=[&](bool captureSost,float sustainPedal){
+      const auto runOne=[&](float mech){
+        auto p=strings();p.body=keyra::model::Body::upright;p.mechanics=mech;p.sympathetic=0.f;p.sustain=sustainPedal;
+        b.start(p);e.noteOn(48,.6f);b.run(.03);
+        p.body=keyra::model::Body::concertGrand;e.setParameters(p);b.run(.004);
+        e.noteOn(88,.85f);
+        b.run(.002);
+        if(captureSost)e.controlChange(66,127); // sostenuto captures MIDI 88 while held
+        b.run(.002);
+        e.noteOff(88,.5f); // MIDI 88 is undamped on outgoing Upright: captured[] must bypass pedal fallback -> contact=0
+        b.run(.08);
+        e.controlChange(66,0);e.noteOff(48,.5f);
+        return b.take;
+      };
+      Take on=runOne(.8f),off=runOne(0.f);
+      for(std::size_t i=0;i<on.audio.size();++i)on.audio[i]-=off.audio[i];
+      return on;
+    };
+    const Take sost88Cap=engineSostCaptured88Mech(true,0.f),sost88RefZero=engineSostCaptured88Mech(true,.9f),sost88Uncap=engineSostCaptured88Mech(false,0.f);
+    double sostDiffMax=0,sostUncapSq=0;
+    for(std::size_t i=2*sost88Cap.at(.050);i<sost88Cap.audio.size();++i){
+      sostDiffMax=std::max(sostDiffMax,std::abs(double(sost88Cap.audio[i]-sost88RefZero.audio[i])));
+      const double u=sost88Cap.audio[i]-sost88Uncap.audio[i];
+      sostUncapSq+=u*u;
+    }
+    check(sostDiffMax<1e-6&&std::sqrt(sostUncapSq/static_cast<double>(sost88Cap.audio.size()-2*sost88Cap.at(.050)))>1e-4,
+          "Engine sostenuto capture on MIDI 88 suppresses Upright->Concert Grand damper contact fallback");
+
+    // Held fade-replayed key released after Engine sleeps wakes Engine normally and respects gain=0.
+    const auto engineSleepAfterFadeRelease=[&](float releaseGain){
+      auto p=strings();p.body=keyra::model::Body::concertGrand;p.mechanics=1.f;p.roomHeard=false;p.sympathetic=0.f;
+      b.start(p);e.noteOn(48,.7f);b.run(.03);
+      p.body=keyra::model::Body::parlorGrand;e.setParameters(p);b.run(.001);
+      e.noteOn(100,.85f);b.run(.004);e.noteOff(48,.5f);
+      for(int s=0;s<48&&!e.silent();++s)b.run(.25);
+      check(e.silent(),"held E7 falls silent and puts Engine to sleep before post-sleep release");
+      p.gain=releaseGain;e.setParameters(p);
+      b.run(.05);
+      e.noteOff(100,.5f);
+      const std::size_t relSampleOffset=b.take.audio.size();
+      b.run(.15);
+      float peak=0.f;
+      for(std::size_t i=relSampleOffset;i<b.take.audio.size();++i)
+        peak=std::max(peak,std::abs(b.take.audio[i]));
+      return peak;
+    };
+    const float sleepRel0=engineSleepAfterFadeRelease(0.f),sleepRel1=engineSleepAfterFadeRelease(1.f);
+    check(sleepRel0==0.f&&sleepRel1>1e-4f,
+          "held fade-replayed key released after Engine sleep obeys gain=0 and wakes output stage");
+
+    // Releasing MIDI 88 on Upright before a Concert Grand switch retains pedal damper contact for the destination.
+    const auto upright88DeferredToGrand=[&](float sustainPedal){
+      const auto runOne=[&](float mech){
+        auto p=strings();p.body=keyra::model::Body::concertGrand;p.mechanics=mech;p.sympathetic=0.f;p.sustain=sustainPedal;
+        b.start(p);e.noteOn(48,.6f);b.run(.03);
+        p.body=keyra::model::Body::upright;e.setParameters(p);b.run(.001); // .031 (+1 ms): offset = 19 ms
+        e.noteOn(60,.05f);b.run(.001);e.noteOff(60,.5f); // .032: soft key queues fadeReplayShift ~ 8.6 ms
+        e.noteOn(88,.85f);
+        b.run(.020); // .052: Fade #1 ended on Upright; MIDI 88 is undamped on Upright
+        e.noteOff(88,.5f); // queued ~ .052 + .019 + .0086 = .0796
+        b.run(.001); // .053: switch back to Concert Grand [.053 .. .073] (MIDI 88 HAS a damper on Concert Grand)
+        p.body=keyra::model::Body::concertGrand;e.setParameters(p);
+        b.run(.055);
+        e.noteOff(48,.5f);
+        return b.take;
+      };
+      Take on=runOne(.8f),off=runOne(0.f);
+      for(std::size_t i=0;i<on.audio.size();++i)on.audio[i]-=off.audio[i];
+      return on;
+    };
+    const Take u88Up=upright88DeferredToGrand(0.f),u88Ped=upright88DeferredToGrand(.9f);
+    double u88DiffSq=0;
+    const std::size_t u88A=u88Up.at(.078),u88B=u88Up.at(.102);
+    for(std::size_t i=2*u88A;i<2*u88B;++i){
+      const double d=u88Up.audio[i]-u88Ped.audio[i];
+      u88DiffSq+=d*d;
+    }
+    check(std::sqrt(u88DiffSq/static_cast<double>(2*(u88B-u88A)))>1e-4,
+          "Engine MIDI 88 deferred release on Upright retains pedal contact for Concert Grand switch");
+  }
   std::cout<<"engine_failures="<<failures<<" live_allocations="<<allocations<<'\n';
   return failures?1:0;
 }

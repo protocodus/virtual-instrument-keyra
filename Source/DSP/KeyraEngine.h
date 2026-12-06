@@ -82,6 +82,7 @@ public:
   // Total look-ahead of the piano output stage at the prepared rate.
   // Front ends report this frame count to the host.
   int outputLatencySamples() const noexcept;
+  [[nodiscard]] bool silent() const noexcept;
   // Offline measurement: every strike at exactly the velocity it is given,
   // where strikes otherwise vary a little as a player's do. Absent from
   // product UIs.

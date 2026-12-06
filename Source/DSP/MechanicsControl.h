@@ -8,9 +8,10 @@ inline constexpr float maximumMechanicsGain=2.f;
 inline constexpr float defaultMechanicsPosition=.4f;
 
 namespace mechanicsControlDetail {
-inline double exponent() noexcept {
-  return std::log(static_cast<double>(defaultMechanicsGain)/maximumMechanicsGain)
-       / std::log(static_cast<double>(defaultMechanicsPosition));
+// std::log(double(defaultMechanicsGain) / maximumMechanicsGain) / std::log(double(defaultMechanicsPosition))
+inline constexpr double kExponent=2.6586720322740836;
+inline constexpr double exponent() noexcept {
+  return kExponent;
 }
 }
 

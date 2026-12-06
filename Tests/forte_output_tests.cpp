@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <vector>
 
@@ -82,6 +83,22 @@ static void verify(double rate) {
     piano.Reset();
     for (int i = 0; i < latency + window; ++i)
         require(piano.Process(0., 0.) == Frame{}, "reset retained previous audio");
+
+    // Single-channel NaN must map to zero cleanly without poisoning the other channel or subsequent frames.
+    const double nanVal = std::numeric_limits<double>::quiet_NaN();
+    for (int i = 0; i <= latency; ++i) {
+        const Frame frame = (i == 0) ? piano.Process(nanVal, 0.125)
+                          : (i == 1) ? piano.Process(0.25, -nanVal)
+                                     : piano.Process(0., 0.);
+        require(std::isfinite(frame[0]) && std::isfinite(frame[1]),
+                "NaN input poisoned ForteOutput state");
+        if (i == latency)
+            require(frame[0] == 0.f && frame[1] == 0.125f,
+                    "single-channel NaN did not map to zero while preserving the finite channel");
+    }
+    const Frame next = piano.Process(0., 0.);
+    require(next[0] == 0.25f && next[1] == 0.f,
+            "finite frame after single-channel NaN altered");
 }
 
 int main() {

@@ -33,7 +33,8 @@ struct Four {
     typedef std::int32_t I4 __attribute__((vector_size(16)));
     U4 u,mask;
     __builtin_memcpy(&u,&x.v,sizeof(u));
-    const I4 keep=(u&0x7fffffffu)>0x219392efu; // |x| > 1e-18f
+    const U4 mag=u&0x7fffffffu;
+    const I4 keep=(mag>0x219392efu)&(mag<=0x7f800000u); // |x| > 1e-18f and not NaN (keeps +-Inf, matches scalar)
     __builtin_memcpy(&mask,&keep,sizeof(mask));
     u&=mask;
     Four out;
