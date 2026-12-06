@@ -2037,6 +2037,8 @@ is written independently of it.
 
 ## Build
 
+Initialize the shared DSP dependency with `git submodule update --init --recursive` before building.
+
 The JUCE-free engine, tests and demo renderer (`build-dsp`):
 
 ```bash
