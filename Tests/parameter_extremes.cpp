@@ -118,6 +118,58 @@ int main() {
                     }
                 }
             }
+            // Temperament and prepared-piano controls also stay bounded and reach the signal path.
+            const auto runSpecial = [&](keyra::Parameters params) {
+                params.body = static_cast<keyra::model::Body>(body);
+                engine->setParameters(params);
+                engine->reset();
+                engine->noteOn(48, .8f); engine->noteOn(60, .7f);
+                play(*engine, 4096);
+                engine->noteOn(84, .75f);
+                play(*engine, 2048);
+                engine->noteOff(48); engine->noteOff(60); engine->noteOff(84);
+                auto audio = play(*engine, 12288);
+                const bool safe = std::all_of(audio.begin(), audio.end(), [](float x) {
+                    return std::isfinite(x) && x >= -1 && x <= 1;
+                });
+                check(safe, "temperament/preparation control emitted unsafe audio");
+                ++cases;
+                return audio;
+            };
+            {
+                keyra::Parameters eq, pyth;
+                pyth.temperament = keyra::model::Temperament::pythagorean;
+                check(difference(runSpecial(eq), runSpecial(pyth)) > 1e-14, "temperament had no audible witness");
+            }
+            {
+                keyra::Parameters off, bolt, plucked;
+                bolt.preparation = keyra::model::Preparation::bolt;
+                bolt.prepAmount = .75f;
+                plucked.preparation = keyra::model::Preparation::plucked;
+                plucked.prepAmount = .75f;
+                const auto aOff = runSpecial(off), aBolt = runSpecial(bolt), aPlucked = runSpecial(plucked);
+                check(difference(aOff, aBolt) > 1e-14 && difference(aOff, aPlucked) > 1e-14
+                    && difference(aBolt, aPlucked) > 1e-14, "preparation modes did not differ");
+            }
+            {
+                keyra::Parameters lo, mid, hi;
+                lo.preparation = mid.preparation = hi.preparation = keyra::model::Preparation::bolt;
+                lo.prepAmount = 0.0f; mid.prepAmount = 0.5f; hi.prepAmount = 1.0f;
+                const auto aLo = runSpecial(lo);
+                (void)runSpecial(mid);
+                const auto aHi = runSpecial(hi);
+                check(difference(aLo, aHi) > 1e-14, "prepAmount had no audible witness");
+            }
+            {
+                keyra::Parameters lo, mid, hi;
+                lo.preparation = mid.preparation = hi.preparation = keyra::model::Preparation::bolt;
+                lo.prepAmount = mid.prepAmount = hi.prepAmount = .75f;
+                lo.prepPosition = .08f; mid.prepPosition = .30f; hi.prepPosition = .50f;
+                const auto aLo = runSpecial(lo);
+                (void)runSpecial(mid);
+                const auto aHi = runSpecial(hi);
+                check(difference(aLo, aHi) > 1e-14, "prepPosition had no audible witness");
+            }
         }
     }
     std::cout << "parameter_cases=" << cases << " failures=" << failures << '\n';

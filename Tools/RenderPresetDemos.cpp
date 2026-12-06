@@ -27,15 +27,21 @@ public:
     // Anything else in a phrase is an error, not a silently dropped event.
     void Midi (const std::uint8_t* bytes, int size) override
     {
+        if (bytes == nullptr || size <= 0) return;
         const int kind = bytes[0] & 0xf0, channel = (bytes[0] & 0x0f) + 1;
         const int data1 = size > 1 ? bytes[1] : 0, data2 = size > 2 ? bytes[2] : 0;
-        if (kind == 0x80 || (kind == 0x90 && data2 == 0)) engine->noteOff (data1, channel);
-        else if (kind == 0x90) engine->noteOn (data1, data2 / 127.0f, channel);
+        if (kind == 0x80)
+        {
+            if (size > 2 && data2 > 0) engine->noteOff (data1, static_cast<float> (data2) / 127.0f, channel);
+            else engine->noteOff (data1, channel);
+        }
+        else if (kind == 0x90 && data2 == 0) engine->noteOff (data1, channel);
+        else if (kind == 0x90) engine->noteOn (data1, static_cast<float> (data2) / 127.0f, channel);
         else if (kind == 0xb0) engine->controlChange (data1, data2, channel);
         else if (kind == 0xe0)
         {
             const int wheel = (data2 << 7) | data1;
-            engine->pitchBend (2.0f * (wheel - 8192) / (wheel < 8192 ? 8192.0f : 8191.0f), channel);
+            engine->pitchBend (2.0f * static_cast<float> (wheel - 8192) / (wheel < 8192 ? 8192.0f : 8191.0f), channel);
         }
         else throw std::runtime_error ("unsupported MIDI message " + std::to_string (bytes[0]));
     }

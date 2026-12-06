@@ -91,8 +91,9 @@ KeyraLookAndFeel::KeyraLookAndFeel()
 void KeyraLookAndFeel::drawRotarySlider(juce::Graphics& g, int x, int y, int width, int height,
     float position, float start, float end, juce::Slider& slider)
 {
-    const auto radius = juce::jmin(width, height) * .38f;
-    const auto cx = x + width * .5f, cy = y + height * .5f;
+    const auto radius = static_cast<float>(juce::jmin(width, height)) * .38f;
+    const auto cx = static_cast<float>(x) + static_cast<float>(width) * .5f,
+               cy = static_cast<float>(y) + static_cast<float>(height) * .5f;
     const auto bounds = juce::Rectangle<float>(cx - radius, cy - radius, radius * 2, radius * 2);
     juce::Path ring;
     ring.addCentredArc(cx, cy, radius + 7, radius + 7, 0, start, end, true);
@@ -122,11 +123,11 @@ void KeyraLookAndFeel::drawRotarySlider(juce::Graphics& g, int x, int y, int wid
 void KeyraLookAndFeel::drawLinearSlider(juce::Graphics& g, int x, int y, int width, int height,
     float position, float, float, juce::Slider::SliderStyle, juce::Slider&)
 {
-    const auto cy = y + height * .5f;
+    const auto cy = static_cast<float>(y) + static_cast<float>(height) * .5f;
     g.setColour(ink.withAlpha(.19f));
     g.fillRoundedRectangle(static_cast<float>(x), cy - 2, static_cast<float>(width), 4, 2);
     g.setColour(brass);
-    g.fillRoundedRectangle(static_cast<float>(x), cy - 2, juce::jmax(0.0f, position - x), 4, 2);
+    g.fillRoundedRectangle(static_cast<float>(x), cy - 2, juce::jmax(0.0f, position - static_cast<float>(x)), 4, 2);
     g.setColour(juce::Colours::black.withAlpha(.12f));
     g.fillRoundedRectangle(position - 7, cy - 8, 16, 19, 3);
     g.setGradientFill(juce::ColourGradient(juce::Colour(0xfffbf7eb), position - 7, cy - 10,
@@ -150,7 +151,7 @@ void KeyraTab::paintButton(juce::Graphics& g, bool highlighted, bool)
         juce::Justification::centred, true);
     if (on) {
         g.setColour(brass);
-        g.fillRoundedRectangle(getWidth() * .5f - 16, getHeight() - 3.0f, 32, 2, 1);
+        g.fillRoundedRectangle(static_cast<float>(getWidth()) * .5f - 16, static_cast<float>(getHeight()) - 3.0f, 32, 2, 1);
     }
 }
 
@@ -177,7 +178,7 @@ void KeyraPedal::setTravel(float value)
 void KeyraPedal::paintButton(juce::Graphics& g, bool highlighted, bool down)
 {
     const auto amount = juce::jmax(travel, down ? 1.0f : 0.0f);
-    const auto cx = getWidth() * .5f;
+    const auto cx = static_cast<float>(getWidth()) * .5f;
     g.setColour(juce::Colour(0xff574a37));
     g.fillRoundedRectangle(cx - 12, 5, 24, 11, 4);
     g.setGradientFill(juce::ColourGradient(juce::Colour(0xffbdad88), cx - 11, 5,
@@ -219,16 +220,16 @@ void KeyraPedal::paintButton(juce::Graphics& g, bool highlighted, bool down)
 }
 
 KeyraAudioProcessorEditor::KeyraAudioProcessorEditor(KeyraAudioProcessor& p)
-    : AudioProcessorEditor(p), processor(p)
+    : AudioProcessorEditor(p), keyraProcessor(p)
 {
     setLookAndFeel(&look);
-    for (int i = 0; i < processor.getNumPrograms(); ++i) program.addItem(processor.getProgramName(i), i + 1);
-    program.setSelectedId(processor.getCurrentProgram() + 1, juce::dontSendNotification);
+    for (int i = 0; i < keyraProcessor.getNumPrograms(); ++i) program.addItem(keyraProcessor.getProgramName(i), i + 1);
+    program.setSelectedId(keyraProcessor.getCurrentProgram() + 1, juce::dontSendNotification);
     program.setColour(juce::ComboBox::backgroundColourId, ivory.withAlpha(.55f));
     program.setColour(juce::ComboBox::textColourId, ink);
     program.setColour(juce::ComboBox::outlineColourId, brass.withAlpha(.35f));
     program.setColour(juce::ComboBox::arrowColourId, brass);
-    program.onChange = [this] { processor.setCurrentProgram(program.getSelectedId() - 1); };
+    program.onChange = [this] { keyraProcessor.setCurrentProgram(program.getSelectedId() - 1); };
     program.setTooltip("A factory piano: a body, how its hammers and strings are kept and where it is heard from. "
                        "Output, tuning, mechanics, felt mute and the pedals stay.");
     addAndMakeVisible(program);
@@ -241,7 +242,7 @@ KeyraAudioProcessorEditor::KeyraAudioProcessorEditor(KeyraAudioProcessor& p)
     body.setTooltip("The piano: its string scale, hammers, soundboard and case. A physical model of each kind of "
                     "piano at a typical size, not one maker's instrument.");
     addAndMakeVisible(body);
-    bodyAttachment = std::make_unique<juce::ParameterAttachment>(*processor.parameters.getParameter("body"),
+    bodyAttachment = std::make_unique<juce::ParameterAttachment>(*keyraProcessor.parameters.getParameter("body"),
         [this](float value) { body.setSelectedId(juce::roundToInt(value) + 1, juce::dontSendNotification); });
     body.onChange = [this] { bodyAttachment->setValueAsCompleteGesture(static_cast<float>(body.getSelectedId() - 1)); };
     bodyAttachment->sendInitialUpdate();
@@ -252,7 +253,7 @@ KeyraAudioProcessorEditor::KeyraAudioProcessorEditor(KeyraAudioProcessor& p)
     temperament.setColour(juce::ComboBox::arrowColourId, brass);
     temperament.setTooltip("Tuning temperament anchored at A4.");
     addAndMakeVisible(temperament);
-    temperamentAttachment = std::make_unique<juce::ParameterAttachment>(*processor.parameters.getParameter("temperament"),
+    temperamentAttachment = std::make_unique<juce::ParameterAttachment>(*keyraProcessor.parameters.getParameter("temperament"),
         [this](float value) { temperament.setSelectedId(juce::roundToInt(value) + 1, juce::dontSendNotification); });
     temperament.onChange = [this] { temperamentAttachment->setValueAsCompleteGesture(static_cast<float>(temperament.getSelectedId() - 1)); };
     temperamentAttachment->sendInitialUpdate();
@@ -263,7 +264,7 @@ KeyraAudioProcessorEditor::KeyraAudioProcessorEditor(KeyraAudioProcessor& p)
     preparation.setColour(juce::ComboBox::arrowColourId, brass);
     preparation.setTooltip("Prepared piano modification: Off, Bolt between strings, or Plucked.");
     addAndMakeVisible(preparation);
-    preparationAttachment = std::make_unique<juce::ParameterAttachment>(*processor.parameters.getParameter("preparation"),
+    preparationAttachment = std::make_unique<juce::ParameterAttachment>(*keyraProcessor.parameters.getParameter("preparation"),
         [this](float value) { preparation.setSelectedId(juce::roundToInt(value) + 1, juce::dontSendNotification); });
     preparation.onChange = [this] { preparationAttachment->setValueAsCompleteGesture(static_cast<float>(preparation.getSelectedId() - 1)); };
     preparationAttachment->sendInitialUpdate();
@@ -275,7 +276,7 @@ KeyraAudioProcessorEditor::KeyraAudioProcessorEditor(KeyraAudioProcessor& p)
         slider.setRotaryParameters(juce::MathConstants<float>::pi * 1.23f,
             juce::MathConstants<float>::pi * 2.77f, true);
         addAndMakeVisible(slider);
-        attachments[i] = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(processor.parameters, ids[i], slider);
+        attachments[i] = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(keyraProcessor.parameters, ids[i], slider);
         // Attachments install their own generic float formatter. Apply the
         // product's units afterwards, and rebuild the editable label after
         // the slider inherits this editor's light-surface look and feel.
@@ -329,23 +330,23 @@ KeyraAudioProcessorEditor::KeyraAudioProcessorEditor(KeyraAudioProcessor& p)
         button.setMouseCursor(juce::MouseCursor::PointingHandCursor);
         addAndMakeVisible(button);
         polarityAttachments[m] = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
-            processor.parameters, polarityIds[m], button);
+            keyraProcessor.parameters, polarityIds[m], button);
     }
-    showView(processor.editorView);
+    showView(keyraProcessor.editorView);
     constexpr std::array<const char*, 3> pedalNames {{ "Soft pedal", "Sostenuto pedal", "Sustain pedal" }};
     constexpr std::array<const char*, 3> pedalHints {{
         "Hold to press the soft pedal. Keyswitch C0 / MIDI 12; controller CC67. Slider sets continuous pedal depth.",
         "Hold to press sostenuto and capture held notes. Keyswitch C#0 / MIDI 13; controller CC66.",
         "Hold to lift the dampers. Keyswitch D0 / MIDI 14; controller CC64. Slider allows half pedalling."
     }};
-    const std::array<float, 3> initialTravel {{ processor.softLevel.load(std::memory_order_relaxed),
-        processor.sostenutoLevel.load(std::memory_order_relaxed), processor.sustainLevel.load(std::memory_order_relaxed) }};
+    const std::array<float, 3> initialTravel {{ keyraProcessor.softLevel.load(std::memory_order_relaxed),
+        keyraProcessor.sostenutoLevel.load(std::memory_order_relaxed), keyraProcessor.sustainLevel.load(std::memory_order_relaxed) }};
     for (size_t i = 0; i < pedals.size(); ++i) {
         auto& pedal = pedals[i];
         pedal.setName(pedalNames[i]);
         pedal.setTooltip(pedalHints[i]);
         pedal.setTravel(initialTravel[i]);
-        pedal.onHold = [this, i](bool down) { processor.enqueueKeyboard(down, 12 + static_cast<int>(i), 1.0f); };
+        pedal.onHold = [this, i](bool down) { keyraProcessor.enqueueKeyboard(down, 12 + static_cast<int>(i), 1.0f); };
         addAndMakeVisible(pedal);
         controls[softIndex - i].setTextBoxStyle(juce::Slider::TextBoxRight, false, 38, 22);
     }
@@ -372,8 +373,8 @@ KeyraAudioProcessorEditor::KeyraAudioProcessorEditor(KeyraAudioProcessor& p)
     };
     addAndMakeVisible(about);
     setSize(980, 560);
-    processor.outputPeak.exchange(0.0f, std::memory_order_relaxed);
-    processor.noteActivity.exchange(false, std::memory_order_relaxed);
+    keyraProcessor.outputPeak.exchange(0.0f, std::memory_order_relaxed);
+    keyraProcessor.noteActivity.exchange(false, std::memory_order_relaxed);
     startTimerHz(24);
 }
 
@@ -382,7 +383,7 @@ KeyraAudioProcessorEditor::~KeyraAudioProcessorEditor()
     stopTimer();
     aboutMessageBox = {};
     for (size_t i = 0; i < pedals.size(); ++i) {
-        processor.enqueueKeyboard(false, 12 + static_cast<int>(i), 0);
+        keyraProcessor.enqueueKeyboard(false, 12 + static_cast<int>(i), 0);
         pedals[i].onHold = nullptr;
     }
     keyboardState.allNotesOff(1);
@@ -393,7 +394,7 @@ KeyraAudioProcessorEditor::~KeyraAudioProcessorEditor()
 void KeyraAudioProcessorEditor::showView(int view)
 {
     view = juce::jlimit(0, static_cast<int>(views.size()) - 1, view);
-    processor.editorView = view;
+    keyraProcessor.editorView = view;
     for (size_t i = 0; i < views.size(); ++i) {
         tabs[i].setToggleState(static_cast<int>(i) == view, juce::dontSendNotification);
         for (const auto knob : views[i])
@@ -444,10 +445,10 @@ void KeyraAudioProcessorEditor::paint(juce::Graphics& g)
         juce::Colour(0xff2d2018), 980, 560, false));
     g.fillRoundedRectangle(4, 4, 972, 552, 10);
     for (int i = 0; i < 105; ++i) {
-        const auto y = 5.0f + i * 5.3f;
+        const auto y = 5.0f + static_cast<float>(i) * 5.3f;
         juce::Path grain;
         grain.startNewSubPath(8, y);
-        grain.cubicTo(270, y + std::sin(i * .37f) * 6, 640, y - std::cos(i * .21f) * 5, 972, y + 1);
+        grain.cubicTo(270, y + std::sin(static_cast<float>(i) * .37f) * 6, 640, y - std::cos(static_cast<float>(i) * .21f) * 5, 972, y + 1);
         g.setColour(juce::Colour(0xffbd8954).withAlpha(i % 3 == 0 ? .07f : .035f));
         g.strokePath(grain, juce::PathStrokeType(i % 4 == 0 ? 1.5f : .7f));
     }
@@ -466,9 +467,9 @@ void KeyraAudioProcessorEditor::paint(juce::Graphics& g)
     g.setColour(brass.withAlpha(.4f));
     g.drawLine(74, 148, 322, 148, 1);
     g.drawLine(658, 148, 906, 148, 1);
-    for (const auto i : views[static_cast<size_t>(processor.editorView)])
+    for (const auto i : views[static_cast<size_t>(keyraProcessor.editorView)])
         text(g, captions[i], controls[i].getBounds().withY(301).withHeight(24), 12, ink, juce::Justification::centred, true);
-    if (processor.editorView == 3)
+    if (keyraProcessor.editorView == 3)
         text(g, "PREPARATION", { 254, 301, 150, 24 }, 12, ink, juce::Justification::centred, true);
     g.setColour(brass.withAlpha(.25f));
     g.drawLine(74, 332, 906, 332, 1);
@@ -498,19 +499,19 @@ void KeyraAudioProcessorEditor::paint(juce::Graphics& g)
 
 void KeyraAudioProcessorEditor::timerCallback()
 {
-    pedals[0].setTravel(processor.softLevel.load(std::memory_order_relaxed));
-    pedals[1].setTravel(processor.sostenutoLevel.load(std::memory_order_relaxed));
-    pedals[2].setTravel(processor.sustainLevel.load(std::memory_order_relaxed));
+    pedals[0].setTravel(keyraProcessor.softLevel.load(std::memory_order_relaxed));
+    pedals[1].setTravel(keyraProcessor.sostenutoLevel.load(std::memory_order_relaxed));
+    pedals[2].setTravel(keyraProcessor.sustainLevel.load(std::memory_order_relaxed));
     const auto previousLevel = level;
     const auto previousActivity = activity;
-    const auto measured = processor.outputPeak.exchange(0.0f, std::memory_order_relaxed);
+    const auto measured = keyraProcessor.outputPeak.exchange(0.0f, std::memory_order_relaxed);
     level = juce::jmax(measured, level * .8f);
     if (level < 1e-3f) level = 0.0f;
-    activity = processor.noteActivity.exchange(false, std::memory_order_relaxed);
-    const auto current = processor.getCurrentProgram() + 1;
+    activity = keyraProcessor.noteActivity.exchange(false, std::memory_order_relaxed);
+    const auto current = keyraProcessor.getCurrentProgram() + 1;
     if (program.getSelectedId() != current)
         program.setSelectedId(current, juce::dontSendNotification);
-    if (std::abs(level - previousLevel) >= 1e-3f || (level == 0.0f) != (previousLevel == 0.0f))
+    if (std::abs(level - previousLevel) >= 1e-3f || (level <= 0.0f) != (previousLevel <= 0.0f))
         repaint(852, 75, 56, 7);
     if (activity != previousActivity)
         repaint(885, 135, 9, 9);
@@ -518,9 +519,9 @@ void KeyraAudioProcessorEditor::timerCallback()
 
 void KeyraAudioProcessorEditor::handleNoteOn(juce::MidiKeyboardState*, int, int note, float velocity)
 {
-    processor.enqueueKeyboard(true, note, velocity);
+    keyraProcessor.enqueueKeyboard(true, note, velocity);
 }
 void KeyraAudioProcessorEditor::handleNoteOff(juce::MidiKeyboardState*, int, int note, float)
 {
-    processor.enqueueKeyboard(false, note, 0);
+    keyraProcessor.enqueueKeyboard(false, note, 0);
 }

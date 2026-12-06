@@ -46,6 +46,7 @@ public:
 
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
+    keyra::Parameters readParameters() const noexcept;
     void dispatch(const juce::MidiMessage&) noexcept;
     void publishPedals() noexcept;
     void resetWrapperState() noexcept;

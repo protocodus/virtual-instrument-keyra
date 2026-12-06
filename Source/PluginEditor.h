@@ -57,7 +57,7 @@ private:
     void handleNoteOn(juce::MidiKeyboardState*, int, int note, float velocity) override;
     void handleNoteOff(juce::MidiKeyboardState*, int, int note, float) override;
     void showView(int);
-    KeyraAudioProcessor& processor;
+    KeyraAudioProcessor& keyraProcessor;
     KeyraLookAndFeel look;
     juce::ComboBox program, body, temperament, preparation;
     std::unique_ptr<juce::ParameterAttachment> bodyAttachment, temperamentAttachment, preparationAttachment;

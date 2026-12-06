@@ -104,43 +104,43 @@ public:
         // PianoModel.cpp, startContact(): the felt's stiffness, the hammer's
         // speed and the strip are taken as the hammer leaves for the string.
         if (name == "Hammer hardness")
-            return { Reach::NewNotes, "the felt's stiffness at the blow" };
+            return { Reach::NewNotes, "the felt's stiffness at the blow", {}, {} };
         if (name == "Dynamic range")
-            return { Reach::NewNotes, "the hammer's speed at the blow" };
+            return { Reach::NewNotes, "the hammer's speed at the blow", {}, {} };
         if (name == "Practice felt")
-            return { Reach::NewNotes, "a felt strip between the hammers and the strings at the blow" };
+            return { Reach::NewNotes, "a felt strip between the hammers and the strings at the blow", {}, {} };
         // strike() builds a voice's losses and false beats from the age it
         // finds (build(), stringLoss()); a sounding string keeps them.
         if (name == "String age")
-            return { Reach::NewNotes, "a string is as old as it was when struck" };
+            return { Reach::NewNotes, "a string is as old as it was when struck", {}, {} };
         // setDrive() and startContact(): a grand's hammers shift off each
         // unison's last string, an upright's start nearer the strings.
         if (name == "Soft pedal")
-            return { Reach::NewNotes, "where and how fast the hammers strike" };
+            return { Reach::NewNotes, "where and how fast the hammers strike", {}, {} };
         // KeyraEngine.cpp: the pedal catches the dampers of the keys that are
         // down as it goes down and no later key, so one held from the start
         // holds nothing. Keyra.Engine plays its rising edge.
         if (name == "Sostenuto pedal")
-            return { Reach::Exempt, "it holds only the keys that are down as it goes down; Keyra.Engine" };
+            return { Reach::Exempt, "it holds only the keys that are down as it goes down; Keyra.Engine", {}, {} };
         // Only strings whose dampers are off answer (tuneBank(), damperGoal()),
         // and the phrase holds no pedal. With the pedal down through all of
         // it, what the phrase strikes rings on and covers the answer: 0.44 dB
         // on the new chord, under the test's 0.5 (2026-11-13). Keyra.PianoModel
         // turns it up under a sounding note, Keyra.Engine plays it both ways.
         if (name == "Sympathetic resonance")
-            return { Reach::Exempt, "the open strings' answer, with the dampers down on the phrase; Keyra.PianoModel, Keyra.Engine" };
+            return { Reach::Exempt, "the open strings' answer, with the dampers down on the phrase; Keyra.PianoModel, Keyra.Engine", {}, {} };
         // The lengths behind the bridge from C5 up (tuneBank()). Their whole
         // range is 23 to 33 dB under a treble note and 50 dB or more under
         // the probe's chord, G3 E4 C5 (measured 2026-11-13, every grand).
         // Keyra.PianoModel turns them up under a sounding C6.
         if (name == "Duplex resonance")
-            return { Reach::Exempt, "a sheen over the treble, under the probe's chord; Keyra.PianoModel, Keyra.Engine" };
+            return { Reach::Exempt, "a sheen over the treble, under the probe's chord; Keyra.PianoModel, Keyra.Engine", {}, {} };
         // A polarity flips its microphone in the mix and on its own output;
         // the default mix has only the close pair up, so the others' flip
         // nothing there. Keyra.PluginProcessor flips each with it up.
         if (name == "XY mics polarity" || name == "Live mics polarity" || name == "Distant mics polarity"
             || name == "Tube mic polarity")
-            return { Reach::Exempt, "it flips a microphone the default mix leaves down; Keyra.PluginProcessor" };
+            return { Reach::Exempt, "it flips a microphone the default mix leaves down; Keyra.PluginProcessor", {}, {} };
         return {};
     }
 

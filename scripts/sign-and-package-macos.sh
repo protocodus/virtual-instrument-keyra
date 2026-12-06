@@ -100,12 +100,15 @@ bundle_version() {
 VST3_VERSION="$(bundle_version "${VST3}")"
 AU_VERSION="$(bundle_version "${AU}")"
 APP_VERSION="$(bundle_version "${APP}")"
+CLAP_VERSION="$(bundle_version "${CLAP}")"
 if [[ -z "${VST3_VERSION}" || "${VST3_VERSION}" != "${AU_VERSION}" \
-      || "${VST3_VERSION}" != "${APP_VERSION}" ]]; then
+      || "${VST3_VERSION}" != "${APP_VERSION}" \
+      || "${VST3_VERSION}" != "${CLAP_VERSION}" ]]; then
     echo "error: build artifact versions disagree" >&2
     echo "  VST3: ${VST3_VERSION:-missing}" >&2
     echo "  AU: ${AU_VERSION:-missing}" >&2
     echo "  App: ${APP_VERSION:-missing}" >&2
+    echo "  CLAP: ${CLAP_VERSION:-missing}" >&2
     exit 1
 fi
 

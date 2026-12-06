@@ -1,9 +1,8 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 #include <cmath>
-#include <cerrno>
-#include <cstdlib>
 #include <iterator>
+#include <limits>
 
 namespace {
 // The parameters, the engine's Parameters in the order processBlock reads
@@ -29,16 +28,38 @@ int programNamed(const juce::String& name)
         if (name == programs[i].name) return static_cast<int>(i);
     return -1;
 }
-// A saved value: one finite decimal number and nothing after it.
+// A saved value: one strict finite decimal number (locale-independent) and nothing after it.
 bool parse(const juce::String& text, float& value)
 {
-    const auto* begin = text.toRawUTF8();
-    char* end = nullptr;
-    errno = 0;
-    const auto parsed = std::strtod(begin, &end);
-    if (begin == end || end == nullptr || *end != '\0' || errno == ERANGE) return false;
+    const auto* s = text.toRawUTF8();
+    if (*s == '+' || *s == '-') ++s;
+    int digits = 0;
+    while (*s >= '0' && *s <= '9') { ++s; ++digits; }
+    if (*s == '.') {
+        ++s;
+        while (*s >= '0' && *s <= '9') { ++s; ++digits; }
+    }
+    if (digits == 0) return false;
+    if (*s == 'e' || *s == 'E') {
+        ++s;
+        if (*s == '+' || *s == '-') ++s;
+        int expDigits = 0;
+        int expVal = 0;
+        while (*s >= '0' && *s <= '9') {
+            if (expVal < 1000) expVal = expVal * 10 + (*s - '0');
+            ++s;
+            ++expDigits;
+        }
+        if (expDigits == 0 || expVal > 308) return false;
+    }
+    if (*s != '\0') return false;
+    auto ptr = text.getCharPointer();
+    const double parsed = juce::CharacterFunctions::readDoubleValue(ptr);
+    if (!ptr.isEmpty() || !std::isfinite(parsed)
+        || std::abs(parsed) > static_cast<double>(std::numeric_limits<float>::max()))
+        return false;
     value = static_cast<float>(parsed);
-    return std::isfinite(value);
+    return true;
 }
 }
 
@@ -162,6 +183,7 @@ void KeyraAudioProcessor::prepareToPlay(double sampleRate, int)
 {
     prepared = std::isfinite(sampleRate) && sampleRate >= 22050.0 && sampleRate <= 192000.0;
     bypassed = false;
+    engine.setParameters(readParameters());
     if (prepared) {
         engine.prepare(sampleRate);
         setLatencySamples(engine.outputLatencySamples());
@@ -174,6 +196,7 @@ void KeyraAudioProcessor::prepareToPlay(double sampleRate, int)
 
 void KeyraAudioProcessor::reset()
 {
+    engine.setParameters(readParameters());
     engine.reset();
     resetWrapperState();
 }
@@ -238,25 +261,12 @@ void KeyraAudioProcessor::dispatch(const juce::MidiMessage& message) noexcept
         engine.controlChange(controller, message.getControllerValue(), channel);
     } else if (message.isPitchWheel()) {
         const auto wheel = message.getPitchWheelValue();
-        engine.pitchBend(2.0f * (wheel - 8192) / (wheel < 8192 ? 8192.0f : 8191.0f), channel);
+        engine.pitchBend(2.0f * static_cast<float>(wheel - 8192) / (wheel < 8192 ? 8192.0f : 8191.0f), channel);
     }
 }
 
-void KeyraAudioProcessor::processBlock(juce::AudioBuffer<float>& audio, juce::MidiBuffer& midi)
+keyra::Parameters KeyraAudioProcessor::readParameters() const noexcept
 {
-    juce::ScopedNoDenormals noDenormals;
-    audio.clear();
-    bypassed = false;
-    const auto busFits = [this, &audio](int busIndex) {
-        if (busIndex < 0 || busIndex >= getBusCount(false)) return false;
-        const auto* bus = getBus(false, busIndex);
-        if (bus == nullptr || !bus->isEnabled()) return false;
-        const auto width = getChannelCountOfBus(false, busIndex);
-        if (width <= 0) return false;
-        const auto offset = getChannelIndexInProcessBlockBuffer(false, busIndex, 0);
-        return offset >= 0 && offset + width <= audio.getNumChannels();
-    };
-    if (!prepared || !busFits(0) || getChannelCountOfBus(false, 0) < 2) { midi.clear(); return; }
     const auto value = [this](size_t i) { return values[i]->load(std::memory_order_relaxed); };
     keyra::Parameters p;
     p.gain = value(0);
@@ -287,7 +297,25 @@ void KeyraAudioProcessor::processBlock(juce::AudioBuffer<float>& audio, juce::Mi
     p.preparation = static_cast<keyra::model::Preparation>(juce::jlimit(0, keyra::model::preparationCount - 1, juce::roundToInt(value(preparationIndex))));
     p.prepAmount = value(prepAmountIndex);
     p.prepPosition = value(prepPositionIndex);
-    engine.setParameters(p);
+    return p;
+}
+
+void KeyraAudioProcessor::processBlock(juce::AudioBuffer<float>& audio, juce::MidiBuffer& midi)
+{
+    juce::ScopedNoDenormals noDenormals;
+    audio.clear();
+    bypassed = false;
+    const auto busFits = [this, &audio](int busIndex) {
+        if (busIndex < 0 || busIndex >= getBusCount(false)) return false;
+        const auto* bus = getBus(false, busIndex);
+        if (bus == nullptr || !bus->isEnabled()) return false;
+        const auto width = getChannelCountOfBus(false, busIndex);
+        if (width <= 0) return false;
+        const auto offset = getChannelIndexInProcessBlockBuffer(false, busIndex, 0);
+        return offset >= 0 && offset + width <= audio.getNumChannels();
+    };
+    if (!prepared || !busFits(0) || getChannelCountOfBus(false, 0) < 2) { midi.clear(); return; }
+    engine.setParameters(readParameters());
     auto read = keyboardRead.load(std::memory_order_relaxed);
     auto write = keyboardWrite.load(std::memory_order_acquire);
     if (keyboardOverflow.exchange(false, std::memory_order_acquire)) {
@@ -386,8 +414,9 @@ void KeyraAudioProcessor::getStateInformation(juce::MemoryBlock& destination)
 {
     auto state = parameters.copyState();
     state.setProperty("schemaVersion", 2, nullptr);
-    state.setProperty("program", getCurrentProgram(), nullptr);
-    state.setProperty("programName", getProgramName(getCurrentProgram()), nullptr);
+    const auto program = getCurrentProgram();
+    state.setProperty("program", program, nullptr);
+    state.setProperty("programName", getProgramName(program), nullptr);
     if (auto xml = state.createXml()) copyXmlToBinary(*xml, destination);
 }
 
@@ -440,7 +469,7 @@ void KeyraAudioProcessor::setStateInformation(const void* data, int bytes)
             else if (id == "strings2" || id == "model") upright = juce::jmax(upright, value);
             else if (id.startsWith("strings")) others = juce::jmax(others, value);
         }
-        put("body", static_cast<float>(upright > others || (upright >= .5f && others == 0) ? keyra::model::Body::upright
+        put("body", static_cast<float>(upright > others || (upright >= .5f && others <= 0.0f) ? keyra::model::Body::upright
                                                                                               : keyra::model::Body::concertGrand));
         // Sessions older than the Mechanics control played the action at
         // gain 1; the quieter default is for new instruments.

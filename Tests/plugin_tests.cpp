@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <cstdlib>
 #include <new>
@@ -33,6 +34,13 @@ void set(KeyraAudioProcessor& processor, const char* id, float value)
 float raw(KeyraAudioProcessor& processor, const char* id)
 {
     return processor.parameters.getRawParameterValue(id)->load();
+}
+template <typename A, typename B>
+bool exactEqual(A a, B b) noexcept
+{
+    const double da = static_cast<double>(a);
+    const double db = static_cast<double>(b);
+    return !std::isnan(da) && !std::isnan(db) && !(da < db) && !(da > db);
 }
 // A session as Keyra 1.x saved it: schema 1 and its own parameters, the
 // measured pianos' weights ("strings1" the grand's, "strings2" the
@@ -75,9 +83,9 @@ void mechanicsStateCompatibility()
     KeyraAudioProcessor processor;
     auto* parameter = processor.parameters.getParameter("mechanics");
     const auto raw = [&] { return processor.parameters.getRawParameterValue("mechanics")->load(); };
-    require(raw() == .175f, "fresh Mechanics gain is not the chosen quieter default");
-    require(parameter->getDefaultValue() == .0875f, "Mechanics host default is not raw gain .175");
-    require(parameter->getNormalisableRange().start == 0 && parameter->getNormalisableRange().end == 2,
+    require(exactEqual(raw(), .175f), "fresh Mechanics gain is not the chosen quieter default");
+    require(exactEqual(parameter->getDefaultValue(), .0875f), "Mechanics host default is not raw gain .175");
+    require(exactEqual(parameter->getNormalisableRange().start, 0) && exactEqual(parameter->getNormalisableRange().end, 2),
         "Mechanics host range changed");
     for (int i = 0; i <= 100; ++i) {
         const auto normalised = static_cast<float>(i) / 100;
@@ -85,7 +93,7 @@ void mechanicsStateCompatibility()
             && std::abs(parameter->convertTo0to1(2 * normalised) - normalised) < 1e-7f,
             "Mechanics GUI taper changed legacy host automation mapping");
         parameter->setValueNotifyingHost(normalised);
-        require(raw() == 2 * normalised, "Mechanics host automation no longer sets raw gain");
+        require(exactEqual(raw(), 2 * normalised), "Mechanics host automation no longer sets raw gain");
     }
 
     juce::MemoryBlock state;
@@ -99,21 +107,21 @@ void mechanicsStateCompatibility()
         const auto legacy = session1(0, { { "brightness", "0.82" }, { "mechanics", value } });
         set(processor, "mechanics", .63f);
         processor.setStateInformation(legacy.getData(), static_cast<int>(legacy.getSize()));
-        require(raw() == juce::String(value).getFloatValue(), "explicit legacy Mechanics gain was reinterpreted");
+        require(exactEqual(raw(), juce::String(value).getFloatValue()), "explicit legacy Mechanics gain was reinterpreted");
     }
     const auto missing = session1(0, { { "brightness", "0.82" } });
     for (const auto previous : { 0.0f, .175f, .35f, 2.0f }) {
         set(processor, "mechanics", previous);
         set(processor, "hammer", .1f);
         processor.setStateInformation(missing.getData(), static_cast<int>(missing.getSize()));
-        require(raw() == 1, "state without Mechanics did not restore historical gain 1");
+        require(exactEqual(raw(), 1), "state without Mechanics did not restore historical gain 1");
         require(std::abs(processor.parameters.getRawParameterValue("hammer")->load() - .64f) < 1e-6f,
             "legacy Mechanics migration prevented the rest of the state restoring");
     }
     set(processor, "mechanics", .35f);
     for (int program = 0; program < processor.getNumPrograms(); ++program) {
         processor.setCurrentProgram(program);
-        require(raw() == .35f, "factory preset overwrote the user's Mechanics balance");
+        require(exactEqual(raw(), .35f), "factory preset overwrote the user's Mechanics balance");
     }
 }
 
@@ -144,19 +152,19 @@ void mechanicsEditorMapping()
     require(slider != nullptr, "Mechanics slider is not exposed in the editor");
     require(events.values == 0 && events.starts == 0 && events.ends == 0,
         "opening the editor wrote Mechanics automation");
-    require(slider->getMinimum() == 0 && slider->getMaximum() == 2 && slider->getValue() == .175f,
+    require(exactEqual(slider->getMinimum(), 0) && exactEqual(slider->getMaximum(), 2) && exactEqual(slider->getValue(), .175f),
         "Mechanics slider lost the physical gain range or fresh default");
     require(std::abs(slider->valueToProportionOfLength(slider->getValue()) - .4) < 1e-6
         && slider->getTextFromValue(slider->getValue()) == "40%"
         && std::abs(slider->getValueFromText("40%") - .175) < 1e-6,
         "Mechanics fresh gain does not display and parse as 40 percent");
-    require(slider->proportionOfLengthToValue(0) == 0 && slider->proportionOfLengthToValue(1) == 2,
+    require(exactEqual(slider->proportionOfLengthToValue(0), 0) && exactEqual(slider->proportionOfLengthToValue(1), 2),
         "Mechanics knob no longer reaches both physical gain endpoints");
 
     // A host still writes its old linear value; the editor alone uses the
     // perceptual travel. Host feedback must not restore the linear GUI range.
     parameter.setValueNotifyingHost(.5f);
-    require(slider->getValue() == 1 && parameter.getValue() == .5f
+    require(exactEqual(slider->getValue(), 1) && exactEqual(parameter.getValue(), .5f)
         && std::abs(slider->valueToProportionOfLength(1) - .770502939) < 1e-6
         && slider->getTextFromValue(1) == "77%",
         "host automation changed the Mechanics gain or discarded its GUI taper");
@@ -166,13 +174,13 @@ void mechanicsEditorMapping()
         "40 percent Mechanics knob movement did not write physical gain .175");
 
     set(processor, "mechanics", 1);
-    require(slider->isDoubleClickReturnEnabled() && slider->getDoubleClickReturnValue() == .175f,
+    require(slider->isDoubleClickReturnEnabled() && exactEqual(slider->getDoubleClickReturnValue(), .175f),
         "Mechanics double-click is not configured for the chosen default");
     const auto valuesBefore = events.values, startsBefore = events.starts, endsBefore = events.ends;
     const juce::MouseEvent doubleClick(juce::Desktop::getInstance().getMainMouseSource(), {}, {},
         0, 0, 0, 0, 0, slider, slider, {}, {}, {}, 2, false);
     slider->mouseDoubleClick(doubleClick);
-    require(parameter.getValue() == .0875f && slider->getTextFromValue(slider->getValue()) == "40%",
+    require(exactEqual(parameter.getValue(), .0875f) && slider->getTextFromValue(slider->getValue()) == "40%",
         "Mechanics double-click did not restore the quieter default");
     require(events.values == valuesBefore + 1 && events.starts == startsBefore + 1 && events.ends == endsBefore + 1,
         "Mechanics double-click did not notify the host with one balanced gesture");
@@ -182,7 +190,7 @@ void mechanicsEditorMapping()
     const auto reopenValues = events.values, reopenStarts = events.starts, reopenEnds = events.ends;
     editor.reset(processor.createEditor());
     slider = mechanicsSlider(*editor);
-    require(slider != nullptr && slider->getValue() == .35f && parameter.getValue() == .175f
+    require(slider != nullptr && exactEqual(slider->getValue(), .35f) && exactEqual(parameter.getValue(), .175f)
         && slider->getTextFromValue(slider->getValue()) == "52%"
         && std::abs(slider->valueToProportionOfLength(slider->getValue()) - .519141433) < 1e-6,
         "reopening the editor reinterpreted a stored Mechanics gain");
@@ -219,7 +227,8 @@ void tuningEditorControls()
         "opening the editor on non-grid tuning wrote host automation");
     auto* slider = findSliderNamed(*editor, "A4 TUNING");
     require(slider != nullptr, "A4 TUNING slider is not exposed in the editor");
-    require(slider->getMinimum() == 415.0 && slider->getMaximum() == 466.0 && slider->getInterval() == 0.1,
+    require(exactEqual(slider->getMinimum(), 415.0) && exactEqual(slider->getMaximum(), 466.0)
+        && exactEqual(slider->getInterval(), 0.1),
         "A4 TUNING slider does not have the expected 415..466 / 0.1 Hz range");
 
     juce::Button *plus = nullptr, *minus = nullptr;
@@ -342,11 +351,11 @@ void channelWideReleaseOwnership(int controller, int note, int releaseChannel)
 
     for (int channel = 0; channel < 2; ++channel)
         for (int frame = 0; frame < 256; ++frame)
-            require(actual.getSample(channel, frame) == expected.getSample(channel, frame),
+            require(exactEqual(actual.getSample(channel, frame), expected.getSample(channel, frame)),
                 "channel-wide MIDI release corrupted GUI/host piano ownership");
-    require(guiRelease.softLevel.load() == reference.softLevel.load()
-        && guiRelease.sostenutoLevel.load() == reference.sostenutoLevel.load()
-        && guiRelease.sustainLevel.load() == reference.sustainLevel.load(),
+    require(exactEqual(guiRelease.softLevel.load(), reference.softLevel.load())
+        && exactEqual(guiRelease.sostenutoLevel.load(), reference.sostenutoLevel.load())
+        && exactEqual(guiRelease.sustainLevel.load(), reference.sustainLevel.load()),
         "channel-wide MIDI release corrupted GUI/host pedal ownership");
     if (note == 60)
         require(expected.getMagnitude(0, 256) > 1e-8f, "ownership piano witness was silent");
@@ -458,19 +467,20 @@ int main()
                     require(std::abs(raw(chosen, id) - value) < 1e-6f, "a preset did not set one of its controls");
                 require(chosen.getProgramName(program) == preset.name, "a program is not named as its preset");
             }
-            require(raw(chosen, "gain") == .5f && raw(chosen, "tuning") == 443.0f && raw(chosen, "mechanics") == .5f
-                && raw(chosen, "mute") == .2f && raw(chosen, "sustain") == .6f,
+            require(exactEqual(raw(chosen, "gain"), .5f) && exactEqual(raw(chosen, "tuning"), 443.0f)
+                && exactEqual(raw(chosen, "mechanics"), .5f)
+                && exactEqual(raw(chosen, "mute"), .2f) && exactEqual(raw(chosen, "sustain"), .6f),
                 "a preset moved the output, the tuning, the action, the mute or a pedal");
             for (const char* inv : { "invertClose", "invertXY", "invertLive", "invertDistant", "invertTube" })
-                require(raw(chosen, inv) == 1.0f, "factory preset overwrote microphone polarity inversion");
+                require(exactEqual(raw(chosen, inv), 1.0f), "factory preset overwrote microphone polarity inversion");
             chosen.setCurrentProgram(4);
-            require(raw(chosen, "body") == static_cast<float>(keyra::model::Body::upright), "program 5 is not the upright");
+            require(exactEqual(raw(chosen, "body"), static_cast<float>(keyra::model::Body::upright)), "program 5 is not the upright");
             juce::MemoryBlock saved;
             chosen.getStateInformation(saved);
             KeyraAudioProcessor reopened;
             reopened.setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
-            require(raw(reopened, "body") == static_cast<float>(keyra::model::Body::upright) && reopened.getCurrentProgram() == 4
-                && raw(reopened, "gain") == .5f, "the upright and its program were not restored");
+            require(exactEqual(raw(reopened, "body"), static_cast<float>(keyra::model::Body::upright)) && reopened.getCurrentProgram() == 4
+                && exactEqual(raw(reopened, "gain"), .5f), "the upright and its program were not restored");
             {
                 // A session from before 2.16.0 saved only the number, in the
                 // older bank's order, where the upright was program 6.
@@ -481,7 +491,7 @@ int main()
                 juce::AudioProcessor::copyXmlToBinary(*xml, older);
                 KeyraAudioProcessor old;
                 old.setStateInformation(older.getData(), static_cast<int>(older.getSize()));
-                require(old.getCurrentProgram() == 4 && raw(old, "body") == static_cast<float>(keyra::model::Body::upright),
+                require(old.getCurrentProgram() == 4 && exactEqual(raw(old, "body"), static_cast<float>(keyra::model::Body::upright)),
                     "a session from before 2.16.0 did not find its program by the older bank");
             }
             const auto last = chosen.getNumPrograms() - 1;
@@ -509,7 +519,8 @@ int main()
             set(reopened, "invertClose", 1.0f);
             reopened.setStateInformation(trimmed.getData(), static_cast<int>(trimmed.getSize()));
             require(std::abs(raw(reopened, "micLive") - .7f) < 1e-6f, "a 2.14 session was refused");
-            require(raw(reopened, "micTube") == keyra::Parameters{}.mic[keyra::model::micTube] && raw(reopened, "invertClose") == 0.0f,
+            require(exactEqual(raw(reopened, "micTube"), keyra::Parameters{}.mic[keyra::model::micTube])
+                && exactEqual(raw(reopened, "invertClose"), 0.0f),
                 "a 2.14 session left the tube or a polarity where the instance had it");
         }
         {
@@ -523,7 +534,7 @@ int main()
             juce::MemoryBlock saved;
             prepped.getStateInformation(saved);
             reopened.setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
-            require(raw(reopened, "temperament") == 3.0f && raw(reopened, "preparation") == 2.0f
+            require(exactEqual(raw(reopened, "temperament"), 3.0f) && exactEqual(raw(reopened, "preparation"), 2.0f)
                 && std::abs(raw(reopened, "prepAmount") - .75f) < 1e-6f
                 && std::abs(raw(reopened, "prepPosition") - .38f) < 1e-6f,
                 "temperament or preparation state was not restored");
@@ -537,29 +548,29 @@ int main()
             set(older, "prepAmount", .6f);
             set(older, "prepPosition", .14f);
             older.setStateInformation(trimmed.getData(), static_cast<int>(trimmed.getSize()));
-            require(raw(older, "temperament") == 0.0f && raw(older, "preparation") == 0.0f
-                && raw(older, "prepAmount") == 0.0f && std::abs(raw(older, "prepPosition") - .30f) < 1e-6f,
+            require(exactEqual(raw(older, "temperament"), 0.0f) && exactEqual(raw(older, "preparation"), 0.0f)
+                && exactEqual(raw(older, "prepAmount"), 0.0f) && std::abs(raw(older, "prepPosition") - .30f) < 1e-6f,
                 "pre-3.0 session left temperament or preparation where the instance had it");
         }
         {
             // Each microphone's own output, when the host turns it on: the
             // pairs stereo, the tube mono, every one sounding at full level
             // whatever its fader, and the mix as it is without them.
-            const auto play = [](KeyraAudioProcessor& processor, bool buses) {
+            const auto play = [](KeyraAudioProcessor& instance, bool buses) {
                 if (buses) {
-                    auto layout = processor.getBusesLayout();
+                    auto layout = instance.getBusesLayout();
                     for (int bus = 1; bus < static_cast<int>(layout.outputBuses.size()); ++bus)
                         layout.outputBuses.getReference(bus) = bus == keyra::model::micCount
                             ? juce::AudioChannelSet::mono() : juce::AudioChannelSet::stereo();
-                    require(processor.setBusesLayout(layout), "the microphones' outputs were refused");
+                    require(instance.setBusesLayout(layout), "the microphones' outputs were refused");
                 }
-                processor.prepareToPlay(48000, 128);
-                juce::AudioBuffer<float> audio(processor.getTotalNumOutputChannels(), 128);
+                instance.prepareToPlay(48000, 128);
+                juce::AudioBuffer<float> audio(instance.getTotalNumOutputChannels(), 128);
                 juce::MidiBuffer midi;
                 midi.addEvent(juce::MidiMessage::noteOn(1, 60, .8f), 0);
                 std::vector<std::vector<float>> result(static_cast<size_t>(audio.getNumChannels()));
                 for (int block = 0; block < 40; ++block) {
-                    processor.processBlock(audio, midi);
+                    instance.processBlock(audio, midi);
                     midi.clear();
                     for (int channel = 0; channel < audio.getNumChannels(); ++channel)
                         for (int frame = 0; frame < 128; ++frame) result[static_cast<size_t>(channel)].push_back(audio.getSample(channel, frame));
@@ -590,28 +601,29 @@ int main()
                 { "tuning", "442" }, { "mute", "0.1" }, { "sustain", "0" }, { "sostenuto", "0" }, { "soft", "0" }, { "quality", "2" },
                 { "strings1", "1" }, { "strings2", "0" }, { "hammers1", "1" }, { "stiffness", "0.5" }, { "mechanics", "0.35" }, { "mic", "0.3" } });
             reopened.setStateInformation(grand.getData(), static_cast<int>(grand.getSize()));
-            require(std::abs(raw(reopened, "gain") - .6f) < 1e-6f && raw(reopened, "width") == .5f && raw(reopened, "tuning") == 442.0f
+            require(std::abs(raw(reopened, "gain") - .6f) < 1e-6f && exactEqual(raw(reopened, "width"), .5f)
+                && exactEqual(raw(reopened, "tuning"), 442.0f)
                 && std::abs(raw(reopened, "mute") - .1f) < 1e-6f && std::abs(raw(reopened, "mechanics") - .35f) < 1e-6f,
                 "a 1.x session lost a control that still means what it did");
             require(std::abs(raw(reopened, "hammer") - .5f) < 1e-6f && std::abs(raw(reopened, "sympathetic") - .5f) < 1e-6f,
                 "a 1.x session's Brightness and Resonance did not become the hammers and the sympathetic strings");
-            require(raw(reopened, "body") == static_cast<float>(keyra::model::Body::concertGrand) && reopened.getCurrentProgram() == 2,
+            require(exactEqual(raw(reopened, "body"), static_cast<float>(keyra::model::Body::concertGrand)) && reopened.getCurrentProgram() == 2,
                 "a 1.x session of the grand did not load the concert grand and its program");
             const keyra::Parameters initial;
-            require(raw(reopened, "age") == initial.age && raw(reopened, "micDistant") == initial.mic[keyra::model::micDistant]
-                && raw(reopened, "detune") == initial.detune && raw(reopened, "lid") == initial.lid,
+            require(exactEqual(raw(reopened, "age"), initial.age) && exactEqual(raw(reopened, "micDistant"), initial.mic[keyra::model::micDistant])
+                && exactEqual(raw(reopened, "detune"), initial.detune) && exactEqual(raw(reopened, "lid"), initial.lid),
                 "a 1.x session left a control it did not have off its default");
             // The upright where its strings were mostly the upright's, by the
             // weights or by the older piano choice.
             for (const auto& upright : { session1(5, { { "strings1", "0.2" }, { "strings2", "0.8" } }), session1(5, { { "model", "1" } }) }) {
                 set(reopened, "body", 0);
                 reopened.setStateInformation(upright.getData(), static_cast<int>(upright.getSize()));
-                require(raw(reopened, "body") == static_cast<float>(keyra::model::Body::upright) && reopened.getCurrentProgram() == 5,
+                require(exactEqual(raw(reopened, "body"), static_cast<float>(keyra::model::Body::upright)) && reopened.getCurrentProgram() == 5,
                     "a 1.x session of the upright did not load the upright");
             }
             const auto third = session1(8, { { "strings3", "1" }, { "strings2", "0.4" } });
             reopened.setStateInformation(third.getData(), static_cast<int>(third.getSize()));
-            require(raw(reopened, "body") == static_cast<float>(keyra::model::Body::concertGrand),
+            require(exactEqual(raw(reopened, "body"), static_cast<float>(keyra::model::Body::concertGrand)),
                 "a 1.x session of another grand did not load the concert grand");
             // What is not a 1.x session is refused whole.
             const auto kept = reopened.parameters.copyState().toXmlString();
@@ -624,8 +636,8 @@ int main()
         {
             // Every control reaches the engine: a strike under it plays
             // otherwise than the default's.
-            const auto play = [](KeyraAudioProcessor& processor) {
-                processor.prepareToPlay(48000, 128);
+            const auto play = [](KeyraAudioProcessor& instance) {
+                instance.prepareToPlay(48000, 128);
                 juce::AudioBuffer<float> audio(2, 128);
                 juce::MidiBuffer midi;
                 midi.addEvent(juce::MidiMessage::noteOn(1, 60, .8f), 0);
@@ -633,7 +645,7 @@ int main()
                 std::vector<float> result;
                 for (int block = 0; block < 100; ++block) {
                     if (block == 50) midi.addEvent(juce::MidiMessage::noteOff(1, 60), 0);
-                    processor.processBlock(audio, midi);
+                    instance.processBlock(audio, midi);
                     midi.clear();
                     for (int channel = 0; channel < 2; ++channel)
                         for (int frame = 0; frame < 128; ++frame) result.push_back(audio.getSample(channel, frame));
@@ -647,11 +659,30 @@ int main()
                 { "mechanics", 0.0f }, { "body", 3.0f }, { "hammer", .8f }, { "age", .9f }, { "detune", .9f }, { "stretch", 0.0f },
                 { "dynamics", 1.0f }, { "lid", 0.0f }, { "soundboard", 1.0f }, { "sympathetic", 1.0f }, { "duplex", 1.0f },
                 { "micClose", .4f }, { "micXY", .8f }, { "micLive", .8f }, { "micDistant", .8f }, { "room", 1.0f }, { "felt", .8f },
-                { "micTube", .8f }, { "invertClose", 1.0f } };
+                { "micTube", .8f }, { "invertClose", 1.0f }, { "temperament", 2.0f } };
             for (const auto& [id, value] : changes) {
                 KeyraAudioProcessor changed;
                 set(changed, id, value);
                 if (play(changed) == reference) throw std::runtime_error(std::string(id) + " did not reach the engine");
+            }
+            {
+                KeyraAudioProcessor prepOff, preppedRef, preppedAmt, preppedPosRef, preppedPos, plucked;
+                set(prepOff, "prepAmount", .75f);
+                set(plucked, "preparation", 2.0f);
+                set(plucked, "prepAmount", .75f);
+                for (auto* p : { &preppedRef, &preppedAmt, &preppedPosRef, &preppedPos })
+                    set(*p, "preparation", 1.0f);
+                set(preppedAmt, "prepAmount", .8f);
+                set(preppedPosRef, "prepAmount", .75f);
+                set(preppedPos, "prepAmount", .75f);
+                set(preppedPos, "prepPosition", .10f);
+                const auto offAudio = play(prepOff), boltAudio = play(preppedPosRef);
+                if (boltAudio == offAudio || play(plucked) == boltAudio || play(plucked) == offAudio)
+                    throw std::runtime_error("preparation did not reach the engine");
+                if (play(preppedAmt) == play(preppedRef))
+                    throw std::runtime_error("prepAmount did not reach the engine");
+                if (play(preppedPos) == boltAudio)
+                    throw std::runtime_error("prepPosition did not reach the engine");
             }
             // Each polarity flips its microphone, with that microphone up and
             // the close pair down: its room included, which it hears inside
@@ -661,10 +692,10 @@ int main()
                 { "micDistant", "invertDistant" }, { "micTube", "invertTube" } }};
             for (const auto& [mic, invert] : flips) {
                 KeyraAudioProcessor upright, flipped;
-                for (auto* processor : { &upright, &flipped }) {
-                    set(*processor, "micClose", 0.0f);
-                    set(*processor, "mechanics", 0.0f);
-                    set(*processor, mic, 1.0f);
+                for (auto* instance : { &upright, &flipped }) {
+                    set(*instance, "micClose", 0.0f);
+                    set(*instance, "mechanics", 0.0f);
+                    set(*instance, mic, 1.0f);
                 }
                 set(flipped, invert, 1.0f);
                 const auto a = play(upright), b = play(flipped);
@@ -691,7 +722,7 @@ int main()
         double energy = 0;
         for (size_t i = 0; i < large.size(); ++i) {
             require(std::isfinite(large[i]), "nonfinite plugin output");
-            if (i < 74) require(large[i] == 0, "MIDI note played before its sample position");
+            if (i < 74) require(exactEqual(large[i], 0), "MIDI note played before its sample position");
             energy += large[i] * large[i];
         }
         require(energy > 1e-8, "plugin is silent");
@@ -719,7 +750,7 @@ int main()
             sustained.processBlock(pedalAudio, pedalMidi);
             for (int channel = 0; channel < 2; ++channel)
                 for (int i = 0; i < 128; ++i)
-                    require(audio.getSample(channel, i) == pedalAudio.getSample(channel, i),
+                    require(exactEqual(audio.getSample(channel, i), pedalAudio.getSample(channel, i)),
                         "pedal keyswitches produced piano notes");
             require(pedals.softLevel.load() > .99f && pedals.sostenutoLevel.load() > .99f
                 && pedals.sustainLevel.load() > .99f, "keyswitch state was not published for visible pedals");
@@ -753,11 +784,11 @@ int main()
         juce::AudioBuffer<float> keyboardBuffer(2, 128);
         juce::MidiBuffer noMidi;
         processor.processBlock(keyboardBuffer, noMidi);
-        require(keyboardBuffer.getMagnitude(0, 128) == 0, "reset retained queued keyboard note");
+        require(exactEqual(keyboardBuffer.getMagnitude(0, 128), 0), "reset retained queued keyboard note");
         for (int i = 0; i < 255; ++i) processor.enqueueKeyboard(true, 60, .8f);
         processor.enqueueKeyboard(false, 60, 0);
         processor.processBlock(keyboardBuffer, noMidi);
-        require(keyboardBuffer.getMagnitude(0, 128) == 0, "keyboard overflow left queued keys sounding");
+        require(exactEqual(keyboardBuffer.getMagnitude(0, 128), 0), "keyboard overflow left queued keys sounding");
         set(processor, "mute", 0);
         set(processor, "sympathetic", 0);
         processor.enqueueKeyboard(true, 60, .8f);
@@ -784,7 +815,7 @@ int main()
                 juce::MidiBuffer midi;
                 midi.addEvent(juce::MidiMessage::noteOn(1, 60, .8f), 0);
                 invalidSr.processBlock(audio, midi);
-                require(audio.getMagnitude(0, 128) == 0.0f && midi.isEmpty(), "invalid sample rate produced audio or leaked MIDI");
+                require(exactEqual(audio.getMagnitude(0, 128), 0.0f) && midi.isEmpty(), "invalid sample rate produced audio or leaked MIDI");
             }
         }
         {
@@ -810,14 +841,14 @@ int main()
             bp.processBlockBypassed(audio, midi);
             allocationProbe::active = false;
             require(allocationProbe::count == allocsBefore, "processBlockBypassed allocated in callback");
-            require(audio.getMagnitude(0, 128) == 0.0f && midi.isEmpty()
-                && bp.outputPeak.load() == 0.0f && !bp.noteActivity.load(),
+            require(exactEqual(audio.getMagnitude(0, 128), 0.0f) && midi.isEmpty()
+                && exactEqual(bp.outputPeak.load(), 0.0f) && !bp.noteActivity.load(),
                 "processBlockBypassed did not clear audio, MIDI, and meters");
             bp.processBlock(audio, midi);
-            require(audio.getMagnitude(0, 128) == 0.0f, "unbypassing after bypass resumed a frozen voice or queued note");
+            require(exactEqual(audio.getMagnitude(0, 128), 0.0f), "unbypassing after bypass resumed a frozen voice or queued note");
             for (int b = 0; b < 12; ++b) {
                 bp.processBlock(audio, midi);
-                require(audio.getMagnitude(0, 128) == 0.0f, "unbypassing produced delayed audio from frozen voice");
+                require(exactEqual(audio.getMagnitude(0, 128), 0.0f), "unbypassing produced delayed audio from frozen voice");
             }
         }
         {
@@ -837,7 +868,7 @@ int main()
             const juce::uint8 truncNoteOn[] { 0x90, 60 };
             badMidi.addEvent(truncNoteOn, 2, 0);
             guarded.processBlock(monoBuf, badMidi);
-            require(monoBuf.getMagnitude(0, 64) == 0.0f && badMidi.isEmpty(), "1-channel buffer did not bail safely");
+            require(exactEqual(monoBuf.getMagnitude(0, 64), 0.0f) && badMidi.isEmpty(), "1-channel buffer did not bail safely");
             juce::AudioBuffer<float> twoCh(2, 64);
             twoCh.clear();
             badMidi.addEvent(juce::MidiMessage::programChange(1, 5), 0);
@@ -907,6 +938,95 @@ int main()
             guard.setStateInformation(badProgOob.getData(), static_cast<int>(badProgOob.getSize()));
             require(guard.parameters.copyState().toXmlString() == baselineXml,
                 "schema-2 state with out-of-range program changed parameters");
+        }
+        {
+            // Restored parameters sync immediately in prepareToPlay()/reset(): no phantom sustain thump, no gain-ramp bleed.
+            KeyraAudioProcessor source;
+            set(source, "sustain", 1.0f);
+            set(source, "gain", 0.0f);
+            juce::MemoryBlock syncState;
+            source.getStateInformation(syncState);
+
+            KeyraAudioProcessor synced;
+            set(synced, "gain", 1.0f);
+            synced.setStateInformation(syncState.getData(), static_cast<int>(syncState.getSize()));
+            synced.prepareToPlay(48000, 128);
+            require(synced.sustainLevel.load() > .99f,
+                "prepareToPlay did not publish restored sustain level");
+            synced.reset();
+            require(synced.sustainLevel.load() > .99f,
+                "reset did not publish restored sustain level");
+            juce::AudioBuffer<float> audio(2, 128);
+            juce::MidiBuffer midi;
+            midi.addEvent(juce::MidiMessage::noteOn(1, 60, .9f), 0);
+            for (int b = 0; b < 8; ++b) {
+                synced.processBlock(audio, midi);
+                midi.clear();
+                require(exactEqual(audio.getMagnitude(0, 128), 0.0f),
+                    "restored zero gain bled into initial blocks after prepareToPlay/reset");
+            }
+
+            set(source, "gain", .7f);
+            source.getStateInformation(syncState);
+            KeyraAudioProcessor quietPedal;
+            quietPedal.setStateInformation(syncState.getData(), static_cast<int>(syncState.getSize()));
+            quietPedal.prepareToPlay(48000, 128);
+            require(quietPedal.sustainLevel.load() > .99f,
+                "restored sustain pedal was not active immediately after prepareToPlay");
+            for (int b = 0; b < 8; ++b) {
+                quietPedal.processBlock(audio, midi);
+                require(exactEqual(audio.getMagnitude(0, 128), 0.0f),
+                    "restored sustain pedal produced phantom thump after prepareToPlay");
+            }
+        }
+        {
+            // Strict locale-independent decimal parsing in setStateInformation().
+            KeyraAudioProcessor target;
+            set(target, "hammer", .42f);
+            const auto baselineXml = target.parameters.copyState().toXmlString();
+            juce::MemoryBlock state2;
+            target.getStateInformation(state2);
+            const auto patchSchema2 = [&state2](const char* val) {
+                auto xml = juce::AudioProcessor::getXmlFromBinary(state2.getData(), static_cast<int>(state2.getSize()));
+                for (auto* child : xml->getChildIterator())
+                    if (child->getStringAttribute("id") == "hammer") child->setAttribute("value", val);
+                juce::MemoryBlock out;
+                juce::AudioProcessor::copyXmlToBinary(*xml, out);
+                return out;
+            };
+            for (const auto* badVal : { "1,5", "0x1p0", "1e9999999999", "1e400", "1e40", "-1e40", "inf", "-inf", ".", " 0.5" }) {
+                const auto badState = patchSchema2(badVal);
+                target.setStateInformation(badState.getData(), static_cast<int>(badState.getSize()));
+                require(target.parameters.copyState().toXmlString() == baselineXml,
+                    "strict state parser accepted malformed decimal number");
+            }
+            const auto sciState = patchSchema2("5e-1");
+            target.setStateInformation(sciState.getData(), static_cast<int>(sciState.getSize()));
+            require(std::abs(raw(target, "hammer") - .5f) < 1e-6f,
+                "strict state parser rejected valid scientific notation");
+        }
+        {
+            // Zero-sample processBlock and out-of-range MIDI sample timestamps are allocation-free and safe.
+            KeyraAudioProcessor edge;
+            edge.prepareToPlay(48000, 128);
+            juce::AudioBuffer<float> zeroBuf(2, 0);
+            juce::MidiBuffer midi;
+            midi.addEvent(juce::MidiMessage::noteOn(1, 60, .8f), 0);
+            const auto allocBefore = allocationProbe::count;
+            allocationProbe::active = true;
+            edge.processBlock(zeroBuf, midi);
+            juce::AudioBuffer<float> oobBuf(2, 64);
+            midi.clear();
+            midi.addEvent(juce::MidiMessage::noteOn(1, 60, .8f), -10);
+            midi.addEvent(juce::MidiMessage::noteOn(1, 64, .8f), 64 + 50);
+            edge.processBlock(oobBuf, midi);
+            allocationProbe::active = false;
+            require(allocationProbe::count == allocBefore,
+                "zero-sample processBlock or out-of-bounds MIDI timestamps allocated in callback");
+            for (int ch = 0; ch < 2; ++ch)
+                for (int i = 0; i < 64; ++i)
+                    require(std::isfinite(oobBuf.getSample(ch, i)),
+                        "out-of-bounds MIDI timestamps produced nonfinite output");
         }
         std::cout << "Plugin state validation, sample-accurate pedal/MIDI, block invariance: pass\n";
         return 0;

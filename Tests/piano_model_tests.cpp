@@ -814,7 +814,8 @@ int main(){
       c.room=to;piano.setControls(c);b.run(.1);
       const auto high=[&](double from,double to){double peak=0;
         for(std::size_t i=std::max<std::size_t>(2,b.take.at(from));i<b.take.at(to);++i)
-          peak=std::max(peak,std::abs(static_cast<double>(b.take.left[i])-2.*b.take.left[i-1]+b.take.left[i-2]));return peak;};
+          peak=std::max(peak,std::abs(static_cast<double>(b.take.left[i])-2.*b.take.left[i-1]+b.take.left[i-2]));
+        return peak;};
       return 20*std::log10(high(1,1.003)/high(.5,1));};
     for(const auto& move:{std::pair<float,float>{.3f,.9f},{.6f,.65f},{1,0}}){const double over=click(move.first,move.second);
       std::cout<<"Room "<<move.first<<" to "<<move.second<<" on the distant pair: "<<over<<" dB of high band over the playing's\n";
