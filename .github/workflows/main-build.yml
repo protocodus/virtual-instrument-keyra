@@ -28,6 +28,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          submodules: recursive
           persist-credentials: false
 
       - name: Install Ninja
@@ -86,6 +87,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          submodules: recursive
           persist-credentials: false
 
       - name: Build universal plug-in and run tests
@@ -132,6 +134,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          submodules: recursive
           persist-credentials: false
 
       - name: Install JUCE Linux dependencies
@@ -173,6 +176,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          submodules: recursive
           persist-credentials: false
 
       - name: Configure and build
@@ -207,6 +211,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          submodules: recursive
           persist-credentials: false
 
       - name: Build the libFuzzer target
@@ -253,6 +258,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          submodules: recursive
           persist-credentials: false
 
       - name: Install JUCE Linux dependencies
@@ -336,6 +342,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          submodules: recursive
           persist-credentials: false
 
       - name: Download rendered audio and README copy

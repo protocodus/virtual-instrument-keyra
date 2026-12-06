@@ -23,6 +23,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          submodules: recursive
           persist-credentials: false
 
       - name: Install JUCE Linux dependencies
@@ -106,6 +107,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          submodules: recursive
           persist-credentials: false
 
       # build-macos.sh builds universal arm64 + x86_64 and runs the whole
@@ -145,6 +147,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          submodules: recursive
           persist-credentials: false
 
       - name: Configure DSP tests
@@ -195,6 +198,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          submodules: recursive
           persist-credentials: false
 
       - name: Configure instrumented DSP and tools
@@ -258,6 +262,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          submodules: recursive
           persist-credentials: false
 
       - name: Install JUCE Linux dependencies
@@ -290,6 +295,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          submodules: recursive
           persist-credentials: false
 
       - name: Configure, build and test the experiments

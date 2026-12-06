@@ -58,6 +58,8 @@ if(KEYRA_ENABLE_SANITIZERS)
     add_link_options(-fsanitize=address,undefined,float-cast-overflow)
 endif()
 
+add_subdirectory(External/ProtocodusDSP)
+
 set(KEYRA_DSP_SOURCES Source/DSP/KeyraEngine.cpp Source/DSP/PianoModel.cpp)
 set(KEYRA_DSP_HEADERS
     Source/DSP/KeyraEngine.h
@@ -70,6 +72,7 @@ set(KEYRA_DSP_HEADERS
 
 add_library(KeyraDSP STATIC ${KEYRA_DSP_SOURCES} ${KEYRA_DSP_HEADERS})
 target_include_directories(KeyraDSP PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/Source")
+target_link_libraries(KeyraDSP PUBLIC Protocodus::DSP)
 target_compile_features(KeyraDSP PUBLIC cxx_std_20)
 set_target_properties(KeyraDSP PROPERTIES POSITION_INDEPENDENT_CODE ON)
 if(MSVC)
@@ -84,6 +87,7 @@ if(NOT MSVC)
     add_library(KeyraDSPCxx17 OBJECT ${KEYRA_DSP_SOURCES})
     target_include_directories(KeyraDSPCxx17
         PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Source")
+    target_link_libraries(KeyraDSPCxx17 PRIVATE Protocodus::DSP)
     set_target_properties(KeyraDSPCxx17 PROPERTIES
         CXX_STANDARD 17
         CXX_STANDARD_REQUIRED ON
@@ -272,6 +276,7 @@ if(BUILD_TESTING)
 
     add_executable(KeyraMicFieldTests Tests/mic_field_tests.cpp)
     target_include_directories(KeyraMicFieldTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Source")
+    target_link_libraries(KeyraMicFieldTests PRIVATE Protocodus::DSP)
     target_compile_features(KeyraMicFieldTests PRIVATE cxx_std_17)
     add_test(NAME Keyra.MicField COMMAND KeyraMicFieldTests)
 
