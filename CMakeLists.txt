@@ -315,6 +315,7 @@ if(BUILD_TESTING)
         endif()
         add_executable(KeyraDspFuzz Tests/DspFuzz.cpp ${KEYRA_DSP_SOURCES})
         target_include_directories(KeyraDspFuzz PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Source")
+        target_link_libraries(KeyraDspFuzz PRIVATE Protocodus::DSP)
         target_compile_options(KeyraDspFuzz PRIVATE
             -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
         target_link_options(KeyraDspFuzz PRIVATE -fsanitize=fuzzer,address,undefined)
