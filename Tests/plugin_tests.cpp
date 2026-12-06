@@ -1,5 +1,7 @@
 #include "PluginProcessor.h"
+#include "PluginEditor.h"
 #include <juce_gui_basics/juce_gui_basics.h>
+#include <algorithm>
 #include <cmath>
 #include <iostream>
 #include <stdexcept>
@@ -188,6 +190,65 @@ void mechanicsEditorMapping()
         "reopening the editor wrote Mechanics automation");
 }
 
+juce::Slider* findSliderNamed(juce::Component& component, const char* name)
+{
+    if (auto* slider = dynamic_cast<juce::Slider*>(&component); slider != nullptr && slider->getName() == name)
+        return slider;
+    for (auto* child : component.getChildren())
+        if (auto* slider = findSliderNamed(*child, name)) return slider;
+    return nullptr;
+}
+
+void tuningEditorControls()
+{
+    KeyraAudioProcessor processor;
+    set(processor, "tuning", 440.15f);
+    auto& parameter = *processor.parameters.getParameter("tuning");
+    struct HostEvents final : juce::AudioProcessorParameter::Listener {
+        explicit HostEvents(juce::AudioProcessorParameter& p) : parameter(p) { parameter.addListener(this); }
+        ~HostEvents() override { parameter.removeListener(this); }
+        void parameterValueChanged(int, float) override { ++values; }
+        void parameterGestureChanged(int, bool starting) override { if (starting) ++starts; else ++ends; }
+        juce::AudioProcessorParameter& parameter;
+        int values = 0, starts = 0, ends = 0;
+    } events(parameter);
+
+    std::unique_ptr<juce::AudioProcessorEditor> editor(processor.createEditor());
+    require(editor != nullptr, "Tuning editor could not be created");
+    require(events.values == 0 && events.starts == 0 && events.ends == 0,
+        "opening the editor on non-grid tuning wrote host automation");
+    auto* slider = findSliderNamed(*editor, "A4 TUNING");
+    require(slider != nullptr, "A4 TUNING slider is not exposed in the editor");
+    require(slider->getMinimum() == 415.0 && slider->getMaximum() == 466.0 && slider->getInterval() == 0.1,
+        "A4 TUNING slider does not have the expected 415..466 / 0.1 Hz range");
+
+    juce::Button *plus = nullptr, *minus = nullptr;
+    for (auto* child : slider->getChildren()) {
+        if (auto* btn = dynamic_cast<juce::Button*>(child)) {
+            if (btn->getButtonText() == "+") plus = btn;
+            else if (btn->getButtonText() == "-") minus = btn;
+        }
+    }
+    require(plus != nullptr && minus != nullptr, "A4 TUNING IncDecButtons are missing");
+    require(plus->onClick != nullptr && minus->onClick != nullptr, "A4 TUNING button callbacks missing");
+    set(processor, "tuning", 440.0f);
+    plus->onClick();
+    require(std::abs(raw(processor, "tuning") - 440.1f) < 1e-4f,
+        "clicking A4 TUNING '+' did not increment by 0.1 Hz");
+    minus->onClick();
+    require(std::abs(raw(processor, "tuning") - 440.0f) < 1e-4f,
+        "clicking A4 TUNING '-' did not decrement by 0.1 Hz");
+
+    KeyraAboutArea* about = nullptr;
+    for (auto* child : editor->getChildren())
+        if (auto* found = dynamic_cast<KeyraAboutArea*>(child)) about = found;
+    require(about != nullptr && !about->getBounds().isEmpty(), "About hit area missing");
+    for (auto* child : editor->getChildren())
+        if (auto* combo = dynamic_cast<juce::ComboBox*>(child))
+            require(!about->getBounds().intersects(combo->getBounds()),
+                "About hit area overlaps a ComboBox header control");
+}
+
 std::vector<float> render(int block)
 {
     KeyraAudioProcessor processor;
@@ -335,6 +396,7 @@ int main()
         juce::ScopedJuceInitialiser_GUI initialise;
         mechanicsStateCompatibility();
         mechanicsEditorMapping();
+        tuningEditorControls();
         KeyraAudioProcessor processor;
         set(processor, "hammer", .83f);
         set(processor, "mute", .37f);
@@ -376,6 +438,8 @@ int main()
             set(chosen, "mechanics", .5f);
             set(chosen, "mute", .2f);
             set(chosen, "sustain", .6f);
+            for (const char* inv : { "invertClose", "invertXY", "invertLive", "invertDistant", "invertTube" })
+                set(chosen, inv, 1.0f);
             for (int program = 0; program < chosen.getNumPrograms(); ++program) {
                 // From any other piano, so every field is seen to be set.
                 chosen.setCurrentProgram((program + 5) % chosen.getNumPrograms());
@@ -397,6 +461,8 @@ int main()
             require(raw(chosen, "gain") == .5f && raw(chosen, "tuning") == 443.0f && raw(chosen, "mechanics") == .5f
                 && raw(chosen, "mute") == .2f && raw(chosen, "sustain") == .6f,
                 "a preset moved the output, the tuning, the action, the mute or a pedal");
+            for (const char* inv : { "invertClose", "invertXY", "invertLive", "invertDistant", "invertTube" })
+                require(raw(chosen, inv) == 1.0f, "factory preset overwrote microphone polarity inversion");
             chosen.setCurrentProgram(4);
             require(raw(chosen, "body") == static_cast<float>(keyra::model::Body::upright), "program 5 is not the upright");
             juce::MemoryBlock saved;
@@ -705,6 +771,143 @@ int main()
         processor.processBlock(keyboardBuffer, noMidi);
         allocationProbe::active = false;
         require(allocationProbe::count == allocationCount, "ignored SysEx allocated in callback");
+        {
+            // Invalid sample rates reset latency to 0 and silence processBlock.
+            KeyraAudioProcessor invalidSr;
+            invalidSr.prepareToPlay(48000, 128);
+            require(invalidSr.getLatencySamples() > 0, "valid sample rate reported zero latency");
+            for (const double rate : { 0.0, 11025.0, 384000.0, std::numeric_limits<double>::quiet_NaN() }) {
+                invalidSr.prepareToPlay(rate, 128);
+                require(invalidSr.getLatencySamples() == 0, "invalid sample rate retained non-zero latency");
+                juce::AudioBuffer<float> audio(2, 128);
+                audio.clear();
+                juce::MidiBuffer midi;
+                midi.addEvent(juce::MidiMessage::noteOn(1, 60, .8f), 0);
+                invalidSr.processBlock(audio, midi);
+                require(audio.getMagnitude(0, 128) == 0.0f && midi.isEmpty(), "invalid sample rate produced audio or leaked MIDI");
+            }
+        }
+        {
+            // processBlockBypassed allocates nothing, clears voices/queues/meters, and resumes cleanly.
+            KeyraAudioProcessor bp;
+            bp.prepareToPlay(48000, 128);
+            juce::AudioBuffer<float> audio(2, 128);
+            juce::MidiBuffer midi;
+            midi.addEvent(juce::MidiMessage::noteOn(1, 60, .9f), 0);
+            float initialPeak = 0.0f;
+            for (int b = 0; b < 12; ++b) {
+                bp.processBlock(audio, midi);
+                initialPeak = std::max(initialPeak, audio.getMagnitude(0, 128));
+            }
+            require(initialPeak > 1e-4f && bp.outputPeak.load() > 1e-4f && bp.noteActivity.load(),
+                "bypass test initial strike failed to sound");
+            bp.enqueueKeyboard(true, 64, .9f);
+            midi.clear();
+            midi.addEvent(juce::MidiMessage::noteOn(1, 67, .9f), 0);
+            const auto allocsBefore = allocationProbe::count;
+            allocationProbe::active = true;
+            bp.processBlockBypassed(audio, midi);
+            bp.processBlockBypassed(audio, midi);
+            allocationProbe::active = false;
+            require(allocationProbe::count == allocsBefore, "processBlockBypassed allocated in callback");
+            require(audio.getMagnitude(0, 128) == 0.0f && midi.isEmpty()
+                && bp.outputPeak.load() == 0.0f && !bp.noteActivity.load(),
+                "processBlockBypassed did not clear audio, MIDI, and meters");
+            bp.processBlock(audio, midi);
+            require(audio.getMagnitude(0, 128) == 0.0f, "unbypassing after bypass resumed a frozen voice or queued note");
+            for (int b = 0; b < 12; ++b) {
+                bp.processBlock(audio, midi);
+                require(audio.getMagnitude(0, 128) == 0.0f, "unbypassing produced delayed audio from frozen voice");
+            }
+        }
+        {
+            // Undersized buffers (1 channel or missing enabled mic buses) and 2-byte/truncated MIDI fail safely without allocations.
+            KeyraAudioProcessor guarded;
+            auto layout = guarded.getBusesLayout();
+            for (int bus = 1; bus < static_cast<int>(layout.outputBuses.size()); ++bus)
+                layout.outputBuses.getReference(bus) = bus == keyra::model::micCount
+                    ? juce::AudioChannelSet::mono() : juce::AudioChannelSet::stereo();
+            require(guarded.setBusesLayout(layout), "aux bus enable failed");
+            guarded.prepareToPlay(48000, 64);
+            juce::AudioBuffer<float> monoBuf(1, 64);
+            monoBuf.clear();
+            juce::MidiBuffer badMidi;
+            badMidi.addEvent(juce::MidiMessage::programChange(1, 5), 0);
+            badMidi.addEvent(juce::MidiMessage::channelPressureChange(1, 64), 0);
+            const juce::uint8 truncNoteOn[] { 0x90, 60 };
+            badMidi.addEvent(truncNoteOn, 2, 0);
+            guarded.processBlock(monoBuf, badMidi);
+            require(monoBuf.getMagnitude(0, 64) == 0.0f && badMidi.isEmpty(), "1-channel buffer did not bail safely");
+            juce::AudioBuffer<float> twoCh(2, 64);
+            twoCh.clear();
+            badMidi.addEvent(juce::MidiMessage::programChange(1, 5), 0);
+            badMidi.addEvent(truncNoteOn, 2, 0);
+            badMidi.addEvent(juce::MidiMessage::noteOn(1, 60, .8f), 10);
+            const auto allocBefore = allocationProbe::count;
+            float maxTwoCh = 0.0f;
+            allocationProbe::active = true;
+            for (int b = 0; b < 24; ++b) {
+                guarded.processBlock(twoCh, badMidi);
+                maxTwoCh = std::max(maxTwoCh, twoCh.getMagnitude(0, 64));
+            }
+            allocationProbe::active = false;
+            require(allocationProbe::count == allocBefore && maxTwoCh > 1e-4f,
+                "undersized aux buffer or 2-byte/truncated MIDI crashed or dropped valid notes");
+        }
+        {
+            // CAS-max outputPeak retains transient max across quiet blocks; GUI keyboard triggers noteActivity, pedal keyswitch does not.
+            KeyraAudioProcessor meter;
+            meter.prepareToPlay(48000, 128);
+            juce::AudioBuffer<float> audio(2, 128);
+            juce::MidiBuffer midi;
+            meter.enqueueKeyboard(true, 14, 1.0f);
+            meter.processBlock(audio, midi);
+            require(!meter.noteActivity.load(), "GUI pedal keyswitch triggered noteActivity LED");
+            meter.enqueueKeyboard(true, 60, .9f);
+            for (int b = 0; b < 12; ++b) meter.processBlock(audio, midi);
+            require(meter.noteActivity.load(), "GUI piano key note-on did not trigger noteActivity LED");
+            const float peak1 = meter.outputPeak.load();
+            set(meter, "gain", 0.0f);
+            for (int b = 0; b < 4; ++b) meter.processBlock(audio, midi);
+            require(peak1 > 1e-4f && meter.outputPeak.load() >= peak1,
+                "quiet block overwrote prior transient peak before UI could read outputPeak");
+        }
+        {
+            // Schema-1 duplicate/missing-attr state and schema-2 negative/out-of-range program are rejected atomically.
+            KeyraAudioProcessor guard;
+            set(guard, "hammer", .42f);
+            const auto baselineXml = guard.parameters.copyState().toXmlString();
+            const auto dupSchema1 = session1(0, { { "gain", "0.5" }, { "gain", "0.9" } });
+            guard.setStateInformation(dupSchema1.getData(), static_cast<int>(dupSchema1.getSize()));
+            require(guard.parameters.copyState().toXmlString() == baselineXml,
+                "schema-1 state with duplicate PARAM ID changed parameters");
+            juce::XmlElement missingVal("KeyraState");
+            missingVal.setAttribute("schemaVersion", 1);
+            missingVal.setAttribute("program", 0);
+            missingVal.createNewChildElement("PARAM")->setAttribute("id", "gain");
+            juce::MemoryBlock missingValBin;
+            juce::AudioProcessor::copyXmlToBinary(missingVal, missingValBin);
+            guard.setStateInformation(missingValBin.getData(), static_cast<int>(missingValBin.getSize()));
+            require(guard.parameters.copyState().toXmlString() == baselineXml,
+                "schema-1 state missing PARAM value attribute changed parameters");
+
+            juce::MemoryBlock saved2;
+            guard.getStateInformation(saved2);
+            auto xml2 = juce::AudioProcessor::getXmlFromBinary(saved2.getData(), static_cast<int>(saved2.getSize()));
+            xml2->removeAttribute("programName");
+            xml2->setAttribute("program", -1);
+            juce::MemoryBlock badProgNeg;
+            juce::AudioProcessor::copyXmlToBinary(*xml2, badProgNeg);
+            guard.setStateInformation(badProgNeg.getData(), static_cast<int>(badProgNeg.getSize()));
+            require(guard.parameters.copyState().toXmlString() == baselineXml,
+                "schema-2 state with negative program changed parameters");
+            xml2->setAttribute("program", guard.getNumPrograms() + 5);
+            juce::MemoryBlock badProgOob;
+            juce::AudioProcessor::copyXmlToBinary(*xml2, badProgOob);
+            guard.setStateInformation(badProgOob.getData(), static_cast<int>(badProgOob.getSize()));
+            require(guard.parameters.copyState().toXmlString() == baselineXml,
+                "schema-2 state with out-of-range program changed parameters");
+        }
         std::cout << "Plugin state validation, sample-accurate pedal/MIDI, block invariance: pass\n";
         return 0;
     } catch (const std::exception& error) {

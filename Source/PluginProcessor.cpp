@@ -161,20 +161,47 @@ KeyraAudioProcessor::KeyraAudioProcessor()
 void KeyraAudioProcessor::prepareToPlay(double sampleRate, int)
 {
     prepared = std::isfinite(sampleRate) && sampleRate >= 22050.0 && sampleRate <= 192000.0;
-    if (prepared) engine.prepare(sampleRate);
-    setLatencySamples(engine.outputLatencySamples());
-    reset();
+    bypassed = false;
+    if (prepared) {
+        engine.prepare(sampleRate);
+        setLatencySamples(engine.outputLatencySamples());
+    } else {
+        engine.reset();
+        setLatencySamples(0);
+    }
+    resetWrapperState();
 }
 
 void KeyraAudioProcessor::reset()
 {
     engine.reset();
+    resetWrapperState();
+}
+
+void KeyraAudioProcessor::resetWrapperState() noexcept
+{
     keyboardRead.store(keyboardWrite.load(std::memory_order_acquire), std::memory_order_release);
     keyboardOverflow.store(false, std::memory_order_relaxed);
     keyboardHeld.fill(false);
     outputPeak.store(0.0f, std::memory_order_relaxed);
     noteActivity.store(false, std::memory_order_relaxed);
     publishPedals();
+}
+
+void KeyraAudioProcessor::processBlockBypassed(juce::AudioBuffer<float>& audio, juce::MidiBuffer& midi)
+{
+    juce::ScopedNoDenormals noDenormals;
+    audio.clear();
+    midi.clear();
+    if (!bypassed) {
+        reset();
+        bypassed = true;
+    } else {
+        keyboardRead.store(keyboardWrite.load(std::memory_order_acquire), std::memory_order_release);
+        keyboardOverflow.store(false, std::memory_order_relaxed);
+        outputPeak.store(0.0f, std::memory_order_relaxed);
+        noteActivity.store(false, std::memory_order_relaxed);
+    }
 }
 
 bool KeyraAudioProcessor::isBusesLayoutSupported(const BusesLayout& layout) const
@@ -219,7 +246,17 @@ void KeyraAudioProcessor::processBlock(juce::AudioBuffer<float>& audio, juce::Mi
 {
     juce::ScopedNoDenormals noDenormals;
     audio.clear();
-    if (!prepared || audio.getNumChannels() < 2) { midi.clear(); return; }
+    bypassed = false;
+    const auto busFits = [this, &audio](int busIndex) {
+        if (busIndex < 0 || busIndex >= getBusCount(false)) return false;
+        const auto* bus = getBus(false, busIndex);
+        if (bus == nullptr || !bus->isEnabled()) return false;
+        const auto width = getChannelCountOfBus(false, busIndex);
+        if (width <= 0) return false;
+        const auto offset = getChannelIndexInProcessBlockBuffer(false, busIndex, 0);
+        return offset >= 0 && offset + width <= audio.getNumChannels();
+    };
+    if (!prepared || !busFits(0) || getChannelCountOfBus(false, 0) < 2) { midi.clear(); return; }
     const auto value = [this](size_t i) { return values[i]->load(std::memory_order_relaxed); };
     keyra::Parameters p;
     p.gain = value(0);
@@ -267,8 +304,12 @@ void KeyraAudioProcessor::processBlock(juce::AudioBuffer<float>& audio, juce::Mi
         const auto event = keyboardQueue[read];
         if ((event.note >= 12 && event.note <= 14) || (event.note >= 21 && event.note <= 108)) {
             auto& held = keyboardHeld[static_cast<size_t>(event.note - 12)];
-            if (event.down && !held) { engine.noteOn(event.note, event.velocity, 1); held = true; }
-            else if (!event.down && held) { engine.noteOff(event.note, 1); held = false; }
+            if (event.down && !held) {
+                engine.noteOn(event.note, event.velocity, 1);
+                held = true;
+                if (event.note >= 21 && event.note <= 108)
+                    noteActivity.store(true, std::memory_order_relaxed);
+            } else if (!event.down && held) { engine.noteOff(event.note, 1); held = false; }
         }
         read = (read + 1) % keyboardQueue.size();
     }
@@ -276,13 +317,13 @@ void KeyraAudioProcessor::processBlock(juce::AudioBuffer<float>& audio, juce::Mi
     auto main = getBusBuffer(audio, false, 0);
     auto* left = main.getWritePointer(0);
     auto* right = main.getWritePointer(1);
-    const auto count = audio.getNumSamples();
+    const auto count = juce::jmax(0, audio.getNumSamples());
     // The microphones' own outputs the host has turned on; the tube's one
     // channel takes the model's left.
     std::array<float*, 2 * keyra::model::micCount> mics {};
     bool anyMic = false;
     for (int m = 0; m < keyra::model::micCount; ++m) {
-        if (getBusCount(false) <= m + 1 || !getBus(false, m + 1)->isEnabled()) continue;
+        if (!busFits(m + 1)) continue;
         auto bus = getBusBuffer(audio, false, m + 1);
         for (int ch = 0; ch < juce::jmin(2, bus.getNumChannels()); ++ch) {
             mics[static_cast<size_t>(2 * m + ch)] = bus.getWritePointer(ch);
@@ -303,20 +344,20 @@ void KeyraAudioProcessor::processBlock(juce::AudioBuffer<float>& audio, juce::Mi
         const auto frame = juce::jlimit(cursor, count, metadata.samplePosition);
         if (frame > cursor) render(cursor, frame - cursor);
         cursor = frame;
-        // Non-channel messages (notably arbitrarily long SysEx) are ignored
-        // before constructing MidiMessage, whose long-message path allocates.
-        if (metadata.numBytes > 0 && metadata.numBytes <= 3
-            && metadata.data[0] >= 0x80 && metadata.data[0] < 0xf0) {
+        // Non-channel messages (notably arbitrarily long SysEx) and channel messages
+        // unused by dispatch() are ignored before constructing MidiMessage.
+        if (metadata.numBytes == 3 && metadata.data != nullptr) {
             const auto status = metadata.data[0] & 0xf0;
-            const auto expectedBytes = status == 0xc0 || status == 0xd0 ? 2 : 3;
-            if (metadata.numBytes == expectedBytes) dispatch(metadata.getMessage());
+            if (status == 0x80 || status == 0x90 || status == 0xb0 || status == 0xe0)
+                dispatch(metadata.getMessage());
         }
     }
     if (cursor < count) render(cursor, count - cursor);
     float peak = 0;
     for (int i = 0; i < count; ++i)
         peak = juce::jmax(peak, std::abs(left[i]), std::abs(right[i]));
-    outputPeak.store(peak, std::memory_order_relaxed);
+    auto heldPeak = outputPeak.load(std::memory_order_relaxed);
+    while (peak > heldPeak && !outputPeak.compare_exchange_weak(heldPeak, peak, std::memory_order_relaxed)) {}
     publishPedals();
     midi.clear();
 }
@@ -379,9 +420,12 @@ void KeyraAudioProcessor::setStateInformation(const void* data, int bytes)
         };
         float upright = 0, others = 0;
         bool mechanics = false;
+        juce::StringArray seenIds;
         for (const auto child : state) {
-            if (!child.hasType("PARAM")) return;
+            if (!child.hasType("PARAM") || !child.hasProperty("id") || !child.hasProperty("value")) return;
             const auto id = child.getProperty("id").toString();
+            if (id.isEmpty() || seenIds.contains(id)) return;
+            seenIds.add(id);
             float value = 0;
             if (!parse(child.getProperty("value").toString(), value)) return;
             size_t index = 0;
@@ -411,7 +455,7 @@ void KeyraAudioProcessor::setStateInformation(const void* data, int bytes)
     } else if (program < static_cast<int>(std::size(programsBefore216))) {
         program = programNamed(programsBefore216[program]);
     }
-    if (program >= static_cast<int>(programs.size())) return;
+    if (program < 0 || program >= static_cast<int>(programs.size())) return;
     // Reject malformed or future state atomically. Never apply half a preset.
     std::array<bool, ids.size()> seen {};
     for (const auto child : state) {

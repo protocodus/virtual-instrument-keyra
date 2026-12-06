@@ -12,7 +12,7 @@ public:
         juce::Slider::SliderStyle, juce::Slider&) override;
 };
 
-// One of the views above the pedals: the piano's, the body's or the microphones' knobs.
+// One of the views above the pedals: the piano's, the body's, the microphones' or the preparation's controls.
 class KeyraTab final : public juce::Button
 {
 public:

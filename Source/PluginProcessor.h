@@ -16,6 +16,8 @@ public:
     bool isBusesLayoutSupported(const BusesLayout&) const override;
     void processBlock(juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
     using AudioProcessor::processBlock;
+    void processBlockBypassed(juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+    using AudioProcessor::processBlockBypassed;
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override { return true; }
     const juce::String getName() const override { return "Keyra"; }
@@ -46,9 +48,10 @@ private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
     void dispatch(const juce::MidiMessage&) noexcept;
     void publishPedals() noexcept;
+    void resetWrapperState() noexcept;
     keyra::Engine engine;
     std::array<std::atomic<float>*, 34> values {};
-    bool prepared = false;
+    bool prepared = false, bypassed = false;
     std::atomic<int> currentProgram { 0 };
     struct KeyboardEvent { bool down; int note; float velocity; };
     std::array<KeyboardEvent, 256> keyboardQueue {};

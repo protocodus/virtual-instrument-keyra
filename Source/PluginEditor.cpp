@@ -1,6 +1,6 @@
 #include "PluginEditor.h"
+#include <array>
 #include <cmath>
-#include <vector>
 
 namespace {
 const juce::Colour ink(0xff302c26), ivory(0xffeee8dc), brass(0xffa48448), muted(0xff7c766b), footer(0xffc6ad89);
@@ -41,7 +41,7 @@ constexpr std::array<const char*, 26> hints {{
     "A coincident pair of small cardioids at the open lid, a metre off.",
     "A spaced pair of valve omnis in the room at 2.5 m, their top rising with distance; on the upright, the player's side.",
     "A wide pair of omnis across the room, lifted for the diffuse field.",
-    "The size of the room every microphone hears, from a small room (0.3 s) to a hall (2.2 s).",
+    "The size of the room every microphone hears, from a small room (0.34 s) to a hall (2.33 s).",
     "A practice felt between the hammers and the strings. Applies from the next note.",
     "One valve cardioid over the strings, mono: a broad presence and a rounded top.",
     "How deeply the prepared piano object couples to the strings (Bolt mass or Plucked plectrum pull).",
@@ -55,7 +55,20 @@ constexpr std::array<const char*, 4> viewHints {{
     "\u00d8 inverts a microphone's polarity.",
     "Prepared piano: choose Off, Bolt or Plucked, set amount and placement along the string."
 }};
-const std::array<std::vector<size_t>, 4> views {{ { 8, 9, 10, 11, 12, 22, 3 }, { 13, 14, 15, 16, 7, 0 }, { 17, 18, 19, 20, 23, 21, 1 }, { 24, 25 } }};
+struct ViewKnobs {
+    std::array<size_t, 7> knobs {};
+    size_t count = 0;
+    constexpr const size_t* begin() const noexcept { return knobs.data(); }
+    constexpr const size_t* end() const noexcept { return knobs.data() + count; }
+    constexpr size_t size() const noexcept { return count; }
+    constexpr size_t operator[](size_t i) const noexcept { return knobs[i]; }
+};
+constexpr std::array<ViewKnobs, 4> views {{
+    { { 8, 9, 10, 11, 12, 22, 3 }, 7 },
+    { { 13, 14, 15, 16, 7, 0 }, 6 },
+    { { 17, 18, 19, 20, 23, 21, 1 }, 7 },
+    { { 24, 25 }, 2 }
+}};
 void text(juce::Graphics& g, const juce::String& value, juce::Rectangle<int> bounds,
     float size, juce::Colour colour, int justification = juce::Justification::centredLeft, bool bold = false)
 {
@@ -297,6 +310,7 @@ KeyraAudioProcessorEditor::KeyraAudioProcessorEditor(KeyraAudioProcessor& p)
     controls[tuningIndex].setSliderStyle(juce::Slider::IncDecButtons);
     controls[tuningIndex].setTextBoxStyle(juce::Slider::TextBoxLeft, false, 84, 28);
     controls[tuningIndex].setIncDecButtonsMode(juce::Slider::incDecButtonsDraggable_Vertical);
+    controls[tuningIndex].setRange(415.0, 466.0, 0.1);
     for (size_t i = 0; i < tabs.size(); ++i) {
         tabs[i].setTooltip(viewHints[i]);
         tabs[i].onClick = [this, i] { showView(static_cast<int>(i)); };
@@ -358,11 +372,14 @@ KeyraAudioProcessorEditor::KeyraAudioProcessorEditor(KeyraAudioProcessor& p)
     };
     addAndMakeVisible(about);
     setSize(980, 560);
+    processor.outputPeak.exchange(0.0f, std::memory_order_relaxed);
+    processor.noteActivity.exchange(false, std::memory_order_relaxed);
     startTimerHz(24);
 }
 
 KeyraAudioProcessorEditor::~KeyraAudioProcessorEditor()
 {
+    stopTimer();
     aboutMessageBox = {};
     for (size_t i = 0; i < pedals.size(); ++i) {
         processor.enqueueKeyboard(false, 12 + static_cast<int>(i), 0);
@@ -415,7 +432,7 @@ void KeyraAudioProcessorEditor::resized()
         controls[softIndex - static_cast<size_t>(i)].setBounds(x + 86, 388, 164, 29);
     }
     keyboard.setBounds(54, 442, 872, 82);
-    about.setBounds(70, 52, 300, 50); // where paint() draws the title
+    about.setBounds(70, 52, 300, 46); // where paint() draws the title
 }
 
 void KeyraAudioProcessorEditor::paint(juce::Graphics& g)
@@ -484,10 +501,19 @@ void KeyraAudioProcessorEditor::timerCallback()
     pedals[0].setTravel(processor.softLevel.load(std::memory_order_relaxed));
     pedals[1].setTravel(processor.sostenutoLevel.load(std::memory_order_relaxed));
     pedals[2].setTravel(processor.sustainLevel.load(std::memory_order_relaxed));
-    level = juce::jmax(processor.outputPeak.load(std::memory_order_relaxed), level * .8f);
+    const auto previousLevel = level;
+    const auto previousActivity = activity;
+    const auto measured = processor.outputPeak.exchange(0.0f, std::memory_order_relaxed);
+    level = juce::jmax(measured, level * .8f);
+    if (level < 1e-3f) level = 0.0f;
     activity = processor.noteActivity.exchange(false, std::memory_order_relaxed);
-    program.setSelectedId(processor.getCurrentProgram() + 1, juce::dontSendNotification);
-    repaint();
+    const auto current = processor.getCurrentProgram() + 1;
+    if (program.getSelectedId() != current)
+        program.setSelectedId(current, juce::dontSendNotification);
+    if (std::abs(level - previousLevel) >= 1e-3f || (level == 0.0f) != (previousLevel == 0.0f))
+        repaint(852, 75, 56, 7);
+    if (activity != previousActivity)
+        repaint(885, 135, 9, 9);
 }
 
 void KeyraAudioProcessorEditor::handleNoteOn(juce::MidiKeyboardState*, int, int note, float velocity)
