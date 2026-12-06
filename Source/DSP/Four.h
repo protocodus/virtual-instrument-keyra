@@ -44,13 +44,15 @@ struct Four {
     __builtin_memcpy(lanes,&mask,sizeof(lanes));
     return (lanes[0]|lanes[1])!=0;
   }
-  static Four flushTiny(Four x) noexcept {
+  static Four flushTiny(Four x) noexcept {return flushBelow(x,all(1e-18f));}
+  static Four flushBelow(Four x,Four thr) noexcept {
     typedef std::uint32_t U4 __attribute__((vector_size(16)));
     typedef std::int32_t I4 __attribute__((vector_size(16)));
-    U4 u,mask;
+    U4 u,t,mask;
     __builtin_memcpy(&u,&x.v,sizeof(u));
-    const U4 mag=u&0x7fffffffu;
-    const I4 keep=(mag>0x219392efu)&(mag<=0x7f800000u); // |x| > 1e-18f and not NaN (keeps +-Inf, matches scalar)
+    __builtin_memcpy(&t,&thr.v,sizeof(t));
+    const U4 mag=u&0x7fffffffu,tMag=t&0x7fffffffu;
+    const I4 keep=(mag>tMag)&(mag<=0x7f800000u); // |x| > |thr| and not NaN (keeps +-Inf, matches scalar)
     __builtin_memcpy(&mask,&keep,sizeof(mask));
     u&=mask;
     Four out;
@@ -89,10 +91,13 @@ struct Four {
         if(mag(vs[n]->v[i])>limitBits)return true;
     return false;
   }
-  static Four flushTiny(Four x) noexcept {
-    constexpr float thr=1e-18f;
-    return {{(x.v[0]>thr||x.v[0]<-thr)?x.v[0]:0.f,(x.v[1]>thr||x.v[1]<-thr)?x.v[1]:0.f,
-             (x.v[2]>thr||x.v[2]<-thr)?x.v[2]:0.f,(x.v[3]>thr||x.v[3]<-thr)?x.v[3]:0.f}};
+  static Four flushTiny(Four x) noexcept {return flushBelow(x,all(1e-18f));}
+  static Four flushBelow(Four x,Four thr) noexcept {
+    const float t0=thr.v[0]<0.f?-thr.v[0]:thr.v[0],t1=thr.v[1]<0.f?-thr.v[1]:thr.v[1],t2=thr.v[2]<0.f?-thr.v[2]:thr.v[2],t3=thr.v[3]<0.f?-thr.v[3]:thr.v[3];
+    return {{(x.v[0]>t0||x.v[0]<-t0)?x.v[0]:0.f,
+             (x.v[1]>t1||x.v[1]<-t1)?x.v[1]:0.f,
+             (x.v[2]>t2||x.v[2]<-t2)?x.v[2]:0.f,
+             (x.v[3]>t3||x.v[3]<-t3)?x.v[3]:0.f}};
   }
 };
 #endif

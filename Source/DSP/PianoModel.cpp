@@ -1589,12 +1589,17 @@ struct Piano::Impl {
   std::uint32_t wooshRng=0x243f6a88u;
   // A chunk's open strings, four keys abreast: a lane for each key, a row for
   // each mode, so that a key's pulls add up without crossing lanes.
-  struct OpenRow {Four re,im,turnRe,turnIm,lagInRe,lagInIm,out,back;};
+  struct OpenState {Four re,im;};
+  struct OpenTurn {Four turnRe,turnIm,backRatio;};
+  struct OpenDrive {Four lagInRe,lagInIm;};
   struct OpenRowEnd {Four re,im;};
   struct BankGroup {int laneKey[4]{-1,-1,-1,-1};int lanes=0,rows=0,row=0,speakRows=0;bool upper=false,hasDuplex=false,duplexRows=false,allDuplex=false;};
   static constexpr int openGroups=(keyCount+3)/4+1,openRowsMost=openGroups*(bankSlots+bankUpperSlots);
-  OpenRow openRows[openRowsMost]{};
+  OpenState openStates[openRowsMost]{};
+  OpenTurn openTurns[openRowsMost]{};
+  OpenDrive openDrives[openRowsMost]{};
   OpenRowEnd openRowEnd[openRowsMost]{};
+  Four openFlushMin[openRowsMost]{};
   BankGroup bankGroups[openGroups]{};
   int bankGroupCount=0,bankRowCount=0;
   int keyBankGroup[keyCount]{},keyBankLane[keyCount]{};
@@ -3673,13 +3678,15 @@ struct Piano::Impl {
       const BankGroup& g=bankGroups[gIdx];
       for(int lane=0;lane<g.lanes;++lane){
         const int i=g.laneKey[lane];
-        for(int r=0;r<bankSlots;++r){const int at=i*bankSlots+r;
-          bankRe[at]=openRows[g.row+r].re[lane];
-          bankIm[at]=openRows[g.row+r].im[lane];}
+        for(int r=0;r<bankSlots;++r){const int at=i*bankSlots+r;const float out=bankOut[at];
+          const float invOut=out!=0.f?1.f/out:0.f;
+          bankRe[at]=openStates[g.row+r].re[lane]*invOut;
+          bankIm[at]=openStates[g.row+r].im[lane]*invOut;}
         if(g.upper){
-          for(int r=0;r<bankUpperSlots;++r){const int at=i*bankUpperSlots+r;
-            bankUpRe[at]=openRows[g.row+bankSlots+r].re[lane];
-            bankUpIm[at]=openRows[g.row+bankSlots+r].im[lane];}
+          for(int r=0;r<bankUpperSlots;++r){const int at=i*bankUpperSlots+r;const float out=bankUpOut[at];
+            const float invOut=out!=0.f?1.f/out:0.f;
+            bankUpRe[at]=openStates[g.row+bankSlots+r].re[lane]*invOut;
+            bankUpIm[at]=openStates[g.row+bankSlots+r].im[lane]*invOut;}
         }
       }
     }
@@ -3699,33 +3706,42 @@ struct Piano::Impl {
         if(bankHasDuplex[i])g.hasDuplex=true;else g.allDuplex=false;
         g.laneKey[g.lanes++]=i++;
       }
-      std::memset(static_cast<void*>(openRows+g.row),0,g.rows*sizeof(OpenRow));
+      std::memset(static_cast<void*>(openStates+g.row),0,g.rows*sizeof(OpenState));
+      std::memset(static_cast<void*>(openTurns+g.row),0,g.rows*sizeof(OpenTurn));
+      std::memset(static_cast<void*>(openDrives+g.row),0,g.rows*sizeof(OpenDrive));
       std::memset(static_cast<void*>(openRowEnd+g.row),0,g.rows*sizeof(OpenRowEnd));
+      std::memset(static_cast<void*>(openFlushMin+g.row),0,g.rows*sizeof(Four));
       int maxSpeak=-1;
       for(int lane=0;lane<g.lanes;++lane){
         const int k=g.laneKey[lane];
         const int speakCap=g.hasDuplex?bankPartials:bankSlots;
         bool speakNonZero=false;
-        for(int r=0;r<bankSlots;++r){const int at=k*bankSlots+r;OpenRow& row=openRows[g.row+r];OpenRowEnd& erow=openRowEnd[g.row+r];
-          row.re.set(lane,bankRe[at]);row.im.set(lane,bankIm[at]);
-          row.turnRe.set(lane,bankTurnRe[at]);row.turnIm.set(lane,bankTurnIm[at]);
-          row.lagInRe.set(lane,bankLagRe[at]*bankIn[at]);row.lagInIm.set(lane,bankLagIm[at]*bankIn[at]);
-          erow.re.set(lane,bankLagRe[at]*bankEnd[at]);erow.im.set(lane,bankLagIm[at]*bankEnd[at]);
-          row.out.set(lane,bankOut[at]);row.back.set(lane,bankBack[at]);
+        for(int r=0;r<bankSlots;++r){const int at=k*bankSlots+r;const int rowAt=g.row+r;
+          OpenState& st=openStates[rowAt];OpenTurn& tn=openTurns[rowAt];OpenDrive& dr=openDrives[rowAt];OpenRowEnd& erow=openRowEnd[rowAt];
+          const float out=bankOut[at];
+          st.re.set(lane,bankRe[at]*out);st.im.set(lane,bankIm[at]*out);
+          tn.turnRe.set(lane,bankTurnRe[at]);tn.turnIm.set(lane,bankTurnIm[at]);
+          tn.backRatio.set(lane,out!=0.f?bankBack[at]/out:0.f);
+          dr.lagInRe.set(lane,bankLagRe[at]*bankIn[at]*out);dr.lagInIm.set(lane,bankLagIm[at]*bankIn[at]*out);
+          erow.re.set(lane,bankLagRe[at]*bankEnd[at]*out);erow.im.set(lane,bankLagIm[at]*bankEnd[at]*out);
+          openFlushMin[rowAt].set(lane,1e-18f*fastAbsf(out));
           if(r<bankSpeaking[k]&&(bankRe[at]!=0.f||bankIm[at]!=0.f))speakNonZero=true;
-          if(slotLive(bankRe[at],bankIm[at],bankIn[at],bankEnd[at],bankOut[at],bankBack[at])){
+          if(slotLive(bankRe[at],bankIm[at],bankIn[at],bankEnd[at],out,bankBack[at])){
             if(r<speakCap)maxSpeak=std::max(maxSpeak,r);else g.duplexRows=true;
           }
         }
         if(up){
-          for(int r=0;r<bankUpperSlots;++r){const int at=k*bankUpperSlots+r;OpenRow& row=openRows[g.row+bankSlots+r];OpenRowEnd& erow=openRowEnd[g.row+bankSlots+r];
-            row.re.set(lane,bankUpRe[at]);row.im.set(lane,bankUpIm[at]);
-            row.turnRe.set(lane,bankUpTurnRe[at]);row.turnIm.set(lane,bankUpTurnIm[at]);
-            row.lagInRe.set(lane,bankUpLagRe[at]*bankUpIn[at]);row.lagInIm.set(lane,bankUpLagIm[at]*bankUpIn[at]);
-            erow.re.set(lane,bankUpLagRe[at]*bankUpEnd[at]);erow.im.set(lane,bankUpLagIm[at]*bankUpEnd[at]);
-            row.out.set(lane,bankUpOut[at]);row.back.set(lane,bankUpBack[at]);
+          for(int r=0;r<bankUpperSlots;++r){const int at=k*bankUpperSlots+r;const int rowAt=g.row+bankSlots+r;
+            OpenState& st=openStates[rowAt];OpenTurn& tn=openTurns[rowAt];OpenDrive& dr=openDrives[rowAt];OpenRowEnd& erow=openRowEnd[rowAt];
+            const float out=bankUpOut[at];
+            st.re.set(lane,bankUpRe[at]*out);st.im.set(lane,bankUpIm[at]*out);
+            tn.turnRe.set(lane,bankUpTurnRe[at]);tn.turnIm.set(lane,bankUpTurnIm[at]);
+            tn.backRatio.set(lane,out!=0.f?bankUpBack[at]/out:0.f);
+            dr.lagInRe.set(lane,bankUpLagRe[at]*bankUpIn[at]*out);dr.lagInIm.set(lane,bankUpLagIm[at]*bankUpIn[at]*out);
+            erow.re.set(lane,bankUpLagRe[at]*bankUpEnd[at]*out);erow.im.set(lane,bankUpLagIm[at]*bankUpEnd[at]*out);
+            openFlushMin[rowAt].set(lane,1e-18f*fastAbsf(out));
             if(bankUpRe[at]!=0.f||bankUpIm[at]!=0.f)speakNonZero=true;
-            if(slotLive(bankUpRe[at],bankUpIm[at],bankUpIn[at],bankUpEnd[at],bankUpOut[at],bankUpBack[at]))
+            if(slotLive(bankUpRe[at],bankUpIm[at],bankUpIn[at],bankUpEnd[at],out,bankUpBack[at]))
               maxSpeak=std::max(maxSpeak,bankSlots+r);
           }
         }
@@ -3738,23 +3754,27 @@ struct Piano::Impl {
   void syncBankKeyCoeffs(int i) noexcept {
     const BankGroup& g=bankGroups[keyBankGroup[i]];
     const int lane=keyBankLane[i];
-    for(int r=0;r<bankSlots;++r){const int at=i*bankSlots+r;OpenRow& row=openRows[g.row+r];OpenRowEnd& erow=openRowEnd[g.row+r];
-      row.turnRe.set(lane,bankTurnRe[at]);row.turnIm.set(lane,bankTurnIm[at]);
-      row.lagInRe.set(lane,bankLagRe[at]*bankIn[at]);row.lagInIm.set(lane,bankLagIm[at]*bankIn[at]);
-      erow.re.set(lane,bankLagRe[at]*bankEnd[at]);erow.im.set(lane,bankLagIm[at]*bankEnd[at]);}
+    for(int r=0;r<bankSlots;++r){const int at=i*bankSlots+r;const int rowAt=g.row+r;
+      OpenTurn& tn=openTurns[rowAt];OpenDrive& dr=openDrives[rowAt];OpenRowEnd& erow=openRowEnd[rowAt];
+      const float out=bankOut[at];
+      tn.turnRe.set(lane,bankTurnRe[at]);tn.turnIm.set(lane,bankTurnIm[at]);
+      dr.lagInRe.set(lane,bankLagRe[at]*bankIn[at]*out);dr.lagInIm.set(lane,bankLagIm[at]*bankIn[at]*out);
+      erow.re.set(lane,bankLagRe[at]*bankEnd[at]*out);erow.im.set(lane,bankLagIm[at]*bankEnd[at]*out);}
     if(g.upper){
-      for(int r=0;r<bankUpperSlots;++r){const int at=i*bankUpperSlots+r;OpenRow& row=openRows[g.row+bankSlots+r];OpenRowEnd& erow=openRowEnd[g.row+bankSlots+r];
-        row.turnRe.set(lane,bankUpTurnRe[at]);row.turnIm.set(lane,bankUpTurnIm[at]);
-        row.lagInRe.set(lane,bankUpLagRe[at]*bankUpIn[at]);row.lagInIm.set(lane,bankUpLagIm[at]*bankUpIn[at]);
-        erow.re.set(lane,bankUpLagRe[at]*bankUpEnd[at]);erow.im.set(lane,bankUpLagIm[at]*bankUpEnd[at]);}
+      for(int r=0;r<bankUpperSlots;++r){const int at=i*bankUpperSlots+r;const int rowAt=g.row+bankSlots+r;
+        OpenTurn& tn=openTurns[rowAt];OpenDrive& dr=openDrives[rowAt];OpenRowEnd& erow=openRowEnd[rowAt];
+        const float out=bankUpOut[at];
+        tn.turnRe.set(lane,bankUpTurnRe[at]);tn.turnIm.set(lane,bankUpTurnIm[at]);
+        dr.lagInRe.set(lane,bankUpLagRe[at]*bankUpIn[at]*out);dr.lagInIm.set(lane,bankUpLagIm[at]*bankUpIn[at]*out);
+        erow.re.set(lane,bankUpLagRe[at]*bankUpEnd[at]*out);erow.im.set(lane,bankUpLagIm[at]*bankUpEnd[at]*out);}
     }
   }
   void zeroBankKeyState(int i,int speakEnd,bool clearUpper) noexcept {
     const BankGroup& g=bankGroups[keyBankGroup[i]];
     const int lane=keyBankLane[i];
-    for(int r=0;r<speakEnd;++r){openRows[g.row+r].re.set(lane,0.f);openRows[g.row+r].im.set(lane,0.f);}
+    for(int r=0;r<speakEnd;++r){openStates[g.row+r].re.set(lane,0.f);openStates[g.row+r].im.set(lane,0.f);}
     if(clearUpper){
-      for(int r=0;r<bankUpperSlots;++r){openRows[g.row+bankSlots+r].re.set(lane,0.f);openRows[g.row+bankSlots+r].im.set(lane,0.f);}
+      for(int r=0;r<bankUpperSlots;++r){openStates[g.row+bankSlots+r].re.set(lane,0.f);openStates[g.row+bankSlots+r].im.set(lane,0.f);}
     }
     if(speakEnd>=bankSpeaking[i]&&(clearUpper||!bankUpperActive[i]))bankSpeakNonZero[i]=false;
   }
@@ -3762,15 +3782,17 @@ struct Piano::Impl {
     std::memset(bankRe,0,sizeof(bankRe));std::memset(bankIm,0,sizeof(bankIm));
     std::memset(bankUpRe,0,sizeof(bankUpRe));std::memset(bankUpIm,0,sizeof(bankUpIm));
     std::memset(bankSpeakNonZero,0,sizeof(bankSpeakNonZero));
-    for(int r=0;r<bankRowCount;++r){openRows[r].re=Four::all(0);openRows[r].im=Four::all(0);}
+    for(int r=0;r<bankRowCount;++r){openStates[r].re=Four::all(0);openStates[r].im=Four::all(0);}
   }
   void bankComplexAt(int i,int k,float& bre,float& bim) const noexcept {
     bre=bim=0;
     const BankGroup& g=bankGroups[keyBankGroup[i]];
     const int lane=keyBankLane[i];
-    if(k<bankSpeaking[i]){const OpenRow& row=openRows[g.row+k];bre=row.re[lane];bim=row.im[lane];}
+    if(k<bankSpeaking[i]){const float out=bankOut[i*bankSlots+k];
+      if(out!=0.f){const OpenState& st=openStates[g.row+k];const float invOut=1.f/out;bre=st.re[lane]*invOut;bim=st.im[lane]*invOut;}}
     else if(bankUpperActive[i]&&k>=bankSlots&&k<bankSlots+bankUpperSlots){
-      const OpenRow& row=openRows[g.row+bankSlots+(k-bankSlots)];bre=row.re[lane];bim=row.im[lane];}
+      const int u=k-bankSlots;const float out=bankUpOut[i*bankUpperSlots+u];
+      if(out!=0.f){const OpenState& st=openStates[g.row+bankSlots+u];const float invOut=1.f/out;bre=st.re[lane]*invOut;bim=st.im[lane]*invOut;}}
   }
   void whisper(int i,float speed) noexcept {
     const float size=static_cast<float>(whisperTravel*controls.sympathetic*2*speed);
@@ -3781,15 +3803,17 @@ struct Piano::Impl {
     const int lane=keyBankLane[i];
     bool touched=false;
     for(int k=0;k<bankSpeaking[i];++k){const int at=i*bankSlots+k;
-      if(bankOut[at]==0)continue;
-      OpenRow& row=openRows[g.row+k];
-      row.im.set(lane,row.im[lane]+pluck*static_cast<float>(std::sin((k+1)*pi*.115)/((k+1)*(k+1))));
+      const float out=bankOut[at];
+      if(out==0)continue;
+      OpenState& st=openStates[g.row+k];
+      st.im.set(lane,st.im[lane]+out*pluck*static_cast<float>(std::sin((k+1)*pi*.115)/((k+1)*(k+1))));
       touched=true;}
     if(bankUpperActive[i]){
       for(int u=0;u<bankUpperSlots;++u){const int at=i*bankUpperSlots+u,n=bankSlots+u+1;
-        if(bankUpOut[at]==0)continue;
-        OpenRow& row=openRows[g.row+bankSlots+u];
-        row.im.set(lane,row.im[lane]+pluck*static_cast<float>(std::sin(n*pi*.115)/(n*n)));
+        const float out=bankUpOut[at];
+        if(out==0)continue;
+        OpenState& st=openStates[g.row+bankSlots+u];
+        st.im.set(lane,st.im[lane]+out*pluck*static_cast<float>(std::sin(n*pi*.115)/(n*n)));
         touched=true;}
     }
     if(touched)bankSpeakNonZero[i]=true;
@@ -4602,8 +4626,9 @@ struct Piano::Impl {
     if(++bankFlushPhase>=5){
       bankFlushPhase=0;
       for(int r=0;r<bankRowCount;++r){
-        openRows[r].re=Four::flushTiny(openRows[r].re);
-        openRows[r].im=Four::flushTiny(openRows[r].im);
+        const Four thr=openFlushMin[r];
+        openStates[r].re=Four::flushBelow(openStates[r].re,thr);
+        openStates[r].im=Four::flushBelow(openStates[r].im,thr);
       }
     }
     quietChunks=sounding||loud>1e-9f?0:quietChunks+1;loud=0;
@@ -4653,7 +4678,6 @@ struct Piano::Impl {
     alignas(32) float stemStruck[micCount][points][chunk],struck[points][chunk],bridged[points][chunk],answered[points][chunk],each[chunk];
     alignas(32) float answeredHf[points][chunk];
     std::memset(struck,0,sizeof(struck));std::memset(bridged,0,sizeof(bridged));std::memset(answered,0,sizeof(answered));
-    std::memset(answeredHf,0,sizeof(answeredHf));
     bool contactRemains[keyCount]{};
     for(int i=0;i<contactSpan;++i){
       auto& c=contacts[i];
@@ -5151,28 +5175,50 @@ struct Piano::Impl {
               }
             }
           }
-          OpenRow* row=openRows+ag.row;
+          OpenState* stRow=openStates+ag.row;
+          const OpenTurn* tnRow=openTurns+ag.row;
+          const OpenDrive* drRow=openDrives+ag.row;
           const OpenRowEnd* endRow=openRowEnd+ag.row;
           const Four moving=Four::at(xs),last=Four::at(lasts),pushing=Four::at(ys);
           Four sum[2]{Four::all(0),Four::all(0)},gives[2]{Four::all(0),Four::all(0)};
           const auto step=[&](int r,Four drive,int strand) noexcept {
-            OpenRow& m=row[r];
-            Four re=Four::mulSub(Four::mulSub(m.turnRe*m.re,m.turnIm,m.im),m.lagInRe,drive);
-            Four im=Four::mulSub(Four::mulAdd(m.turnIm*m.re,m.turnRe,m.im),m.lagInIm,drive);
+            OpenState& m=stRow[r];
+            const OpenTurn& t=tnRow[r];
+            const OpenDrive& d=drRow[r];
+            Four re=Four::mulSub(Four::mulSub(t.turnRe*m.re,t.turnIm,m.im),d.lagInRe,drive);
+            Four im=Four::mulSub(Four::mulAdd(t.turnIm*m.re,t.turnRe,m.im),d.lagInIm,drive);
             if constexpr (hasEnds){
               const OpenRowEnd& e=endRow[r];
               re=Four::mulSub(re,e.re,pushing);im=Four::mulSub(im,e.im,pushing);
             }
             m.re=re;m.im=im;
-            sum[strand]=Four::mulAdd(sum[strand],m.out,im);gives[strand]=Four::mulAdd(gives[strand],m.back,im);};
-          const auto stepDuplex=[&](int r,int strand) noexcept {
-            OpenRow& m=row[r];
-            const Four re=Four::mulSub(Four::mulSub(m.turnRe*m.re,m.turnIm,m.im),m.lagInRe,last);
-            const Four im=Four::mulAdd(m.turnIm*m.re,m.turnRe,m.im);
+            sum[strand]+=im;gives[strand]=Four::mulAdd(gives[strand],t.backRatio,im);};
+          const auto stepCoast=[&](int r,int strand) noexcept {
+            OpenState& m=stRow[r];
+            const OpenTurn& t=tnRow[r];
+            const Four re=Four::mulSub(t.turnRe*m.re,t.turnIm,m.im);
+            const Four im=Four::mulAdd(t.turnIm*m.re,t.turnRe,m.im);
             m.re=re;m.im=im;
-            sum[strand]=Four::mulAdd(sum[strand],m.out,im);};
+            sum[strand]+=im;gives[strand]=Four::mulAdd(gives[strand],t.backRatio,im);};
+          const auto stepDuplex=[&](int r,int strand) noexcept {
+            OpenState& m=stRow[r];
+            const OpenTurn& t=tnRow[r];
+            const OpenDrive& d=drRow[r];
+            const Four re=Four::mulSub(Four::mulSub(t.turnRe*m.re,t.turnIm,m.im),d.lagInRe,last);
+            const Four im=Four::mulAdd(t.turnIm*m.re,t.turnRe,m.im);
+            m.re=re;m.im=im;
+            sum[strand]+=im;};
           const int speakRows=ag.speakRows;
-          if(ag.anySpeak)for(int r=0;r<speakRows;r+=2){step(r,moving,0);step(r+1,moving,1);}
+          if(ag.anySpeak){
+            int r=0;
+            if(ag.openMask==0){
+              for(;r+3<speakRows;r+=4){stepCoast(r,0);stepCoast(r+1,1);stepCoast(r+2,0);stepCoast(r+3,1);}
+              if(r+1<speakRows){stepCoast(r,0);stepCoast(r+1,1);}
+            }else{
+              for(;r+3<speakRows;r+=4){step(r,moving,0);step(r+1,moving,1);step(r+2,moving,0);step(r+3,moving,1);}
+              if(r+1<speakRows){step(r,moving,0);step(r+1,moving,1);}
+            }
+          }
           if(ag.duplexRows){
             if(ag.allDuplex){stepDuplex(bankPartials,0);stepDuplex(bankPartials+1,1);}
             else{step(bankPartials,last,0);step(bankPartials+1,last,1);}
@@ -5226,54 +5272,68 @@ struct Piano::Impl {
       float energy=0;
       for(int s=0;s<frames;++s){
         answered[p][s]+=k.aHf*from[s];answered[p+1][s]+=k.bHf*from[s];
-        answeredHf[p][s]+=k.aHf*from[s];answeredHf[p+1][s]+=k.bHf*from[s];
         energy+=from[s]*from[s];}
       if(energy>0.f)hasAnswered=true;
       bankEnergy[k.key]+=energy;
     }
     if(hasAnswered)sympHaloTail=sympHaloMaxTail;
-    if(sympHaloTail>0){
+    const bool runHalo=sympHaloTail>0;
+    if(runHalo){
       const Four sympC=Four::all(sympApCoeff);
       for(int p=0;p<points;++p){
         float lp=sympTiltState[p];
         float* ans=answered[p];float* ansHf=answeredHf[p];
         float xBuf[chunk];
         for(int s=0;s<frames;++s){
-          lp+=sympTiltG*(ans[s]-lp);
-          xBuf[s]=.841f*ans[s]+.309f*lp;
-        }
-        {
-          int s=0;
-          const Four hfG=Four::all(.841f);
-          for(;s+4<=frames;s+=4)(Four::at(ansHf+s)*hfG).to(ansHf+s);
-          for(;s<frames;++s)ansHf[s]*=.841f;
+          const float a=ans[s];
+          ansHf[s]=.841f*a;
+          lp+=sympTiltG*(a-lp);
+          xBuf[s]=.841f*a+.309f*lp;
         }
         for(int st=0;st<sympApStages;++st){
           float* buf=sympApBuf[p][st];
           const int delay=sympApDelay[p][st];
           if(delay>=frames){
-            float dBuf[chunk],wBuf[chunk];
             const int readAt=(sympApAt-delay)&sympApMask;
-            const int rFirst=std::min(frames,sympApSize-readAt);
-            std::copy_n(buf+readAt,rFirst,dBuf);
-            if(rFirst<frames)std::copy_n(buf,frames-rFirst,dBuf+rFirst);
-            int s=0;
-            for(;s+4<=frames;s+=4){
-              const Four x4=Four::at(xBuf+s),d4=Four::at(dBuf+s);
-              const Four wRaw=Four::mulAdd(x4,sympC,d4);
-              Four::flushTiny(wRaw).to(wBuf+s);
-              Four::mulSub(d4,sympC,wRaw).to(xBuf+s);
-            }
-            for(;s<frames;++s){
-              const float d=dBuf[s];
-              const float w=xBuf[s]+sympApCoeff*d;
-              wBuf[s]=fastAbsf(w)<1e-18f?0.f:w;
-              xBuf[s]=d-sympApCoeff*w;
-            }
             const int wAt=sympApAt&sympApMask;
-            const int wFirst=std::min(frames,sympApSize-wAt);
-            std::copy_n(wBuf,wFirst,buf+wAt);
-            if(wFirst<frames)std::copy_n(wBuf+wFirst,frames-wFirst,buf);
+            if(delay<=sympApSize-frames&&readAt+frames<=sympApSize&&wAt+frames<=sympApSize){
+              const float* src=buf+readAt;
+              float* dst=buf+wAt;
+              int s=0;
+              for(;s+4<=frames;s+=4){
+                const Four x4=Four::at(xBuf+s),d4=Four::at(src+s);
+                const Four wRaw=Four::mulAdd(x4,sympC,d4);
+                Four::flushTiny(wRaw).to(dst+s);
+                Four::mulSub(d4,sympC,wRaw).to(xBuf+s);
+              }
+              for(;s<frames;++s){
+                const float d=src[s];
+                const float w=xBuf[s]+sympApCoeff*d;
+                dst[s]=fastAbsf(w)<1e-18f?0.f:w;
+                xBuf[s]=d-sympApCoeff*w;
+              }
+            }else{
+              float dBuf[chunk],wBuf[chunk];
+              const int rFirst=std::min(frames,sympApSize-readAt);
+              std::copy_n(buf+readAt,rFirst,dBuf);
+              if(rFirst<frames)std::copy_n(buf,frames-rFirst,dBuf+rFirst);
+              int s=0;
+              for(;s+4<=frames;s+=4){
+                const Four x4=Four::at(xBuf+s),d4=Four::at(dBuf+s);
+                const Four wRaw=Four::mulAdd(x4,sympC,d4);
+                Four::flushTiny(wRaw).to(wBuf+s);
+                Four::mulSub(d4,sympC,wRaw).to(xBuf+s);
+              }
+              for(;s<frames;++s){
+                const float d=dBuf[s];
+                const float w=xBuf[s]+sympApCoeff*d;
+                wBuf[s]=fastAbsf(w)<1e-18f?0.f:w;
+                xBuf[s]=d-sympApCoeff*w;
+              }
+              const int wFirst=std::min(frames,sympApSize-wAt);
+              std::copy_n(wBuf,wFirst,buf+wAt);
+              if(wFirst<frames)std::copy_n(wBuf+wFirst,frames-wFirst,buf);
+            }
           }else{
             for(int s=0;s<frames;++s){
               const int idx=(sympApAt+s)&sympApMask;
@@ -5321,10 +5381,11 @@ struct Piano::Impl {
       addAirArrivalsTo(roomAir[1],roomOut+1,frames);
       roomAirPtr=roomAir;
     }
-    boardPressure(mixRadiation,0,micCount,struck,answered,answeredHf,rim,rimmed,mixHeard,roomAirPtr,frames);
+    const auto& ansHfRef=runHalo?answeredHf:answered;
+    boardPressure(mixRadiation,0,micCount,struck,answered,ansHfRef,rim,rimmed,mixHeard,roomAirPtr,frames);
     for(int m=0;m<micCount;++m){
       sameBoard[m]=sameBoard[m]&&stemHeard[m]&&mixHeard[m]&&!stemDiverged[m];
-      if(stemHeard[m]&&!sameBoard[m])boardPressure(radiation[m],m,m+1,stemStruck[m],answered,answeredHf,rim,rimmed,stemHeard,roomAirPtr,frames);
+      if(stemHeard[m]&&!sameBoard[m])boardPressure(radiation[m],m,m+1,stemStruck[m],answered,ansHfRef,rim,rimmed,stemHeard,roomAirPtr,frames);
     }
     airActive=airTail>0;
     float spreadKnock[chunk];
