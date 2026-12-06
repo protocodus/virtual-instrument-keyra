@@ -68,6 +68,7 @@ struct Engine::Impl {
   std::uint32_t touch=1;  // the strikes' own draws; from 1 on reset
   std::uint32_t chance=1; // the action's own draws; from 1 on reset
   bool sleeping=true;
+  int silentDrain=0;
   bool pedalHeld=false; // the sustain pedal's dampers off the strings
   ForteOutput output;
   float wheelMute=0;
@@ -86,7 +87,7 @@ struct Engine::Impl {
       sustain=std::max(sustain,pedalLevel(set.sustain,channel.sustain,channel.keySwitches[2]));
     return sustain;
   }
-  void wake() noexcept {sleeping=false;}
+  void wake() noexcept {sleeping=false;silentDrain=output.DelaySamples();}
   std::uint32_t nextChance() noexcept {
     if(steady)return 0;
     chance^=chance<<13;chance^=chance>>17;chance^=chance<<5;
@@ -174,7 +175,10 @@ struct Engine::Impl {
       if(wanted&&!micWanted[c])micDelay[c].fill(0.f);
       micWanted[c]=wanted;own[c]=wanted?micChunk[c].data():nullptr;}
     const double scale=pascalScale[static_cast<int>(piano.soundingBody())];
+    const bool wasActive=!piano.silent();
     piano.process(pianoLeft.data(),pianoRight.data(),mics?own:nullptr,frames);
+    if(wasActive||!piano.silent())silentDrain=output.DelaySamples();
+    else silentDrain=std::max(0,silentDrain-frames);
     if(mics){const int late=output.DelaySamples();
       const int writeAt=micAt&2047,firstW=std::min(frames,2048-writeAt);
       const int readAt=(micAt-late)&2047,firstR=std::min(frames,2048-readAt);
@@ -220,7 +224,7 @@ void Engine::reset() noexcept {
   p.lastStrikeVelocity.fill(0.f);
   p.lastStrikeFrame.fill(0);
   p.clock=0;p.touch=1;p.chance=1;p.gain=p.set.gain;p.width=p.set.width;
-  p.sleeping=true;
+  p.sleeping=true;p.silentDrain=0;
   p.highpassL=p.highpassR=p.previousL=p.previousR=0;
   p.output.Reset();for(auto& line:p.micDelay)line.fill(0.f);p.micAt=0;
   for(int ch=0;ch<16;++ch)p.capture(ch);
@@ -294,7 +298,7 @@ void Engine::controlChange(int cc,int value,int channel) noexcept {
     p.piano.reset();
     if(p.bendChannel>=0)p.piano.setBend(p.channels[p.bendChannel].bend);
     p.highpassL=p.highpassR=p.previousL=p.previousR=0;p.output.Reset();for(auto& line:p.micDelay)line.fill(0.f);p.micAt=0;
-    p.sleeping=true;
+    p.sleeping=true;p.silentDrain=0;
   }else if(cc==121){
     state.sustain=state.sostenuto=state.soft=state.mute=state.bend=0;
     // Resetting MIDI CC sources is not a new edge on a held panel/switch.
@@ -344,8 +348,8 @@ void Engine::process(float* left,float* right,float* const* mics,int frames) noe
     p.render(left+done,right+done,mics?at:nullptr,n);
     done+=n;
   }
-  if(p.piano.silent()&&std::abs(p.highpassL)+std::abs(p.highpassR)<1e-14){
-    p.sleeping=true;p.highpassL=p.highpassR=p.previousL=p.previousR=0;
+  if(p.piano.silent()&&p.silentDrain==0&&std::abs(p.highpassL)+std::abs(p.highpassR)<1e-14){
+    p.sleeping=true;p.silentDrain=0;p.highpassL=p.highpassR=p.previousL=p.previousR=0;
     p.output.Reset();
     for(auto& line:p.micDelay)line.fill(0.f);
     p.micAt=0;

@@ -1148,6 +1148,76 @@ int main(){
     check(std::sqrt(u88DiffSq/static_cast<double>(2*(u88B-u88A)))>1e-4,
           "Engine MIDI 88 deferred release on Upright retains pedal contact for Concert Grand switch");
   }
+  {
+    // Direct mic buses must finish draining outputLatencySamples() after a live Body
+    // fade-out completes with main faders at 0, without click truncation or block-size drift.
+    constexpr int channels=2*keyra::model::micCount;
+    constexpr int preSamples=2400,postSamples=1500,totalSamples=preSamples+postSamples;
+    const int lag=e.outputLatencySamples();
+    struct MicTake {
+      std::array<Audio,channels> direct;
+      std::vector<bool> silent;
+    };
+    const auto take=[&](int block){
+      auto p=strings();
+      for(auto& level:p.mic)level=0.f;
+      p.body=keyra::model::Body::concertGrand;p.mechanics=0.f;
+      b.start(p);
+      e.noteOn(48,.85f);e.noteOn(60,.8f);e.noteOn(67,.75f);
+      MicTake result;
+      for(int c=0;c<channels;++c)result.direct[c].reserve(totalSamples);
+      result.silent.reserve(totalSamples);
+      const auto runSamples=[&](int count){
+        std::vector<float> l(static_cast<std::size_t>(block)),r(static_cast<std::size_t>(block));
+        std::array<std::vector<float>,channels> stemBuf;
+        float* at[channels];
+        for(int c=0;c<channels;++c){
+          stemBuf[c].resize(static_cast<std::size_t>(block));
+          at[c]=stemBuf[c].data();
+        }
+        int done=0;
+        while(done<count){
+          const int n=std::min(block,count-done);
+          e.process(l.data(),r.data(),at,n);
+          for(int c=0;c<channels;++c)result.direct[c].insert(result.direct[c].end(),stemBuf[c].data(),stemBuf[c].data()+n);
+          result.silent.insert(result.silent.end(),static_cast<std::size_t>(n),e.silent());
+          done+=n;
+        }
+      };
+      runSamples(preSamples);
+      e.noteOff(48);e.noteOff(60);e.noteOff(67);
+      p.body=keyra::model::Body::upright;
+      e.setParameters(p);
+      runSamples(postSamples);
+      return result;
+    };
+    const MicTake by1=take(1),by64=take(64),by512=take(512);
+    const int fadeEnd=preSamples+960; // 20 ms body fade at 48 kHz
+    const int drainEnd=fadeEnd+lag;
+    float prePeak=0.f,tailRms=0.f,maxStep=0.f;
+    double tailSq=0.;
+    for(int c=0;c<channels;++c){
+      for(int i=0;i<preSamples;++i)prePeak=std::max(prePeak,std::abs(by1.direct[c][static_cast<std::size_t>(i)]));
+      for(int i=fadeEnd;i<drainEnd;++i){
+        const float x=by1.direct[c][static_cast<std::size_t>(i)];
+        tailSq+=static_cast<double>(x)*x;
+      }
+      for(int i=fadeEnd-32;i<drainEnd+32;++i)
+        maxStep=std::max(maxStep,std::abs(by1.direct[c][static_cast<std::size_t>(i)]-by1.direct[c][static_cast<std::size_t>(i-1)]));
+    }
+    tailRms=static_cast<float>(std::sqrt(tailSq/static_cast<double>(channels*lag)));
+    bool staysAwakeThroughDrain=true;
+    for(int i=preSamples;i<drainEnd-1;++i)staysAwakeThroughDrain=staysAwakeThroughDrain&&!by1.silent[static_cast<std::size_t>(i)];
+    check(prePeak>0.01f,"direct mic stems sound before live body fade-out with main faders at zero");
+    check(tailRms>1e-4f,"direct mic stems drain their look-ahead tail after body fade completion");
+    check(maxStep<0.01f,"direct mic stems fade out through look-ahead without truncation clicks");
+    check(staysAwakeThroughDrain&&by1.silent[static_cast<std::size_t>(drainEnd+15)],
+          "engine waits outputLatencySamples after body fade-out before entering sleep");
+    bool blockInvariant=true;
+    for(int c=0;c<channels;++c)
+      blockInvariant=blockInvariant&&(by1.direct[c]==by64.direct[c])&&(by1.direct[c]==by512.direct[c]);
+    check(blockInvariant,"direct mic stems are block-size invariant across live body fade-out with zero main mix");
+  }
   std::cout<<"engine_failures="<<failures<<" live_allocations="<<allocations<<'\n';
   return failures?1:0;
 }
