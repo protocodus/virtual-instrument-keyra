@@ -927,12 +927,17 @@ void designBoard(Tables& t,int body){
       t.hfZoneWeight[p][3]=1.f;
     }
   }
+  double wm[maxModes],wm2[maxModes],sm[maxModes],twoSm[maxModes];
+  double modeInT[maxModes][points]{};
   for(int k=0;k<t.modes;++k){
     t.modeHertz[k]=rb.hertz[k];
     t.modeLoss[k]=rb.loss[k];
     t.modeHeave[k]=rb.modeHeave[k];
+    const double w=2*pi*t.modeHertz[k],s=pi*t.modeHertz[k]*t.modeLoss[k];
+    wm[k]=w;wm2[k]=w*w;sm[k]=s;twoSm[k]=2.*s;
     for(int p=0;p<points;++p){
       t.modeIn[p][k]=rb.modeIn[p][k];
+      modeInT[k][p]=static_cast<double>(rb.modeIn[p][k]);
       t.modeEdge[p][k]=rb.modeEdge[p][k];
     }
     for(int mic=0;mic<micCount;++mic)for(int ch=0;ch<2;++ch)for(int part=0;part<2;++part){
@@ -944,12 +949,22 @@ void designBoard(Tables& t,int body){
   {
     const double top=lowCrossTop,f0=t.modeHertz[0];
     constexpr int steps=200;
-    double sum[points][points]{};
+    double crossW[maxModes]{};
     for(int step=0;step<steps;++step){
-      const double w=2*pi*f0*std::pow(top/f0,step/(steps-1.));
-      for(int k=0;k<t.modes;++k){const double wm=2*pi*t.modeHertz[k],sm=pi*t.modeHertz[k]*t.modeLoss[k];
-        const double real=(std::complex<double>(0,w)/std::complex<double>(wm*wm-w*w,2*sm*w)).real()*wm*wm/steps;
-        for(int q=0;q<points;++q)for(int r=0;r<=q;++r)sum[q][r]+=real*t.modeIn[q][k]*t.modeIn[r][k];}}
+      const double w=2*pi*f0*std::pow(top/f0,step/(steps-1.)),w2=w*w;
+      for(int k=0;k<t.modes;++k){
+        const double d=wm2[k]-w2,b=twoSm[k]*w;
+        crossW[k]+=twoSm[k]*w2/(d*d+b*b);
+      }
+    }
+    double sum[points][points]{};
+    for(int k=0;k<t.modes;++k){
+      const double weight=crossW[k]*wm2[k]/steps;
+      for(int q=0;q<points;++q){
+        const double mq=weight*modeInT[k][q];
+        for(int r=0;r<=q;++r)sum[q][r]+=mq*modeInT[k][r];
+      }
+    }
     for(int q=0;q<points;++q)for(int r=0;r<=q;++r)t.bridgeCross[q][r]=t.bridgeCross[r][q]=sum[q][r];
   }
   // The bridge's admittance at each key, computed directly from the 2D
@@ -981,15 +996,21 @@ void designBoard(Tables& t,int body){
     const std::complex<double> board(clamp(c.real(),under?0:.6*unit,most),clamp(c.imag(),-give,give));
     const double beam=under?0:mix(1,d.bridgeTaper,clamp((i-51)/36.,0,1))*2*d.bridgeMass*bridgeWave*std::sqrt(hertz)/(2*key.hertz*key.impedance);
     const double gives=under?1:key.wound?1.08:mix(1.08,1,clamp((i-51)/12.,0,1));
-    const std::complex<double> rawMet=gives*board/(1.+board*std::complex<double>(beam,beam));
-    return Met{c,{rawMet.real(),clamp(rawMet.imag(),-maxReact,maxReact)}};
+    const double bx=board.real(),by=board.imag();
+    const double bRe=1.+(bx-by)*beam,bIm=(bx+by)*beam,den=bRe*bRe+bIm*bIm;
+    const double inv=(den>0.&&std::isfinite(den))?(gives/den):0.;
+    return Met{c,{(bx*bRe+by*bIm)*inv,clamp((by*bRe-bx*bIm)*inv,-maxReact,maxReact)}};
   };
   constexpr int restSteps=97;
   const auto restHertz=[](int step){return 20*std::pow(2.,step/12.);};
-  const std::unique_ptr<std::complex<double>[][maxModes]> mobility(new std::complex<double>[restSteps][maxModes]);
-  for(int step=0;step<restSteps;++step){const double w=2*pi*restHertz(step);
-    for(int k=0;k<t.modes;++k){const double wm=2*pi*t.modeHertz[k],sm=pi*t.modeHertz[k]*t.modeLoss[k];
-      mobility[step][k]=std::complex<double>(0,w)/std::complex<double>(wm*wm-w*w,2*sm*w);}}
+  const std::unique_ptr<double[][maxModes]> mobRe(new double[restSteps][maxModes]),mobIm(new double[restSteps][maxModes]);
+  for(int step=0;step<restSteps;++step){
+    const double w=2*pi*restHertz(step),w2=w*w;
+    for(int k=0;k<t.modes;++k){
+      const double d=wm2[k]-w2,b=twoSm[k]*w,inv=1./(d*d+b*b);
+      mobRe[step][k]=b*inv;mobIm[step][k]=d*inv;
+    }
+  }
   const std::unique_ptr<double[][restSteps]> rest(new double[keyCount][restSteps]);
   for(int i=0;i<keyCount;++i){KeyData& key=t.keys[i];
     int p0=0;float pmix=0;bridgeSegment(key,p0,pmix);
@@ -1000,21 +1021,25 @@ void designBoard(Tables& t,int body){
       shape2[k]=phi*phi;
     }
     for(int n=0;n<key.partials;++n){
-      const double hertz=key.hertz*key.ratio[n],w=2*pi*hertz;
-      std::complex<double> Y=0;
-      for(int k=0;k<t.modes;++k){const double wm=2*pi*t.modeHertz[k],sm=pi*t.modeHertz[k]*t.modeLoss[k];
-        Y+=std::complex<double>(0,w)*shape2[k]/std::complex<double>(wm*wm-w*w,2*sm*w);}
-      const Met m=meets(i,key,hertz,Y);
+      const double hertz=key.hertz*key.ratio[n],w=2*pi*hertz,w2=w*w;
+      double yRe=0,yIm=0;
+      for(int k=0;k<t.modes;++k){
+        const double d=wm2[k]-w2,b=twoSm[k]*w,inv=shape2[k]/(d*d+b*b);
+        yRe+=b*inv;yIm+=d*inv;
+      }
+      const Met m=meets(i,key,hertz,std::complex<double>(w*yRe,w*yIm));
       const double stiff=1+key.inharmonicity*(n+1)*(n+1);
       key.couplingRe[n]=static_cast<float>(stiff*m.met.real());key.couplingIm[n]=static_cast<float>(stiff*m.met.imag());
     }
     const double unit=2*key.hertz*key.impedance/t.infinite;
-    for(int step=0;step<restSteps;++step){const double hertz=restHertz(step);
-      std::complex<double> Y=0;
-      for(int k=0;k<t.modes;++k)Y+=shape2[k]*mobility[step][k];
-      const Met m=meets(i,key,hertz,Y);
+    for(int step=0;step<restSteps;++step){
+      const double hertz=restHertz(step),w=2*pi*hertz;
+      double yRe=0,yIm=0;
+      for(int k=0;k<t.modes;++k){yRe+=shape2[k]*mobRe[step][k];yIm+=shape2[k]*mobIm[step][k];}
+      const Met m=meets(i,key,hertz,std::complex<double>(w*yRe,w*yIm));
       const double below=t.crossover*t.crossover/(hertz*hertz+t.crossover*t.crossover);
-      rest[i][step]=below*below*std::max(0.,m.met.real()-m.plate.real())/unit;}
+      rest[i][step]=below*below*std::max(0.,m.met.real()-m.plate.real())/unit;
+    }
   }
   const Plane ground=floorPlane(d);
   for(int mic=0;mic<micCount;++mic){
@@ -1071,18 +1096,32 @@ void designBoard(Tables& t,int body){
     const double octaves=bin/static_cast<double>(octave);smoothing[bin]=std::exp(-octaves*octaves/(2*.3*.3));}
   const auto binHertz=[&](int bin){return hertzAt[bin];};
   double anchor[micCount]{},hiAnchor[micCount]{};
-  const std::unique_ptr<std::complex<double>[][maxModes]> answer(new std::complex<double>[bins][maxModes]);
-  for(int bin=0;bin<bins;++bin)for(int k=0;k<t.modes;++k){
-    const double wk=2*pi*t.modeHertz[k];const std::complex<double> s(pi*t.modeHertz[k]*t.modeLoss[k],2*pi*binHertz(bin));
-    answer[bin][k]=1./(s*s+wk*wk);}
+  const std::unique_ptr<double[][maxModes]> ansRe(new double[bins][maxModes]),ansIm(new double[bins][maxModes]);
+  for(int bin=0;bin<bins&&binHertz(bin)<1.1*t.crossover;++bin){
+    const double w=2*pi*binHertz(bin),w2=w*w;
+    for(int k=0;k<t.modes;++k){
+      const double ar=sm[k]*sm[k]+wm2[k]-w2,ai=twoSm[k]*w,inv=1./(ar*ar+ai*ai);
+      ansRe[bin][k]=ar*inv;ansIm[bin][k]=-ai*inv;
+    }
+  }
   const auto response=[&](const double (*c)[2][maxModes],double* level){
     double raw[bins]{};
-    for(int bin=0;bin<bins&&binHertz(bin)<1.1*t.crossover;++bin){const double w=2*pi*binHertz(bin);
-      for(int ch=0;ch<2;++ch){std::complex<double> H[points]{};
-        for(int k=0;k<t.modes;++k){const double wk=2*pi*t.modeHertz[k];
-          const std::complex<double> heard=(c[ch][0][k]*std::complex<double>(pi*t.modeHertz[k]*t.modeLoss[k],w)+c[ch][1][k]*wk)*answer[bin][k];
-          for(int p=0;p<points;++p)H[p]+=static_cast<double>(t.modeIn[p][k])*heard;}
-        for(int p=0;p<points;++p)raw[bin]+=std::norm(H[p])/(2*points);}
+    for(int bin=0;bin<bins&&binHertz(bin)<1.1*t.crossover;++bin){
+      const double w=2*pi*binHertz(bin);
+      const double* aRe=ansRe[bin],*aIm=ansIm[bin];
+      for(int ch=0;ch<2;++ch){
+        double HRe[points]{},HIm[points]{};
+        const double* c0=c[ch][0],*c1=c[ch][1];
+        for(int k=0;k<t.modes;++k){
+          const double zRe=c0[k]*sm[k]+c1[k]*wm[k],zIm=c0[k]*w;
+          const double heardRe=zRe*aRe[k]-zIm*aIm[k],heardIm=zRe*aIm[k]+zIm*aRe[k];
+          const double* mk=modeInT[k];
+          for(int p=0;p<points;++p){HRe[p]+=mk[p]*heardRe;HIm[p]+=mk[p]*heardIm;}
+        }
+        double binPow=0;
+        for(int p=0;p<points;++p)binPow+=HRe[p]*HRe[p]+HIm[p]*HIm[p];
+        raw[bin]+=binPow/(2*points);
+      }
     }
     double sum=0;int count=0;
     for(int bin=0;bin<bins;++bin){double total=0,weight=0;
@@ -1277,12 +1316,12 @@ void designBoard(Tables& t,int body){
     }
   }
   {
-    double shaped[restSteps],most=0;int last=0;
+    double shaped[restSteps],restMean[restSteps]{},most=0;int last=0;
     constexpr double wide=.33;
+    for(int i=0;i<keyCount;++i)for(int step=0;step<restSteps;++step)restMean[step]+=rest[i][step]/keyCount;
     for(int step=0;step<restSteps;++step){double total=0,sum=0;
       for(int other=0;other<restSteps;++other){const double octaves=(other-step)/12.,w=std::exp(-octaves*octaves/(2*wide*wide));
-        double mean=0;for(int i=0;i<keyCount;++i)mean+=rest[i][other]/keyCount;
-        total+=w*mean;sum+=w;}
+        total+=w*restMean[other];sum+=w;}
       shaped[step]=total/sum*radiated(restHertz(step));most=std::max(most,shaped[step]);}
     for(int step=0;step<restSteps;++step)if(shaped[step]>=.5*most)last=step;
     t.besideLow=t.modeHertz[0];t.besideHigh=restHertz(last);
@@ -2886,8 +2925,26 @@ struct Piano::Impl {
     const float* a2=v.a2+offset;
     float* y0Ptr=motion.im+offset;
     float* y1Ptr=motion.re+offset;
+    if(kEnd-kStart<4){
+      float scalarAcc[chunk]{};
+      for(int k=kStart;k<kEnd;++k){
+        const float c1=a1[k],c2=a2[k];
+        float y0=y0Ptr[k],y1=y1Ptr[k];
+        int s=0;
+        for(;s+1<frames;s+=2){
+          scalarAcc[s]+=y0;scalarAcc[s+1]+=y1;
+          y0=c2*y0+c1*y1;y1=c2*y1+c1*y0;
+        }
+        if(s<frames){
+          scalarAcc[s]+=y0;
+          const float n=c2*y0+c1*y1;y0=y1;y1=n;
+        }
+        y0Ptr[k]=y0;y1Ptr[k]=y1;
+      }
+      for(int s=0;s<frames;++s)out[s]+=planeGain*scalarAcc[s];
+      return;
+    }
     alignas(16) Four acc[chunk]{};
-    float scalarAcc[chunk]{};
     int k=kStart;
     for(;k+16<=kEnd;k+=16){
       const Four c1_0=Four::at(a1+k),c2_0=Four::at(a2+k);
@@ -2902,10 +2959,14 @@ struct Piano::Impl {
       for(;s+1<frames;s+=2){
         acc[s]+=(y0_0+y0_1)+(y0_2+y0_3);
         acc[s+1]+=(y1_0+y1_1)+(y1_2+y1_3);
-        y0_0=Four::mulAdd(c2_0*y0_0,c1_0,y1_0);y1_0=Four::mulAdd(c2_0*y1_0,c1_0,y0_0);
-        y0_1=Four::mulAdd(c2_1*y0_1,c1_1,y1_1);y1_1=Four::mulAdd(c2_1*y1_1,c1_1,y0_1);
-        y0_2=Four::mulAdd(c2_2*y0_2,c1_2,y1_2);y1_2=Four::mulAdd(c2_2*y1_2,c1_2,y0_2);
-        y0_3=Four::mulAdd(c2_3*y0_3,c1_3,y1_3);y1_3=Four::mulAdd(c2_3*y1_3,c1_3,y0_3);
+        y0_0=Four::mulAdd(c2_0*y0_0,c1_0,y1_0);
+        y0_1=Four::mulAdd(c2_1*y0_1,c1_1,y1_1);
+        y0_2=Four::mulAdd(c2_2*y0_2,c1_2,y1_2);
+        y0_3=Four::mulAdd(c2_3*y0_3,c1_3,y1_3);
+        y1_0=Four::mulAdd(c2_0*y1_0,c1_0,y0_0);
+        y1_1=Four::mulAdd(c2_1*y1_1,c1_1,y0_1);
+        y1_2=Four::mulAdd(c2_2*y1_2,c1_2,y0_2);
+        y1_3=Four::mulAdd(c2_3*y1_3,c1_3,y0_3);
       }
       if(s<frames){
         acc[s]+=(y0_0+y0_1)+(y0_2+y0_3);
@@ -2955,22 +3016,28 @@ struct Piano::Impl {
       }
       y0.to(y0Ptr+k);y1.to(y1Ptr+k);
     }
-    for(;k<kEnd;++k){
-      const float c1=a1[k],c2=a2[k];
-      float y0=y0Ptr[k],y1=y1Ptr[k];
-      int s=0;
-      for(;s+1<frames;s+=2){
-        scalarAcc[s]+=y0;scalarAcc[s+1]+=y1;
-        y0=c2*y0+c1*y1;y1=c2*y1+c1*y0;
+    if(k<kEnd){
+      float scalarAcc[chunk]{};
+      for(;k<kEnd;++k){
+        const float c1=a1[k],c2=a2[k];
+        float y0=y0Ptr[k],y1=y1Ptr[k];
+        int s=0;
+        for(;s+1<frames;s+=2){
+          scalarAcc[s]+=y0;scalarAcc[s+1]+=y1;
+          y0=c2*y0+c1*y1;y1=c2*y1+c1*y0;
+        }
+        if(s<frames){
+          scalarAcc[s]+=y0;
+          const float n=c2*y0+c1*y1;y0=y1;y1=n;
+        }
+        y0Ptr[k]=y0;y1Ptr[k]=y1;
       }
-      if(s<frames){
-        scalarAcc[s]+=y0;
-        const float n=c2*y0+c1*y1;y0=y1;y1=n;
-      }
-      y0Ptr[k]=y0;y1Ptr[k]=y1;
+      for(int s=0;s<frames;++s)
+        out[s]+=planeGain*(((acc[s][0]+acc[s][1])+(acc[s][2]+acc[s][3]))+scalarAcc[s]);
+    }else{
+      for(int s=0;s<frames;++s)
+        out[s]+=planeGain*((acc[s][0]+acc[s][1])+(acc[s][2]+acc[s][3]));
     }
-    for(int s=0;s<frames;++s)
-      out[s]+=planeGain*(((acc[s][0]+acc[s][1])+(acc[s][2]+acc[s][3]))+scalarAcc[s]);
   }
   template<bool hasCoupling>
   static void runComplex1(const Voice& v,StringMotion& motion,int offset,int kStart,int kEnd,float planeGain,float* out,int frames) noexcept {
@@ -3018,7 +3085,28 @@ struct Piano::Impl {
         re2.to(rePtr+k+8);im2.to(imPtr+k+8);
         re3.to(rePtr+k+12);im3.to(imPtr+k+12);
       }
-    }else
+    }else{
+      for(;k+12<=kEnd;k+=12){
+        const Four tr0=Four::at(trPtr+k),ti0=Four::at(tiPtr+k),br0=Four::at(v.bridge+k);
+        const Four tr1=Four::at(trPtr+k+4),ti1=Four::at(tiPtr+k+4),br1=Four::at(v.bridge+k+4);
+        const Four tr2=Four::at(trPtr+k+8),ti2=Four::at(tiPtr+k+8),br2=Four::at(v.bridge+k+8);
+        const Four cr0=Four::at(v.couplingRe+k),ci0=Four::at(v.couplingIm+k);
+        const Four cr1=Four::at(v.couplingRe+k+4),ci1=Four::at(v.couplingIm+k+4);
+        const Four cr2=Four::at(v.couplingRe+k+8),ci2=Four::at(v.couplingIm+k+8);
+        Four re0=Four::at(rePtr+k),im0=Four::at(imPtr+k);
+        Four re1=Four::at(rePtr+k+4),im1=Four::at(imPtr+k+4);
+        Four re2=Four::at(rePtr+k+8),im2=Four::at(imPtr+k+8);
+        for(int s=0;s<frames;++s){
+          acc[s]=Four::mulAdd(Four::mulAdd(Four::mulAdd(acc[s],br0,im0),br1,im1),br2,im2);
+          stepVec(re0,im0,tr0,ti0,cr0,ci0);
+          stepVec(re1,im1,tr1,ti1,cr1,ci1);
+          stepVec(re2,im2,tr2,ti2,cr2,ci2);
+        }
+        re0.to(rePtr+k);im0.to(imPtr+k);
+        re1.to(rePtr+k+4);im1.to(imPtr+k+4);
+        re2.to(rePtr+k+8);im2.to(imPtr+k+8);
+      }
+    }
 #endif
     {
       for(;k+8<=kEnd;k+=8){
@@ -3076,11 +3164,15 @@ struct Piano::Impl {
     float tailAcc[strings][chunk]{};
     int k=0;
 #if defined(__aarch64__) || defined(_M_ARM64)
-    if constexpr(strings==2){
+    if constexpr(strings==2||strings==3){
       for(;k+8<=kEnd;k+=8){
         const Four br0=Four::at(v.bridge+k),br1=Four::at(v.bridge+k+4);
-        Four re0[2],im0[2],tr0[2],ti0[2],re1[2],im1[2],tr1[2],ti1[2];
-        for(int j=0;j<2;++j){
+        Four re0[strings],im0[strings],tr0[strings],ti0[strings];
+        Four re1[strings],im1[strings],tr1[strings],ti1[strings];
+#if defined(__clang__)
+#pragma unroll
+#endif
+        for(int j=0;j<strings;++j){
           const int at=planeStart[3+j]+k;
           re0[j]=Four::at(motion.re+at);im0[j]=Four::at(motion.im+at);
           tr0[j]=Four::at(v.turnRe+at);ti0[j]=Four::at(v.turnIm+at);
@@ -3088,7 +3180,10 @@ struct Piano::Impl {
           tr1[j]=Four::at(v.turnRe+at+4);ti1[j]=Four::at(v.turnIm+at+4);
         }
         for(int s=0;s<frames;++s){
-          for(int j=0;j<2;++j){
+#if defined(__clang__)
+#pragma unroll
+#endif
+          for(int j=0;j<strings;++j){
             acc[j][s]=Four::mulAdd(Four::mulAdd(acc[j][s],br0,im0[j]),br1,im1[j]);
             const Four nr0=Four::mulSub(tr0[j]*re0[j],ti0[j],im0[j]),ni0=Four::mulAdd(tr0[j]*im0[j],ti0[j],re0[j]);
             re0[j]=nr0;im0[j]=ni0;
@@ -3096,7 +3191,10 @@ struct Piano::Impl {
             re1[j]=nr1;im1[j]=ni1;
           }
         }
-        for(int j=0;j<2;++j){
+#if defined(__clang__)
+#pragma unroll
+#endif
+        for(int j=0;j<strings;++j){
           const int at=planeStart[3+j]+k;
           re0[j].to(motion.re+at);im0[j].to(motion.im+at);
           re1[j].to(motion.re+at+4);im1[j].to(motion.im+at+4);
@@ -3272,12 +3370,71 @@ struct Piano::Impl {
         motion.re[at]=re[j];motion.im[at]=im[j];
       }
     };
+#if defined(__aarch64__) || defined(_M_ARM64)
+    const auto runEightBlock=[&](auto longModeTag,int kIdx) noexcept {
+      constexpr int longMode=decltype(longModeTag)::value; // 0: none, 2: full (8)
+      Four re0[size],im0[size],tr0[size],ti0[size];
+      Four re1[size],im1[size],tr1[size],ti1[size];
+#if defined(__clang__)
+#pragma unroll
+#endif
+      for(int j=0;j<size;++j){
+        const int at=planeStart[j]+kIdx;
+        re0[j]=Four::at(motion.re+at);im0[j]=Four::at(motion.im+at);
+        tr0[j]=Four::at(v.turnRe+at);ti0[j]=Four::at(v.turnIm+at);
+        re1[j]=Four::at(motion.re+at+4);im1[j]=Four::at(motion.im+at+4);
+        tr1[j]=Four::at(v.turnRe+at+4);ti1[j]=Four::at(v.turnIm+at+4);
+      }
+      const auto stepHalf=[&](Four (&re)[size],Four (&im)[size],const Four (&tr)[size],const Four (&ti)[size],int hk,int s) noexcept {
+        if constexpr(longMode==2){
+          tenVec[s]=Four::mulAdd(tenVec[s],Four::at(v.tension+hk),Four::mulSub(re[0]*re[0],im[0],im[0]));
+          if constexpr(hasLongModes)(Four::at(v.slope+hk)*im[0]).to(slopeBuf[s]+hk);
+        }
+        Four sumRe=re[0],sumIm=im[0];
+#if defined(__clang__)
+#pragma unroll
+#endif
+        for(int j=1;j<size;++j){sumRe+=re[j];sumIm+=im[j];}
+        acc[s]=Four::mulAdd(acc[s],Four::at(v.bridge+hk),sumIm);
+        const Four cr=Four::at(v.couplingRe+hk),ci=Four::at(v.couplingIm+hk);
+        const Four bRe=Four::mulSub(cr*sumRe,ci,sumIm),bIm=Four::mulAdd(cr*sumIm,ci,sumRe);
+#if defined(__clang__)
+#pragma unroll
+#endif
+        for(int j=0;j<size;++j){
+          const Four nr=Four::mulSub(tr[j]*re[j],ti[j],im[j])-bRe;
+          const Four ni=Four::mulAdd(tr[j]*im[j],ti[j],re[j])-bIm;
+          re[j]=nr;im[j]=ni;
+        }
+      };
+      for(int s=0;s<frames;++s){
+        stepHalf(re0,im0,tr0,ti0,kIdx,s);
+        stepHalf(re1,im1,tr1,ti1,kIdx+4,s);
+      }
+#if defined(__clang__)
+#pragma unroll
+#endif
+      for(int j=0;j<size;++j){
+        const int at=planeStart[j]+kIdx;
+        re0[j].to(motion.re+at);im0[j].to(motion.im+at);
+        re1[j].to(motion.re+at+4);im1[j].to(motion.im+at+4);
+      }
+    };
+#endif
     const int longEnd=hasLong?std::min(kEnd,longitudinal):0;
     int k=0;
     if constexpr(hasLong){
+#if defined(__aarch64__) || defined(_M_ARM64)
+      if constexpr(!bolt&&(size==2||size==3))
+        for(;k+8<=longEnd;k+=8)runEightBlock(std::integral_constant<int,2>{},k);
+#endif
       for(;k+4<=longEnd;k+=4)runFourBlock(std::integral_constant<int,2>{},k);
       if(k+4<=kEnd&&k<longitudinal){runFourBlock(std::integral_constant<int,1>{},k);k+=4;}
     }
+#if defined(__aarch64__) || defined(_M_ARM64)
+    if constexpr(!bolt&&(size==2||size==3))
+      for(;k+8<=kEnd;k+=8)runEightBlock(std::integral_constant<int,0>{},k);
+#endif
     for(;k+4<=kEnd;k+=4)runFourBlock(std::integral_constant<int,0>{},k);
     if constexpr(hasLong)for(;k<longEnd;++k)runScalarOne(std::true_type{},k);
     for(;k<kEnd;++k)runScalarOne(std::false_type{},k);
