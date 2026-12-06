@@ -19,6 +19,7 @@
 #include "ParameterMatrix.h"
 #include "DSP/KeyraPresets.h"
 #include "DSP/OutputStage.h"
+#include "ProtocodusDSP/Reverbs/ConcertHall.h"
 
 #include <algorithm>
 #include <map>
@@ -68,8 +69,25 @@ public:
         // damperGoal()), and a sostenuto at or above its 0.5 threshold
         // catches the held chord when the ramp brings it back up, so those
         // strings ring on after the keys go up.
-        if (value (c.values, "sustain") > 0.0 || value (c.values, "sostenuto") >= 0.5)
+        // With at least half Felt Mute, damperGoal() still applies at
+        // least 0.25 damping to every string, even with a pedal down. A
+        // key-up knock can exceed that muted chord. Require silence after
+        // decay in that case instead of treating the knock as ringing.
+        const bool pedal = value (c.values, "sustain") > 0.0 || value (c.values, "sostenuto") >= 0.5;
+        if (pedal && value (c.values, "mute") < 0.5)
             limits.releaseSeconds = -1.0;
+        else
+        {
+            // Allow the key-up transient and one RT60 in the slowest band.
+            // ConcertHall's bass shelf stretches the nominal decay by up
+            // to 1.75 at full Room. Keep the standard floor and 250 ms
+            // silence window, and the usual two seconds for smaller rooms.
+            using Hall = protocodus::dsp::reverbs::ConcertHallConstants;
+            const double room = value (c.values, "room");
+            const double bassRatio = Hall::kInvPhi + (1.08 * Hall::kPhi - Hall::kInvPhi) * room;
+            const double t60 = Hall::ReverberationTimeSeconds (static_cast<float> (room));
+            limits.releaseSeconds = std::max (limits.releaseSeconds, 0.25 + t60 * std::max (1.0, bassRatio));
+        }
         return limits;
     }
 
