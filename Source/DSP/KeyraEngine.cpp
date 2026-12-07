@@ -107,18 +107,22 @@ struct Engine::Impl {
     double draw=0;
     for(int k=0;k<4;++k){touch^=touch<<13;touch^=touch>>17;touch^=touch<<5;draw+=touch*(1./4294967296.)-.5;}
     const double touchDb=steady?0.:touchSpreadDb*std::sqrt(3.)*draw;
-    syncPiano();
+    piano.holdDamper(key,true);
     piano.triggerKeyDown(key,static_cast<float>(vel),nextChance());
     piano.strike(key,bounded(model::touched(velocity,static_cast<float>(touchDb),set.dynamics),1/127.f,1.f),
                  static_cast<float>(pedal),steady?0:touch);
+  }
+  void syncKeyDamper(int key) noexcept {
+    bool held=false;
+    for(const auto& channel:channels)
+      if(channel.presses[key]>0||channel.captured[key]){held=true;break;}
+    piano.holdDamper(key,held);
   }
   void syncPiano() noexcept {
     float wheel=0;
     for(const auto& channel:channels)wheel=std::max(wheel,channel.mute);
     if(wheel!=wheelMute){wheelMute=wheel;applyControls();}
-    for(int key=0;key<88;++key){bool held=false;
-      for(const auto& channel:channels)held=held||channel.presses[key]>0||channel.captured[key];
-      piano.holdDamper(key,held);}
+    for(int key=0;key<88;++key)syncKeyDamper(key);
     piano.setPedal(sharedSustain(),pedalLift);
     if(!piano.silent())wake();
   }
@@ -277,7 +281,7 @@ void Engine::noteOff(int note,float releaseVelocity01,int channel) noexcept {
   }
   if(note<21||note>108)return;
   auto& count=impl->channels[ch].presses[note-21];
-  if(count>0&&--count==0){impl->syncPiano();impl->release(note,bounded(releaseVelocity01));}
+  if(count>0&&--count==0){impl->syncKeyDamper(note-21);impl->release(note,bounded(releaseVelocity01));}
 }
 void Engine::controlChange(int cc,int value,int channel) noexcept {
   const int ch=channelIndex(channel);if(ch<0)return;

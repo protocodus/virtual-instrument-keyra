@@ -178,7 +178,7 @@ inline double fastLog2Pos(double x) noexcept {
   return static_cast<double>(e)+u*(2.8853900798033369+u2*(0.96179883880138539+u2*(0.57671518608320949+u2*0.43171769614164396)));
 }
 inline double fastExp2(double y) noexcept {
-  if(y<=-1022.)return 0.;
+  if(!(y>-1022.))return 0.;
   if(y>=1023.)y=1023.;
   const double rounded=(y+6755399441055744.)-6755399441055744.;
   const double f=y-rounded;
@@ -212,7 +212,7 @@ inline Two fastLog2Pos2(Two x) noexcept {
   return Two::mulAdd(Two::make(static_cast<double>(e0),static_cast<double>(e1)),u,poly3);
 }
 inline Two fastExp2_2(Two y) noexcept {
-  const bool z0=y[0]<=-1022.,z1=y[1]<=-1022.;
+  const bool z0=!(y[0]>-1022.),z1=!(y[1]>-1022.);
   const double y0=z0?-1022.:(y[0]>=1023.?1023.:y[0]);
   const double y1=z1?-1022.:(y[1]>=1023.?1023.:y[1]);
   const Two yc=Two::make(y0,y1),magic=Two::all(6755399441055744.);
@@ -1709,8 +1709,9 @@ struct Piano::Impl {
   // Direct LF piston/dipole bass-bridge onset bypass (<= 122 Hz, above dipole,
   // focused on bass bridge points p >= kTreblePoints across bodies.
   static constexpr double lfHiHz=122.,lfBypassGain=.18;
-  double lfBpEnergy=1.;
+  double lfBpEnergy=1.,boardHfA1=0.,boardExtra4kPower=1.;
   float lfPointNow[outs][points]{},lfPointGoal[outs][points]{};
+  float pluckMuteGain=0.f;
   // High-frequency board modal-overlap decay above modesTop: 4 spatial bridge
   // zones x 4 prime Hadamard FDN lines (16 lines total).
   static_assert(ribbed::kTreblePoints==12&&points==16&&hfZones==4&&hfLinesPerZone==4,"hf zone/point layout mismatch");
@@ -2258,7 +2259,7 @@ struct Piano::Impl {
       constexpr bool doTwoPole=decltype(computeTwoPoleTag)::value;
       constexpr bool useSelf=decltype(hasSelfTag)::value;
       constexpr bool isPlane0=decltype(plane0Tag)::value;
-      const Four vSelf=Four::all(selfScale),vTwo=Four::all(2.f);
+      [[maybe_unused]] const Four vSelf=Four::all(selfScale),vTwo=Four::all(2.f);
       int k=k0;
       for(;k+4<=k1;k+=4){
         const Four cs=Four::at(v.cosine+o+k),sn=Four::at(v.sine+o+k),g=Four::at(gArr+k);
@@ -3761,6 +3762,7 @@ struct Piano::Impl {
   template<bool forcing,int strings> void play(const Voice& v,StringMotion& motion,const float (*forceIn)[chunk],float* out,int frames) noexcept {
     const int n=v.sounding,apart=std::min(n,v.apart),across=std::min(n,v.across);
     static_assert(maxKv%8==0,"the unison boundary must fall between dot-product groups");
+    static_assert(maxKv>=maxKl&&maxKl%4==0,"longitudinal modes must fit inside the 4-aligned unison prefix");
     const int longitudinal=std::min(n,v.longitudinal);
     if constexpr(!forcing){
       if(motion.twoPole){
@@ -4181,29 +4183,8 @@ struct Piano::Impl {
     }
     rebuildBankGroups();
   }
-  void tuneBoard() noexcept {
+  void prepareBoardForBody() noexcept {
     const Tables& t=*table;modes=t.modes;modesUp8=(modes+7)&~7;
-    const double lossScale=std::pow(2.,1-2*controls.soundboard);
-    for(int k=0;k<modes;++k){const double hertz=t.modeHertz[k],w=2*pi*hertz/sampleRate;
-      const double gOrig=std::exp(-pi*hertz*t.modeLoss[k]*lossScale/sampleRate);
-      // Parseval-compensated modal overlap refinement on horizontal grand boards:
-      // accelerate 60-135 Hz LF onset build-up, smooth sparse 100-210 Hz valleys,
-      // and gently broaden the 420-1050 Hz transition band while tapering above
-      // 1.05 kHz, conserving per-mode impulse energy.
-      const double f2=hertz*hertz,f4=f2*f2,bodyScale=t.design.upright?0.:1.;
-      const double qScale=t.design.upright?0.:(t.modeLoss[0]<.0285?1.:.55);
-      const double lfBoost=bodyScale*.23*(f4/(f4+60.*60.*60.*60.))/(1.+f4/(135.*135.*135.*135.));
-      const double lowMidSmooth=qScale*.48*(f4/(f4+135.*135.*135.*135.))/(1.+f4/(450.*450.*450.*450.));
-      const double midSmooth=qScale*.18*(f4/(f4+420.*420.*420.*420.))/(1.+f4/(950.*950.*950.*950.));
-      const double g=std::exp(-pi*hertz*t.modeLoss[k]*lossScale*(1.+lfBoost+lowMidSmooth+midSmooth)/sampleRate);
-      const double denom=1.-gOrig*gOrig;
-      const double energyNorm=denom>1e-12?std::sqrt((1.-g*g)/denom):1.;
-      boardTurnRe[k]=static_cast<float>(std::cos(w)*g);boardTurnIm[k]=static_cast<float>(std::sin(w)*g);
-      for(int p=0;p<points;++p){boardIn[p][k]=static_cast<float>(energyNorm*t.modeIn[p][k]/sampleRate);
-        boardRim[p][k]=static_cast<float>(energyNorm*t.modeEdge[p][k]/sampleRate);}
-      double all=0;
-      for(int p=0;p<points;++p)all+=t.modeEdge[p][k];
-      boardRim[points][k]=static_cast<float>(energyNorm*(all/points+rimHeave*t.modeHeave[k])/sampleRate);}
     for(int k=modes;k<modesUp8;++k){
       boardTurnRe[k]=boardTurnIm[k]=0.f;
       for(int p=0;p<points;++p){boardIn[p][k]=0.f;boardRim[p][k]=0.f;}
@@ -4245,12 +4226,11 @@ struct Piano::Impl {
     }
     {
       constexpr double fMid=5200.;
-      const double w=std::tan(pi*std::min(fMid,.45*sampleRate)/sampleRate),a1=(w-1)/(w+1);
-      hfA1=static_cast<float>(a1);
+      const double w=std::tan(pi*std::min(fMid,.45*sampleRate)/sampleRate);
+      boardHfA1=(w-1)/(w+1);
+      hfA1=static_cast<float>(boardHfA1);
       constexpr int hfMaxDelay=hfRingSize-3;
       assert(t.crossover>0.);
-      const double hfEta=hfLoss*lossScale;
-      double g4kSqSum=0;
       for(int k=0;k<hfLines;++k){
         const int len=std::max(1,std::min(hfMaxDelay,static_cast<int>(hfLineSeconds[k]*sampleRate))|1);
         int prime=len;
@@ -4263,14 +4243,6 @@ struct Piano::Impl {
         assert(isPrime(prime)&&!used(prime));
         const int z=k/hfLinesPerZone,lk=k&3;
         hfDelay[k]=prime;hfDelayKz[lk][z]=prime;
-        const double pass=prime/sampleRate;
-        const double gLow=std::min(.999,std::exp(-pi*t.crossover*hfEta*pass));
-        const double gHigh=std::min(gLow,std::exp(-pi*8000.*hfEta*pass));
-        hfB0[k]=static_cast<float>(.5*(gLow*(1+a1)+gHigh*(1-a1)));
-        hfB1[k]=static_cast<float>(.5*(gLow*(1+a1)-gHigh*(1-a1)));
-        hfB0Kz[lk][z]=hfB0[k];hfB1Kz[lk][z]=hfB1[k];
-        const double g4k=std::exp(-pi*4000.*hfEta*pass);
-        g4kSqSum+=g4k*g4k;
       }
       const double w4=2*pi*4000./sampleRate,cw=std::cos(w4),sw=std::sin(w4),c2w=std::cos(2*w4),s2w=std::sin(2*w4);
       double extra4kPower=1;
@@ -4279,13 +4251,53 @@ struct Piano::Impl {
         const double dr=1+hpStage[stage][3]*cw+hpStage[stage][4]*c2w,di=-hpStage[stage][3]*sw-hpStage[stage][4]*s2w;
         extra4kPower*=(nr*nr+ni*ni)/std::max(1e-12,dr*dr+di*di);
       }
+      boardExtra4kPower=extra4kPower;
+    }
+    updateDiffuserWeights(true);
+  }
+  void tuneBoard() noexcept {
+    const Tables& t=*table;
+    const double lossScale=std::pow(2.,1-2*controls.soundboard);
+    for(int k=0;k<modes;++k){const double hertz=t.modeHertz[k],w=2*pi*hertz/sampleRate;
+      const double gOrig=std::exp(-pi*hertz*t.modeLoss[k]*lossScale/sampleRate);
+      // Parseval-compensated modal overlap refinement on horizontal grand boards:
+      // accelerate 60-135 Hz LF onset build-up, smooth sparse 100-210 Hz valleys,
+      // and gently broaden the 420-1050 Hz transition band while tapering above
+      // 1.05 kHz, conserving per-mode impulse energy.
+      const double f2=hertz*hertz,f4=f2*f2,bodyScale=t.design.upright?0.:1.;
+      const double qScale=t.design.upright?0.:(t.modeLoss[0]<.0285?1.:.55);
+      const double lfBoost=bodyScale*.23*(f4/(f4+60.*60.*60.*60.))/(1.+f4/(135.*135.*135.*135.));
+      const double lowMidSmooth=qScale*.48*(f4/(f4+135.*135.*135.*135.))/(1.+f4/(450.*450.*450.*450.));
+      const double midSmooth=qScale*.18*(f4/(f4+420.*420.*420.*420.))/(1.+f4/(950.*950.*950.*950.));
+      const double g=std::exp(-pi*hertz*t.modeLoss[k]*lossScale*(1.+lfBoost+lowMidSmooth+midSmooth)/sampleRate);
+      const double denom=1.-gOrig*gOrig;
+      const double energyNorm=denom>1e-12?std::sqrt((1.-g*g)/denom):1.;
+      boardTurnRe[k]=static_cast<float>(std::cos(w)*g);boardTurnIm[k]=static_cast<float>(std::sin(w)*g);
+      for(int p=0;p<points;++p){boardIn[p][k]=static_cast<float>(energyNorm*t.modeIn[p][k]/sampleRate);
+        boardRim[p][k]=static_cast<float>(energyNorm*t.modeEdge[p][k]/sampleRate);}
+      double all=0;
+      for(int p=0;p<points;++p)all+=t.modeEdge[p][k];
+      boardRim[points][k]=static_cast<float>(energyNorm*(all/points+rimHeave*t.modeHeave[k])/sampleRate);}
+    {
+      const double a1=boardHfA1,hfEta=hfLoss*lossScale;
+      double g4kSqSum=0;
+      for(int k=0;k<hfLines;++k){
+        const int z=k/hfLinesPerZone,lk=k&3;
+        const double pass=hfDelay[k]/sampleRate;
+        const double gLow=std::min(.999,std::exp(-pi*t.crossover*hfEta*pass));
+        const double gHigh=std::min(gLow,std::exp(-pi*8000.*hfEta*pass));
+        hfB0[k]=static_cast<float>(.5*(gLow*(1+a1)+gHigh*(1-a1)));
+        hfB1[k]=static_cast<float>(.5*(gLow*(1+a1)-gHigh*(1-a1)));
+        hfB0Kz[lk][z]=hfB0[k];hfB1Kz[lk][z]=hfB1[k];
+        const double g4k=std::exp(-pi*4000.*hfEta*pass);
+        g4kSqSum+=g4k*g4k;
+      }
       const double g4kSqMean=g4kSqSum/hfLines;
       // With the warmer radiation filter, a less lossy board puts a larger
       // share of its high-band energy into the diffuse decay.
       const double latePower=mix(.110,.155,controls.soundboard);
-      hfPowerNorm=static_cast<float>(std::sqrt(latePower*(1-g4kSqMean)/std::max(g4kSqMean*extra4kPower,1e-6)));
+      hfPowerNorm=static_cast<float>(std::sqrt(latePower*(1-g4kSqMean)/std::max(g4kSqMean*boardExtra4kPower,1e-6)));
     }
-    updateDiffuserWeights(true);
   }
   void updateDiffuserWeights(bool snapNow) noexcept {
     if(!table)return;
@@ -4647,7 +4659,7 @@ struct Piano::Impl {
     for(int p=0;p<points;++p)for(int q=0;q<points;++q)cross[p][q]=static_cast<float>(lowCrossShare*table->bridgeCross[p][q]);
     for(Radiation& path:radiation)for(int m=0;m<micCount;++m)for(auto& c:path.circuit[m])
       designCircuit(c,m,table->micDistance[m],table->mic[m].cardioid,std::sqrt(table->micLevel[micClose]/table->micLevel[m]),sampleRate);
-    tuneBoard();tuneBank();mixMics();snapMix();
+    prepareBoardForBody();tuneBoard();tuneBank();mixMics();snapMix();
     liftStepVal=static_cast<float>(std::min(1.,chunk/(.015*sampleRate)));
     for(int i=0;i<keyCount;++i){
       const double seatU=clamp(i/static_cast<double>(std::max(1,table->design.undamped)),0.,1.);
@@ -4938,7 +4950,7 @@ struct Piano::Impl {
         for(int s=0;s<frames;++s)own.nearEnd[s]=static_cast<float>(own.moveNear(own.frame.run(0)));
       }else{own.near=0;std::fill_n(own.nearEnd,frames,0.f);}
       if(v.pluckMuteLeft>0){
-        const float mg1=static_cast<float>(std::exp(-2400./sampleRate));
+        const float mg1=pluckMuteGain;
         float f1[4][chunk]{};
         for(int s=0;s<frames;++s){
           if(v.pluckMuteLeft>0){
@@ -6666,6 +6678,7 @@ void Piano::prepare(double sampleRate){
   {const double w=2*pi*80./p.sampleRate,g=std::exp(-1./(.025*p.sampleRate));
     p.railTurnRe=g*std::cos(w);p.railTurnIm=g*std::sin(w);}
   p.agraffePole=std::exp(-2*pi*2000./p.sampleRate);
+  p.pluckMuteGain=static_cast<float>(std::exp(-2400./p.sampleRate));
   {
     const auto tptG=[&](double hz){const double tg=std::tan(pi*std::min(hz,.45*p.sampleRate)/p.sampleRate);return static_cast<float>(tg/(1+tg));};
     p.bloomLpG=tptG(450.);
@@ -6753,7 +6766,7 @@ void Piano::setControls(const Controls& input) noexcept {
   if(bankScaleChanged)p.tuneBank(false,voiceScaleChanged);
   // What sounds follows the tuner at the next boundary.
   const bool pitchChanged=c.tuning!=old.tuning||c.temperament!=old.temperament||c.stretch!=old.stretch||c.detune!=old.detune;
-  if(pitchChanged&&!p.quiet){p.retuneVoices=true;p.retuneBank=true;}
+  if(pitchChanged&&!p.quiet)p.retuneVoices=true;
   if(boltChanged&&!p.quiet)p.retuneVoices=true;
   if(c.room!=old.room)p.sizeRoom(!p.quiet);
   bool mics=c.lid!=old.lid||c.roomHeard!=old.roomHeard;
@@ -6788,6 +6801,7 @@ void Piano::strike(int key,float velocity,float soft,std::uint32_t chance) noexc
   // What still rings keeps ringing; the blow adds to it.
   // The key's modes, losses and bridge pull are constant until its scale
   // or pitch changes. The hammer and the current damper always start anew.
+  p.leaveTwoPole(key);
   if(!v.strikeDesignReady)p.build(v,key);
   v.appliedDamper=-1;v.glide=0;
   v.sounding=v.partials;v.active=true;v.forcing=true;

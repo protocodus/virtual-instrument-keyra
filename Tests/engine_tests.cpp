@@ -1218,6 +1218,41 @@ int main(){
       blockInvariant=blockInvariant&&(by1.direct[c]==by64.direct[c])&&(by1.direct[c]==by512.direct[c]);
     check(blockInvariant,"direct mic stems are block-size invariant across live body fade-out with zero main mix");
   }
+
+  // O(1) key damper sync: multi-channel overlap, sostenuto capture, and CC 123 release.
+  {
+    Bench b;auto p=strings();p.roomHeard=false;p.sympathetic=0;p.gain=.1f;
+    b.start(p);
+    // Same key pressed on ch 1 and ch 2: releasing ch 1 keeps damper lifted until ch 2 releases.
+    b.engine.noteOn(60,.8f,1);b.engine.noteOn(60,.8f,2);
+    b.run(.15);
+    b.engine.noteOff(60,1);
+    b.run(.25);
+    const double stillRingDb=b.take.db(.25,.38);
+    b.engine.noteOff(60,2);
+    b.run(.25);
+    const double afterSecondOffDb=b.take.db(.50,.63);
+    check(b.take.safe()&&stillRingDb>-45.&&afterSecondOffDb<stillRingDb-10.,
+          "releasing one channel of a shared key keeps damper lifted until the second channel releases");
+
+    // Sostenuto captures held note across noteOff, then CC 123 clears remaining channel presses.
+    b.start(p);
+    b.engine.noteOn(48,.85f,1);
+    b.run(.03);
+    b.engine.controlChange(66,127,1);
+    b.engine.noteOff(48,1);
+    b.run(.25);
+    const double sostHeldDb=b.take.db(.15,.27);
+    b.engine.noteOn(55,.8f,1);
+    b.run(.05);
+    b.engine.controlChange(123,0,1); // releases note 55, while sostenuto still holds 48 until CC 66=0
+    b.run(.20);
+    b.engine.controlChange(66,0,1);
+    b.run(.25);
+    const double afterSostOffDb=b.take.db(.62,.75);
+    check(b.take.safe()&&sostHeldDb>-45.&&afterSostOffDb<sostHeldDb-10.,
+          "sostenuto capture and CC 123 keep damper state exact under per-key O(1) sync");
+  }
   std::cout<<"engine_failures="<<failures<<" live_allocations="<<allocations<<'\n';
   return failures?1:0;
 }

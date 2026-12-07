@@ -3381,6 +3381,43 @@ int main(){
       b.run(2.15);
       check(piano.silent()&&piano.fadeRemaining()==0,"silent piano reports fadeRemaining()==0 after fade and idle sleep");
     }
+
+    // Re-striking a decayed/pruned two-pole voice (both with strikeDesignReady==true
+    // and after age/detune/tuning change) must exit two-pole cleanly with finite audio.
+    {
+      for(bool changeScale:{false,true}){
+        Controls c=bare();b.start(c);
+        piano.holdDamper(keyOf(36),true);
+        piano.strike(keyOf(36),.7f);
+        b.run(.8); // upper partials prune while voice remains active and twoPole==true
+        const std::size_t preEnd=b.take.left.size();
+        if(changeScale){c.age=.25f;c.detune=.4f;c.tuning=443.f;piano.setControls(c);}
+        piano.strike(keyOf(36),.85f);
+        b.run(.35);
+        double maxPeak=0.;
+        for(std::size_t i=preEnd;i<b.take.left.size();++i)
+          maxPeak=std::max(maxPeak,static_cast<double>(std::max(std::abs(b.take.left[i]),std::abs(b.take.right[i]))));
+        check(b.take.finite()&&maxPeak>0.01&&maxPeak<2.0,
+              changeScale?"re-striking pruned two-pole voice after scale change stays finite and clean"
+                         :"re-striking pruned two-pole voice with strikeDesignReady==true stays finite and clean");
+      }
+    }
+
+    // Live body switch + soundboard sweep and pitch-control automation (single tuneBank pass).
+    {
+      Controls c=bare();c.sympathetic=.6f;c.soundboard=0.f;b.start(c);
+      c.body=Body::upright;piano.setControls(c); // quiet body switch runs prepareBoardForBody()
+      piano.holdDamper(keyOf(48),true);piano.holdDamper(keyOf(60),true);
+      piano.strike(keyOf(48),.8f);piano.strike(keyOf(60),.75f);
+      b.run(.08);
+      c.soundboard=1.f;piano.setControls(c); // calls tuneBoard() without reset
+      b.run(.15);
+      const double softEndDb=b.take.db(.16,.22);
+      c.tuning=445.f;c.stretch=1.1f;c.detune=.45f;piano.setControls(c);
+      b.run(.20);
+      check(b.take.finite()&&softEndDb>-60.&&b.take.db(.25,.38)>-70.,
+            "live soundboard sweep after body switch and pitch automation stay finite and resonant");
+    }
   }
   std::cout<<"piano_model_failures="<<failures<<'\n';
   return failures?1:0;
