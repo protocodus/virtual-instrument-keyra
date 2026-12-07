@@ -376,6 +376,97 @@ int main(){
     check(mainMag==0.f&&stemMag>1e-4f,"muted-main stem outputs unexpected main signal or silent stems");
   }
   {
+    // Commit 27 invariants: mid-note sameBoard divergence (true -> false) stays bit-exact with solo render,
+    // and mid-note room + lid glide while sameBoard==true keeps Close stem == main and remains block-size invariant.
+    constexpr int totalSamples=3200;
+    const auto renderSoloClose=[&](int blockSize){
+      std::array<std::vector<float>,2> out;
+      out[0].resize(totalSamples);out[1].resize(totalSamples);
+      Controls controls;
+      std::fill_n(controls.mic,keyra::model::micCount,0.f);
+      controls.mic[keyra::model::micClose]=1.f;
+      controls.room=.6f;
+      b.start(controls);
+      piano.holdDamper(keyOf(48),true);piano.strike(keyOf(48),.7f);
+      piano.holdDamper(keyOf(64),true);piano.strike(keyOf(64),.75f);
+      piano.holdDamper(keyOf(79),true);piano.strike(keyOf(79),.65f);
+      int pos=0;
+      while(pos<totalSamples){
+        const int frames=std::min(blockSize,totalSamples-pos);
+        piano.process(out[0].data()+pos,out[1].data()+pos,frames);
+        pos+=frames;
+      }
+      return out;
+    };
+    const auto renderDiverge=[&](int blockSize){
+      std::array<std::vector<float>,2+2*keyra::model::micCount> channels;
+      for(auto& ch:channels)ch.resize(totalSamples);
+      Controls controls;
+      std::fill_n(controls.mic,keyra::model::micCount,0.f);
+      controls.mic[keyra::model::micClose]=1.f;
+      controls.room=.6f;
+      b.start(controls);
+      piano.holdDamper(keyOf(48),true);piano.strike(keyOf(48),.7f);
+      piano.holdDamper(keyOf(64),true);piano.strike(keyOf(64),.75f);
+      piano.holdDamper(keyOf(79),true);piano.strike(keyOf(79),.65f);
+      int pos=0;
+      const int phases[]{1200,totalSamples};
+      for(int ph=0;ph<2;++ph){
+        if(ph==1){controls.mic[keyra::model::micDistant]=.7f;piano.setControls(controls);}
+        while(pos<phases[ph]){
+          const int frames=std::min(blockSize,phases[ph]-pos);
+          float* stems[2*keyra::model::micCount]{};
+          for(int c=0;c<2*keyra::model::micCount;++c)stems[c]=channels[2+c].data()+pos;
+          piano.process(channels[0].data()+pos,channels[1].data()+pos,stems,frames);
+          pos+=frames;
+        }
+      }
+      return channels;
+    };
+    const auto soloClose=renderSoloClose(64);
+    const auto div64=renderDiverge(64);
+    check(div64==renderDiverge(17),"mid-note sameBoard divergence depends on host block size");
+    const int c0=2+2*keyra::model::micClose;
+    for(int i=0;i<totalSamples;++i){
+      check(div64[c0][i]==soloClose[0][i]&&div64[c0+1][i]==soloClose[1][i],
+        "Close stem diverged from solo Close render across mid-note sameBoard true->false handoff");
+    }
+
+    const auto renderSameBoardGlide=[&](int blockSize){
+      std::array<std::vector<float>,2+2*keyra::model::micCount> channels;
+      for(auto& ch:channels)ch.resize(totalSamples);
+      Controls controls;
+      std::fill_n(controls.mic,keyra::model::micCount,0.f);
+      controls.mic[keyra::model::micClose]=1.f;
+      controls.room=.35f;controls.lid=1.f;
+      b.start(controls);
+      piano.holdDamper(keyOf(43),true);piano.strike(keyOf(43),.7f);
+      piano.holdDamper(keyOf(67),true);piano.strike(keyOf(67),.75f);
+      int pos=0;
+      const int phases[]{800,totalSamples};
+      for(int ph=0;ph<2;++ph){
+        if(ph==1){controls.room=.9f;controls.lid=.4f;piano.setControls(controls);}
+        while(pos<phases[ph]){
+          const int frames=std::min(blockSize,phases[ph]-pos);
+          float* stems[2*keyra::model::micCount]{};
+          for(int c=0;c<2*keyra::model::micCount;++c)stems[c]=channels[2+c].data()+pos;
+          piano.process(channels[0].data()+pos,channels[1].data()+pos,stems,frames);
+          pos+=frames;
+        }
+      }
+      return channels;
+    };
+    const auto sg64=renderSameBoardGlide(64);
+    check(sg64==renderSameBoardGlide(17),"sameBoard room+lid glide depends on host block size");
+    float glideMag=0.f;
+    for(int i=0;i<totalSamples;++i){
+      check(sg64[0][i]==sg64[c0][i]&&sg64[1][i]==sg64[c0+1][i],
+        "sameBoard Close stem diverged from solo main mix across room+lid glide");
+      glideMag=std::max(glideMag,std::abs(sg64[0][i]));
+    }
+    check(glideMag>1e-4f,"sameBoard glide test fell silent");
+  }
+  {
     // A dedicated recording uses its own pair's voicing before voices sum
     // and the room rings. A close-only correction formerly made the baby
     // grand's distant G4 over twenty dB louder than its neighbour.
