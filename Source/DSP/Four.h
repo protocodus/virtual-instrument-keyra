@@ -32,6 +32,29 @@ struct Four {
   Four& operator+=(Four o) noexcept {v=v+o.v;return *this;}
   static Four mulAdd(Four addend,Four a,Four b) noexcept {return {addend.v+a.v*b.v};}
   static Four mulSub(Four minuend,Four a,Four b) noexcept {return {minuend.v-a.v*b.v};}
+  static void transpose4(Four& a,Four& b,Four& c,Four& d) noexcept {
+    const Lanes av=a.v,bv=b.v,cv=c.v,dv=d.v;
+#if defined(__clang__)
+    const Lanes t0=__builtin_shufflevector(av,bv,0,4,1,5);
+    const Lanes t1=__builtin_shufflevector(av,bv,2,6,3,7);
+    const Lanes t2=__builtin_shufflevector(cv,dv,0,4,1,5);
+    const Lanes t3=__builtin_shufflevector(cv,dv,2,6,3,7);
+    a.v=__builtin_shufflevector(t0,t2,0,1,4,5);
+    b.v=__builtin_shufflevector(t0,t2,2,3,6,7);
+    c.v=__builtin_shufflevector(t1,t3,0,1,4,5);
+    d.v=__builtin_shufflevector(t1,t3,2,3,6,7);
+#else
+    typedef std::int32_t I4 __attribute__((vector_size(16)));
+    const Lanes t0=__builtin_shuffle(av,bv,I4{0,4,1,5});
+    const Lanes t1=__builtin_shuffle(av,bv,I4{2,6,3,7});
+    const Lanes t2=__builtin_shuffle(cv,dv,I4{0,4,1,5});
+    const Lanes t3=__builtin_shuffle(cv,dv,I4{2,6,3,7});
+    a.v=__builtin_shuffle(t0,t2,I4{0,1,4,5});
+    b.v=__builtin_shuffle(t0,t2,I4{2,3,6,7});
+    c.v=__builtin_shuffle(t1,t3,I4{0,1,4,5});
+    d.v=__builtin_shuffle(t1,t3,I4{2,3,6,7});
+#endif
+  }
   static bool anyMagBitsExceed(Four a,Four b,Four c,Four d,std::uint32_t limitBits) noexcept {
     typedef std::uint32_t U4 __attribute__((vector_size(16)));
     typedef std::int32_t I4 __attribute__((vector_size(16)));
@@ -80,6 +103,13 @@ struct Four {
   }
   static Four mulSub(Four minuend,Four a,Four b) noexcept {
     return {{minuend.v[0]-a.v[0]*b.v[0],minuend.v[1]-a.v[1]*b.v[1],minuend.v[2]-a.v[2]*b.v[2],minuend.v[3]-a.v[3]*b.v[3]}};
+  }
+  static void transpose4(Four& a,Four& b,Four& c,Four& d) noexcept {
+    const Four av=a,bv=b,cv=c,dv=d;
+    a=make(av[0],bv[0],cv[0],dv[0]);
+    b=make(av[1],bv[1],cv[1],dv[1]);
+    c=make(av[2],bv[2],cv[2],dv[2]);
+    d=make(av[3],bv[3],cv[3],dv[3]);
   }
   static bool anyMagBitsExceed(Four a,Four b,Four c,Four d,std::uint32_t limitBits) noexcept {
     const auto mag=[](float x) noexcept {

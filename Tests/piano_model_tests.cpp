@@ -3687,6 +3687,156 @@ int main(){
       check(b.take.finite()&&softEndDb>-60.&&b.take.db(.25,.38)>-70.,
             "live soundboard sweep after body switch and pitch automation stay finite and resonant");
     }
+
+    // Commit 28: Four::transpose4 unit + alias safety.
+    {
+      using keyra::Four;
+      Four r0=Four::make(1.f,2.f,3.f,4.f);
+      Four r1=Four::make(5.f,6.f,7.f,8.f);
+      Four r2=Four::make(9.f,10.f,11.f,12.f);
+      Four r3=Four::make(13.f,14.f,15.f,16.f);
+      Four::transpose4(r0,r1,r2,r3);
+      check(r0[0]==1.f&&r0[1]==5.f&&r0[2]==9.f&&r0[3]==13.f&&
+            r1[0]==2.f&&r1[1]==6.f&&r1[2]==10.f&&r1[3]==14.f&&
+            r2[0]==3.f&&r2[1]==7.f&&r2[2]==11.f&&r2[3]==15.f&&
+            r3[0]==4.f&&r3[1]==8.f&&r3[2]==12.f&&r3[3]==16.f,
+            "Four::transpose4 transposes 4x4 matrix accurately");
+      Four::transpose4(r0,r1,r2,r3);
+      check(r0[0]==1.f&&r0[3]==4.f&&r3[0]==13.f&&r3[3]==16.f,
+            "Four::transpose4 double transpose restores original matrix");
+      Four a=Four::make(1.f,2.f,3.f,4.f),c=Four::make(5.f,6.f,7.f,8.f),s=Four::make(1.f,2.f,3.f,4.f);
+      Four::transpose4(a,a,c,c);
+      Four::transpose4(s,s,s,s);
+      check(a[0]==2.f&&a[1]==2.f&&a[2]==6.f&&a[3]==6.f&&
+            c[0]==4.f&&c[1]==4.f&&c[2]==8.f&&c[3]==8.f&&
+            s[0]==4.f&&s[1]==4.f&&s[2]==4.f&&s[3]==4.f,
+            "Four::transpose4 handles aliased vector operands cleanly");
+    }
+
+    // Commit 28: Low-SR (11.025 / 16 / 22.05 kHz) hfRing + earlyDiff fallback, wrap past 2048,
+    // mirrorReceiver sameBoard divergence, and host block-size bit-invariance.
+    {
+      for(double sr:{11025.,16000.,22050.}){
+        const auto runLowSr=[&](int blockSize,bool diverge){
+          constexpr int totalSamples=3600,splitAt=2160;
+          std::array<std::vector<float>,2+2*keyra::model::micCount> ch;
+          for(auto& v:ch)v.resize(totalSamples);
+          Piano lp;lp.prepare(sr);
+          Controls c;
+          std::fill_n(c.mic,keyra::model::micCount,0.f);
+          c.mic[keyra::model::micClose]=1.f;
+          c.room=.6f;
+          c.sympathetic=.6f;
+          lp.setControls(c);lp.reset();
+          lp.holdDamper(keyOf(57),true);lp.strike(keyOf(57),.75f);
+          int pos=0;
+          for(int ph=0;ph<2;++ph){
+            const int end=ph==0?splitAt:totalSamples;
+            if(ph==1){
+              if(diverge){c.mic[keyra::model::micDistant]=.8f;lp.setControls(c);}
+              lp.holdDamper(keyOf(40),true);lp.strike(keyOf(40),.8f);
+            }
+            while(pos<end){
+              const int frames=std::min(blockSize,end-pos);
+              float* stems[2*keyra::model::micCount]{};
+              for(int sc=0;sc<2*keyra::model::micCount;++sc)stems[sc]=ch[2+sc].data()+pos;
+              lp.process(ch[0].data()+pos,ch[1].data()+pos,stems,frames);
+              pos+=frames;
+            }
+          }
+          return ch;
+        };
+        const auto ref32=runLowSr(32,true);
+        const auto solo32=runLowSr(32,false);
+        for(int bs:{1,7,17,31,64})
+          check(ref32==runLowSr(bs,true),
+                "low-SR hfRing/earlyDiff fallback + mirrorReceiver wrap is bit-invariant across block sizes");
+        const int c0=2+2*keyra::model::micClose;
+        check(ref32[c0]==solo32[c0]&&ref32[c0+1]==solo32[c0+1],
+              "low-SR diverged Close stem matches solo Close bit-exact past hfRing wrap");
+        float peak=0.f;bool fin=true;
+        for(int sc=0;sc<2+2*keyra::model::micCount;++sc)
+          for(float x:ref32[sc]){if(!std::isfinite(x))fin=false;peak=std::max(peak,std::abs(x));}
+        check(fin&&peak>1e-3f,"low-SR hfRing/earlyDiff fallback produces finite non-silent audio");
+      }
+    }
+
+    // Commit 28: Coincident micXY pairSharedMainTaps + mid-note lid glide + sameBoard divergence.
+    {
+      const auto runXy=[&](int blockSize,bool diverge){
+        constexpr int totalSamples=3600;
+        std::array<std::vector<float>,2+2*keyra::model::micCount> ch;
+        for(auto& v:ch)v.resize(totalSamples);
+        Piano xp;xp.prepare(rate);
+        Controls c;
+        std::fill_n(c.mic,keyra::model::micCount,0.f);
+        c.mic[keyra::model::micXY]=1.f;
+        c.room=.6f;c.lid=.9f;c.sympathetic=.6f;
+        xp.setControls(c);xp.reset();
+        xp.holdDamper(keyOf(52),true);xp.strike(keyOf(52),.8f);
+        xp.holdDamper(keyOf(40),true);xp.strike(keyOf(40),.8f);
+        const int phases[]{900,1800,totalSamples};
+        int pos=0;
+        for(int ph=0;ph<3;++ph){
+          if(ph==1){
+            c.lid=.25f;
+            if(diverge)c.mic[keyra::model::micClose]=.7f;
+            xp.setControls(c);
+            xp.holdDamper(keyOf(64),true);xp.strike(keyOf(64),.75f);
+          }else if(ph==2){
+            c.lid=.7f;xp.setControls(c);
+          }
+          while(pos<phases[ph]){
+            const int frames=std::min(blockSize,phases[ph]-pos);
+            float* stems[2*keyra::model::micCount]{};
+            for(int sc=0;sc<2*keyra::model::micCount;++sc)stems[sc]=ch[2+sc].data()+pos;
+            xp.process(ch[0].data()+pos,ch[1].data()+pos,stems,frames);
+            pos+=frames;
+          }
+        }
+        return ch;
+      };
+      const auto xy32=runXy(32,true);
+      const auto xySolo=runXy(32,false);
+      for(int bs:{1,7,31,64})
+        check(xy32==runXy(bs,true),"micXY lid glide + sameBoard divergence is block-size bit-invariant");
+      const int x0=2+2*keyra::model::micXY;
+      check(xy32[x0]==xySolo[x0]&&xy32[x0+1]==xySolo[x0+1],
+            "micXY stem with pairSharedMainTaps matches solo XY bit-exact across lid glide and divergence");
+      check(xy32[0]!=xy32[x0]||xy32[1]!=xy32[x0+1],"diverged XY blend main differs from solo XY stem");
+    }
+
+    // Commit 28: Harmonic bloom linear-form TPT highpass maintains zero DC drift across 8..192 kHz.
+    {
+      for(double sr:{8000.,22050.,48000.,192000.}){
+        Piano bp;bp.prepare(sr);
+        Controls c=bare();c.body=Body::concertGrand;
+        bp.setControls(c);bp.reset();
+        bp.holdDamper(keyOf(60),true);
+        bp.strike(keyOf(60),.95f); // key 39 inside bloom range [10..58]
+        const int releaseAt=static_cast<int>(std::lround(.6*sr));
+        const int dcFrom=static_cast<int>(std::lround(1.2*sr));
+        const int total=static_cast<int>(std::lround(1.6*sr));
+        double sumL=0.,sumR=0.;
+        bool fin=true,released=false;
+        std::array<float,64> l{},r{};
+        for(int pos=0;pos<total;){
+          if(!released&&pos>=releaseAt){bp.holdDamper(keyOf(60),false);released=true;}
+          int n=std::min(64,total-pos);
+          if(!released&&pos+n>releaseAt)n=releaseAt-pos;
+          bp.process(l.data(),r.data(),n);
+          for(int s=0;s<n;++s){
+            if(!std::isfinite(l[s])||!std::isfinite(r[s]))fin=false;
+            if(pos+s>=dcFrom){sumL+=l[s];sumR+=r[s];}
+          }
+          pos+=n;
+        }
+        const int count=std::max(1,total-dcFrom);
+        const double meanL=std::abs(sumL/count),meanR=std::abs(sumR/count);
+        check(fin&&meanL<1e-5&&meanR<1e-5,
+              "harmonic bloom linear-form highpass keeps post-release sustain DC-free across sample rates");
+      }
+    }
   }
   std::cout<<"piano_model_failures="<<failures<<'\n';
   return failures?1:0;
