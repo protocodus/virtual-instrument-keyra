@@ -231,6 +231,30 @@ inline Two fastExp2_2(Two y) noexcept {
               Two::mulAdd(Two::all(0.0013400428177711935),f,Two::all(0.00015461444721026165)))))));
   return p*scale;
 }
+inline Two fastExp2Precise2(Two y) noexcept {
+  const bool z0=!(y[0]>-1022.),z1=!(y[1]>-1022.);
+  const double y0=z0?-1022.:(y[0]>=1023.?1023.:y[0]);
+  const double y1=z1?-1022.:(y[1]>=1023.?1023.:y[1]);
+  const Two yc=Two::make(y0,y1),magic=Two::all(6755399441055744.);
+  const Two rounded=(yc+magic)-magic,f=yc-rounded,f2=f*f;
+  const std::int64_t k0=static_cast<std::int64_t>(rounded[0]);
+  const std::int64_t k1=static_cast<std::int64_t>(rounded[1]);
+  const std::uint64_t sb[2]{z0?0ULL:(static_cast<std::uint64_t>(k0+1023)<<52),
+                            z1?0ULL:(static_cast<std::uint64_t>(k1+1023)<<52)};
+  Two scale;
+  std::memcpy(&scale,sb,sizeof(scale));
+  const Two even=Two::mulAdd(Two::all(1.),f2,
+                 Two::mulAdd(Two::all(0.24022650695910069),f2,
+                 Two::mulAdd(Two::all(0.0096181291076284769),f2,
+                 Two::mulAdd(Two::all(0.00015403530393381606),f2,
+                 Two::mulAdd(Two::all(1.3215486790144305e-06),f2,Two::all(7.0549116208011209e-09))))));
+  const Two odd=Two::mulAdd(Two::all(0.69314718055994529),f2,
+                Two::mulAdd(Two::all(0.055504108664821576),f2,
+                Two::mulAdd(Two::all(0.0013333558146428441),f2,
+                Two::mulAdd(Two::all(1.5252733804059838e-05),f2,
+                Two::mulAdd(Two::all(1.0178086009239696e-07),f2,Two::all(4.4455382718708101e-10))))));
+  return Two::mulAdd(even,f,odd)*scale;
+}
 inline Two fastPowPos2(double x0,double x1,double exp) noexcept {
   const bool ok0=x0>1e-30,ok1=x1>1e-30;
   if(!ok0&&!ok1)return Two::all(0.);
@@ -366,14 +390,6 @@ double damperFelt(const Design& d,int key,double length,int partialNumber) noexc
 // Exact 0 at d=0 (open string) and exact 1 at d=1 (fully seated damper).
 constexpr double damperNapCornerHz=900.;
 constexpr float damperCoreCurve=2.0f,damperNapBoost=.15f;
-KEYRA_FORCE_INLINE float damperEngage(float d,float nap) noexcept {
-  if(d<=0.f)return 0.f;
-  if(d>=1.f)return 1.f;
-  const float u=1.f-d;
-  const float core=d-damperCoreCurve*d*d*u;
-  const float graze=d+damperNapBoost*d*u;
-  return core+(graze-core)*nap;
-}
 KEYRA_FORCE_INLINE void damperEngageTerms(float d,float& core,float& span) noexcept {
   if(d<=0.f){core=0.f;span=0.f;return;}
   if(d>=1.f){core=1.f;span=0.f;return;}
@@ -2498,15 +2514,18 @@ struct Piano::Impl {
     // grand's, so the upright is held to the recorded grand's.
     const double along=table->design.upright?.1:.2;
     const double ageScale=keyAgeLossScale(key);
+    constexpr double log2e=1.4426950408889634;
+    const double invSr=1./sampleRate,negLog2eInvSr=-log2e*invSr,negLog2eInvNap=-log2e/damperNapCornerHz,invLen=1./key.length;
+    const double bridgeC=key.tension*pi*invLen,tensC=-along*key.young*(pi*pi/8.)*invLen*invLen;
     for(int k=0;k<count;++k){
       const double hertz=f0*key.ratio[k],w=2*pi*hertz;
       const double loss=stringLoss(key,w,ageScale);
       // Dampers hold a partial the less the nearer one of its nodes lies to
       // the felt, averaged across the damper's physical width along the string.
       const double felt=key.damperFelt[k];
-      v.open[k]=static_cast<float>(std::exp(-loss/sampleRate));
-      v.damped[k]=static_cast<float>(std::exp(-(loss+key.damper*felt)/sampleRate));
-      v.napWeight[k]=static_cast<float>(1.-std::exp(-hertz/damperNapCornerHz));
+      const Two decays=fastExp2Precise2(Two::make(loss*negLog2eInvSr,(loss+key.damper*felt)*negLog2eInvSr));
+      v.open[k]=static_cast<float>(decays[0]);
+      v.damped[k]=static_cast<float>(decays[1]);
       // The string's pull on the bridge is its tension times its slope
       // there, T k pi / L per metre of mode k, alternating, and a hinged
       // stiff string's bending adds E I (k pi / L)^3: 1 + B k^2 times the
@@ -2518,14 +2537,20 @@ struct Piano::Impl {
       // seven bass notes' noise between the partials is 0.5 to 3.4 dB
       // worse, their hammers and losses being fitted without it (README,
       // Known gaps).
-      v.bridge[k]=static_cast<float>(key.tension*(k+1)*pi/key.length*(1+key.inharmonicity*(k+1)*(k+1))*((k&1)?-1:1));
+      v.bridge[k]=static_cast<float>(bridgeC*(k+1)*(1+key.inharmonicity*(k+1)*(k+1))*((k&1)?-1:1));
       // The longitudinal force: stretching raises the tension by
       // E S pi^2 / (4 L^2) * sum of k^2 y_k^2, whose part at twice each
       // partial pulls the bridge along the string (H. A. Conklin, "Generation
       // of partials due to nonlinear mixing in a stringed instrument", JASA
       // 105, 1999). About a fifth of it bends the board, by the bridge's
       // height over it.
-      v.tension[k]=k<v.longitudinal?static_cast<float>(-along*key.young*pi*pi/(8*key.length*key.length)*(k+1)*(k+1)):0;
+      v.tension[k]=k<v.longitudinal?static_cast<float>(tensC*(k+1)*(k+1)):0;
+    }
+    for(int k=0;k<count;k+=2){
+      const double h0=f0*key.ratio[k],h1=(k+1<count)?f0*key.ratio[k+1]:h0;
+      const Two nw=Two::all(1.)-fastExp2Precise2(Two::make(h0*negLog2eInvNap,h1*negLog2eInvNap));
+      v.napWeight[k]=static_cast<float>(nw[0]);
+      if(k+1<count)v.napWeight[k+1]=static_cast<float>(nw[1]);
     }
     // The same stretch, taken over the swing, also raises the tension while
     // the string is wide, and every partial's pitch with it: by
@@ -2552,26 +2577,31 @@ struct Piano::Impl {
     // Their decay is the 0.1 s the same authors' model uses ("A piano model
     // including longitudinal string vibrations", DAFx 2004), not a
     // measurement of these strings. Modes above 10 kHz are left out.
-    const double longHertz=std::sqrt(key.young/key.density)/(2*key.length);
     v.longModes=0;v.longForce=static_cast<float>(along*key.young);
-    for(int m=1;m<=maxLong&&v.longitudinal>m&&m*longHertz<10000&&m*longHertz<.4*sampleRate;++m){
-      // A maker keeps a string's longitudinal modes off the tones that
-      // drive them, and so does the same authors' model: a mode on one rings
-      // as a whistle (at 1836 Hz on C2 struck hard, 5 dB under the note's
-      // strongest partial, where the Salamander's strongest tone between
-      // the partials of a bass note stands 22 dB under or more, 39 at the
-      // median; with this the concert grand's stand 26 and 43). Mode m is
-      // driven by the sums and differences of the partials m apart and of
-      // those whose numbers add to m; it sits midway between the two of
-      // those nearest its own frequency.
-      double below=0,above=.5*sampleRate;const double own=m*longHertz;
-      const auto mind=[&](double hertz){if(hertz<=own)below=std::max(below,hertz);else above=std::min(above,hertz);};
-      for(int k=0;k+m<v.longitudinal;++k){const double a=f0*key.ratio[k],b=f0*key.ratio[k+m];mind(b+a);mind(b-a);}
-      for(int j=0;j+2<=m;++j){const double a=f0*key.ratio[j],b=f0*key.ratio[m-2-j];mind(a+b);mind(std::abs(a-b));}
-      const double hertz=below>0&&above<.5*sampleRate?.5*(below+above):own;
-      const double r=std::exp(-10/sampleRate),a1=2*r*std::cos(2*pi*hertz/sampleRate),a2=-r*r;
-      v.longA1[m-1]=static_cast<float>(a1);v.longA2[m-1]=static_cast<float>(a2);v.longGain[m-1]=static_cast<float>(1-a1-a2);
-      v.longModes=m;}
+    if(v.longitudinal>1){
+      const double longHertz=std::sqrt(key.young/key.density)/(2*key.length);
+      if(longHertz<10000&&longHertz<.4*sampleRate){
+        const double r=std::exp(-10*invSr),a2=-r*r;
+        for(int m=1;m<=maxLong&&v.longitudinal>m&&m*longHertz<10000&&m*longHertz<.4*sampleRate;++m){
+          // A maker keeps a string's longitudinal modes off the tones that
+          // drive them, and so does the same authors' model: a mode on one rings
+          // as a whistle (at 1836 Hz on C2 struck hard, 5 dB under the note's
+          // strongest partial, where the Salamander's strongest tone between
+          // the partials of a bass note stands 22 dB under or more, 39 at the
+          // median; with this the concert grand's stand 26 and 43). Mode m is
+          // driven by the sums and differences of the partials m apart and of
+          // those whose numbers add to m; it sits midway between the two of
+          // those nearest its own frequency.
+          double below=0,above=.5*sampleRate;const double own=m*longHertz;
+          const auto mind=[&](double hertz){if(hertz<=own)below=std::max(below,hertz);else above=std::min(above,hertz);};
+          for(int k=0;k+m<v.longitudinal;++k){const double a=f0*key.ratio[k],b=f0*key.ratio[k+m];mind(b+a);mind(b-a);}
+          for(int j=0;j+2<=m;++j){const double a=f0*key.ratio[j],b=f0*key.ratio[m-2-j];mind(a+b);mind(std::abs(a-b));}
+          const double hertz=below>0&&above<.5*sampleRate?.5*(below+above):own;
+          const double a1=2*r*std::cos(2*pi*hertz*invSr);
+          v.longA1[m-1]=static_cast<float>(a1);v.longA2[m-1]=static_cast<float>(a2);v.longGain[m-1]=static_cast<float>(1-a1-a2);
+          v.longModes=m;}
+      }
+    }
     for(int k=0;k<maxKl;++k)v.slope[k]=static_cast<float>((k+1)*pi/key.length);
     v.floor2=static_cast<float>(3e-6*3e-6);
     v.strikeDesignReady=true;
@@ -3994,6 +4024,43 @@ struct Piano::Impl {
         erow.re.set(lane,bankUpLagRe[at]*bankUpEnd[at]*out);erow.im.set(lane,bankUpLagIm[at]*bankUpEnd[at]*out);}
     }
   }
+  void syncBankGroupCoeffs(const BankGroup& g) noexcept {
+    const int k0=g.laneKey[0],k1=g.laneKey[1],k2=g.laneKey[2],k3=g.laneKey[3];
+    for(int r=0;r<bankSlots;++r){
+      const int a0=k0*bankSlots+r,a1=k1*bankSlots+r,a2=k2*bankSlots+r,a3=k3*bankSlots+r;
+      const int rowAt=g.row+r;
+      OpenTurn& tn=openTurns[rowAt];OpenDrive& dr=openDrives[rowAt];OpenRowEnd& erow=openRowEnd[rowAt];
+      const float out0=bankOut[a0],out1=bankOut[a1],out2=bankOut[a2],out3=bankOut[a3];
+      tn.turnRe=Four::make(bankTurnRe[a0],bankTurnRe[a1],bankTurnRe[a2],bankTurnRe[a3]);
+      tn.turnIm=Four::make(bankTurnIm[a0],bankTurnIm[a1],bankTurnIm[a2],bankTurnIm[a3]);
+      dr.lagInRe=Four::make(bankLagRe[a0]*bankIn[a0]*out0,bankLagRe[a1]*bankIn[a1]*out1,
+                            bankLagRe[a2]*bankIn[a2]*out2,bankLagRe[a3]*bankIn[a3]*out3);
+      dr.lagInIm=Four::make(bankLagIm[a0]*bankIn[a0]*out0,bankLagIm[a1]*bankIn[a1]*out1,
+                            bankLagIm[a2]*bankIn[a2]*out2,bankLagIm[a3]*bankIn[a3]*out3);
+      erow.re=Four::make(bankLagRe[a0]*bankEnd[a0]*out0,bankLagRe[a1]*bankEnd[a1]*out1,
+                         bankLagRe[a2]*bankEnd[a2]*out2,bankLagRe[a3]*bankEnd[a3]*out3);
+      erow.im=Four::make(bankLagIm[a0]*bankEnd[a0]*out0,bankLagIm[a1]*bankEnd[a1]*out1,
+                         bankLagIm[a2]*bankEnd[a2]*out2,bankLagIm[a3]*bankEnd[a3]*out3);
+    }
+    if(g.upper){
+      for(int r=0;r<bankUpperSlots;++r){
+        const int a0=k0*bankUpperSlots+r,a1=k1*bankUpperSlots+r,a2=k2*bankUpperSlots+r,a3=k3*bankUpperSlots+r;
+        const int rowAt=g.row+bankSlots+r;
+        OpenTurn& tn=openTurns[rowAt];OpenDrive& dr=openDrives[rowAt];OpenRowEnd& erow=openRowEnd[rowAt];
+        const float out0=bankUpOut[a0],out1=bankUpOut[a1],out2=bankUpOut[a2],out3=bankUpOut[a3];
+        tn.turnRe=Four::make(bankUpTurnRe[a0],bankUpTurnRe[a1],bankUpTurnRe[a2],bankUpTurnRe[a3]);
+        tn.turnIm=Four::make(bankUpTurnIm[a0],bankUpTurnIm[a1],bankUpTurnIm[a2],bankUpTurnIm[a3]);
+        dr.lagInRe=Four::make(bankUpLagRe[a0]*bankUpIn[a0]*out0,bankUpLagRe[a1]*bankUpIn[a1]*out1,
+                              bankUpLagRe[a2]*bankUpIn[a2]*out2,bankUpLagRe[a3]*bankUpIn[a3]*out3);
+        dr.lagInIm=Four::make(bankUpLagIm[a0]*bankUpIn[a0]*out0,bankUpLagIm[a1]*bankUpIn[a1]*out1,
+                              bankUpLagIm[a2]*bankUpIn[a2]*out2,bankUpLagIm[a3]*bankUpIn[a3]*out3);
+        erow.re=Four::make(bankUpLagRe[a0]*bankUpEnd[a0]*out0,bankUpLagRe[a1]*bankUpEnd[a1]*out1,
+                           bankUpLagRe[a2]*bankUpEnd[a2]*out2,bankUpLagRe[a3]*bankUpEnd[a3]*out3);
+        erow.im=Four::make(bankUpLagIm[a0]*bankUpEnd[a0]*out0,bankUpLagIm[a1]*bankUpEnd[a1]*out1,
+                           bankUpLagIm[a2]*bankUpEnd[a2]*out2,bankUpLagIm[a3]*bankUpEnd[a3]*out3);
+      }
+    }
+  }
   void zeroBankKeyState(int i,int speakEnd,bool clearUpper) noexcept {
     const BankGroup& g=bankGroups[keyBankGroup[i]];
     const int lane=keyBankLane[i];
@@ -5271,6 +5338,7 @@ struct Piano::Impl {
     // The bridge's steps under what was struck and what the open
     // strings pulled a sample ago, driving every open string. Key by key
     // within each sample, so that the strings answer each other within one.
+    static_assert(bankSlots==12&&bankPartials==10&&bankUpperSlots==16,"bank SIMD slot counts");
     struct OpenKey {
       int key,point;
       float aHf,bHf;
@@ -5286,6 +5354,7 @@ struct Piano::Impl {
     for(int gIdx=0;gIdx<bankGroupCount;++gIdx){
       const BankGroup& g=bankGroups[gIdx];
       ActiveGroup ag{g.row,g.speakRows,g.lanes,0,0,0,g.hasDuplex&&g.duplexRows,g.allDuplex,false,false,false,{},{},{},{},{},{},{},{}};
+      int dirtyMask=0;
       for(int lane=0;lane<g.lanes;++lane){
         const int i=g.laneKey[lane];
         const int o=i*bankSlots,uo=i*bankUpperSlots;
@@ -5293,18 +5362,52 @@ struct Piano::Impl {
         const bool hasDuplex=keyHasDuplex&&(bankIn[o+bankPartials]!=0||bankIn[o+bankPartials+1]!=0);
         if(!open&&!hasDuplex&&!bankAwake[i])continue;
         if(bankDamper[i]!=bankApplied[i]){const float d=bankDamper[i];
-          for(int k=0;k<bankSlots;++k){const float gp=k<bankSpeaking[i]?bankOpen[o+k]+(bankDamped[o+k]-bankOpen[o+k])*damperEngage(d,bankNap[o+k]):bankOpen[o+k];
-            bankTurnRe[o+k]=bankCos[o+k]*gp;bankTurnIm[o+k]=bankSin[o+k]*gp;}
-          const auto lag=[](float re,float im,float& lagRe,float& lagIm){
-            const double off=1-static_cast<double>(re),y=im,size=std::max(1e-30,off*off+y*y);
-            lagRe=static_cast<float>((re*off-y*y)/size);lagIm=static_cast<float>(y/size);};
+          float dCore=0.f,dSpan=0.f;damperEngageTerms(d,dCore,dSpan);
+          const Four vCore=Four::all(dCore),vSpan=Four::all(dSpan);
+          for(int k=0;k<8;k+=4){
+            const Four op=Four::at(bankOpen+o+k),dm=Four::at(bankDamped+o+k);
+            const Four gp=Four::mulAdd(op,dm-op,Four::mulAdd(vCore,vSpan,Four::at(bankNap+o+k)));
+            (Four::at(bankCos+o+k)*gp).to(bankTurnRe+o+k);
+            (Four::at(bankSin+o+k)*gp).to(bankTurnIm+o+k);
+          }
+          if(!keyHasDuplex){
+            const Four op=Four::at(bankOpen+o+8),dm=Four::at(bankDamped+o+8);
+            const Four gp=Four::mulAdd(op,dm-op,Four::mulAdd(vCore,vSpan,Four::at(bankNap+o+8)));
+            (Four::at(bankCos+o+8)*gp).to(bankTurnRe+o+8);
+            (Four::at(bankSin+o+8)*gp).to(bankTurnIm+o+8);
+          }else{
+            for(int k=8;k<bankPartials;++k){
+              const float gp=bankOpen[o+k]+(bankDamped[o+k]-bankOpen[o+k])*(dCore+dSpan*bankNap[o+k]);
+              bankTurnRe[o+k]=bankCos[o+k]*gp;bankTurnIm[o+k]=bankSin[o+k]*gp;
+            }
+            for(int k=bankPartials;k<bankSlots;++k){
+              const float gp=bankOpen[o+k];
+              bankTurnRe[o+k]=bankCos[o+k]*gp;bankTurnIm[o+k]=bankSin[o+k]*gp;
+            }
+          }
+          const auto lag2=[](const float* tr,const float* ti,float* lr,float* li) noexcept {
+            const Two r=Two::make(static_cast<double>(tr[0]),static_cast<double>(tr[1]));
+            const Two y=Two::make(static_cast<double>(ti[0]),static_cast<double>(ti[1]));
+            const Two off=Two::all(1.)-r;
+            const Two rawSize=Two::mulAdd(off*off,y,y);
+            const Two size=Two::make(std::max(1e-30,rawSize[0]),std::max(1e-30,rawSize[1]));
+            const Two outRe=Two::mulSub(r*off,y,y)/size;
+            const Two outIm=y/size;
+            lr[0]=static_cast<float>(outRe[0]);lr[1]=static_cast<float>(outRe[1]);
+            li[0]=static_cast<float>(outIm[0]);li[1]=static_cast<float>(outIm[1]);
+          };
           const int lagSlots=keyHasDuplex?bankPartials:bankSlots;
-          for(int k=0;k<lagSlots;++k)lag(bankTurnRe[o+k],bankTurnIm[o+k],bankLagRe[o+k],bankLagIm[o+k]);
-          if(keyHasUpper)for(int u=0;u<bankUpperSlots;++u){const float gp=bankUpOpen[uo+u]+(bankUpDamped[uo+u]-bankUpOpen[uo+u])*damperEngage(d,bankUpNap[uo+u]);
-            bankUpTurnRe[uo+u]=bankUpCos[uo+u]*gp;bankUpTurnIm[uo+u]=bankUpSin[uo+u]*gp;
-            lag(bankUpTurnRe[uo+u],bankUpTurnIm[uo+u],bankUpLagRe[uo+u],bankUpLagIm[uo+u]);}
-          bankApplied[i]=d;
-          syncBankKeyCoeffs(i);}
+          for(int k=0;k<lagSlots;k+=2)lag2(bankTurnRe+o+k,bankTurnIm+o+k,bankLagRe+o+k,bankLagIm+o+k);
+          if(keyHasUpper){
+            for(int u=0;u<bankUpperSlots;u+=4){
+              const Four op=Four::at(bankUpOpen+uo+u),dm=Four::at(bankUpDamped+uo+u);
+              const Four gp=Four::mulAdd(op,dm-op,Four::mulAdd(vCore,vSpan,Four::at(bankUpNap+uo+u)));
+              (Four::at(bankUpCos+uo+u)*gp).to(bankUpTurnRe+uo+u);
+              (Four::at(bankUpSin+uo+u)*gp).to(bankUpTurnIm+uo+u);
+            }
+            for(int u=0;u<bankUpperSlots;u+=2)lag2(bankUpTurnRe+uo+u,bankUpTurnIm+uo+u,bankUpLagRe+uo+u,bankUpLagIm+uo+u);
+          }
+          bankApplied[i]=d;dirtyMask|=(1<<lane);}
         const float b=bankMix[i],bHf=i>=bridgeSnapFrom?(b<.5f?0.f:1.f):b;
         const OwnMotion* ownP=voices[i].active?&ownMotion[i]:nullptr;
         const int pt=bankPoint[i],fp=table->bankFramePlace[i];
@@ -5323,6 +5426,8 @@ struct Piano::Impl {
         }
         openKeys[openCount++]={i,pt,1-bHf,bHf};
       }
+      if(dirtyMask==0xF)syncBankGroupCoeffs(g);
+      else if(dirtyMask)for(int lane=0;lane<g.lanes;++lane)if(dirtyMask&(1<<lane))syncBankKeyCoeffs(g.laneKey[lane]);
       if(ag.activeMask){
         ag.fullOpenSimple=(ag.activeMask==0xF&&ag.openMask==0xF&&!ag.anyOwn&&!ag.duplexRows);
         activeGroups[activeGroupCount++]=ag;
@@ -5399,7 +5504,15 @@ struct Piano::Impl {
               }
             }
           }else{
-            if(ag.anySpeak){
+            if(ag.fullOpenSimple){
+              for(int lane=0;lane<4;++lane){
+                const int p=ag.point[lane];
+                xs[lane]=answers*(ag.a[lane]*moved[p]+ag.b[lane]*moved[p+1]);
+                const int fp=ag.framePlace[lane];
+                const float pushed=pushedAt[fp][s]+ag.frameMix[lane]*(pushedAt[fp+1][s]-pushedAt[fp][s]);
+                ys[lane]=answers*pushed;
+              }
+            }else if(ag.anySpeak){
               for(int lane=0;lane<ag.lanes;++lane){
                 if(!(ag.activeMask&(1<<lane)))continue;
                 const int p=ag.point[lane];
