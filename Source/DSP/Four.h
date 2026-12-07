@@ -28,6 +28,7 @@ struct Four {
   Four operator+(Four o) const noexcept {return {v+o.v};}
   Four operator-(Four o) const noexcept {return {v-o.v};}
   Four operator*(Four o) const noexcept {return {v*o.v};}
+  Four operator/(Four o) const noexcept {return {v/o.v};}
   Four& operator+=(Four o) noexcept {v=v+o.v;return *this;}
   static Four mulAdd(Four addend,Four a,Four b) noexcept {return {addend.v+a.v*b.v};}
   static Four mulSub(Four minuend,Four a,Four b) noexcept {return {minuend.v-a.v*b.v};}
@@ -72,6 +73,7 @@ struct Four {
   Four operator+(Four o) const noexcept {return {{v[0]+o.v[0],v[1]+o.v[1],v[2]+o.v[2],v[3]+o.v[3]}};}
   Four operator-(Four o) const noexcept {return {{v[0]-o.v[0],v[1]-o.v[1],v[2]-o.v[2],v[3]-o.v[3]}};}
   Four operator*(Four o) const noexcept {return {{v[0]*o.v[0],v[1]*o.v[1],v[2]*o.v[2],v[3]*o.v[3]}};}
+  Four operator/(Four o) const noexcept {return {{v[0]/o.v[0],v[1]/o.v[1],v[2]/o.v[2],v[3]/o.v[3]}};}
   Four& operator+=(Four o) noexcept {*this=*this+o;return *this;}
   static Four mulAdd(Four addend,Four a,Four b) noexcept {
     return {{addend.v[0]+a.v[0]*b.v[0],addend.v[1]+a.v[1]*b.v[1],addend.v[2]+a.v[2]*b.v[2],addend.v[3]+a.v[3]*b.v[3]}};
@@ -116,6 +118,7 @@ struct Two {
   Two operator+(Two o) const noexcept {return {v+o.v};}
   Two operator-(Two o) const noexcept {return {v-o.v};}
   Two operator*(Two o) const noexcept {return {v*o.v};}
+  Two operator/(Two o) const noexcept {return {v/o.v};}
   static Two mulAdd(Two addend,Two a,Two b) noexcept {return {addend.v+a.v*b.v};}
   static Two mulSub(Two minuend,Two a,Two b) noexcept {return {minuend.v-a.v*b.v};}
 } __attribute__((packed,aligned(4)));
@@ -130,6 +133,7 @@ struct Two {
   Two operator+(Two o) const noexcept {return {{v[0]+o.v[0],v[1]+o.v[1]}};}
   Two operator-(Two o) const noexcept {return {{v[0]-o.v[0],v[1]-o.v[1]}};}
   Two operator*(Two o) const noexcept {return {{v[0]*o.v[0],v[1]*o.v[1]}};}
+  Two operator/(Two o) const noexcept {return {{v[0]/o.v[0],v[1]/o.v[1]}};}
   static Two mulAdd(Two addend,Two a,Two b) noexcept {
     return {{addend.v[0]+a.v[0]*b.v[0],addend.v[1]+a.v[1]*b.v[1]}};
   }

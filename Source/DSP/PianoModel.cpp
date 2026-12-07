@@ -128,6 +128,13 @@ inline double fastAbs(double x) noexcept {return std::abs(x);}
 inline float fastAbsf(float x) noexcept {return std::abs(x);}
 inline double fastSqrt(double x) noexcept {return std::sqrt(x);}
 #endif
+#if defined(__clang__) || defined(__GNUC__)
+#define KEYRA_NOINLINE __attribute__((noinline))
+#elif defined(_MSC_VER)
+#define KEYRA_NOINLINE __declspec(noinline)
+#else
+#define KEYRA_NOINLINE
+#endif
 // Bitwise IEEE-754 magnitude check: catches NaN, +/-Inf, and |x| > limit in one
 // integer compare (works even under -ffast-math / -fno-builtin).
 KEYRA_FORCE_INLINE std::uint32_t floatMagBits(float x) noexcept {
@@ -184,6 +191,51 @@ inline double fastExp2(double y) noexcept {
 }
 inline double fastPowPos(double x,double exp) noexcept {
   return x>1e-30?fastExp2(exp*fastLog2Pos(x)):0.;
+}
+inline Two fastLog2Pos2(Two x) noexcept {
+  std::uint64_t bits[2];
+  std::memcpy(bits,&x,sizeof(bits));
+  int e0=static_cast<int>(bits[0]>>52)-1023;
+  int e1=static_cast<int>(bits[1]>>52)-1023;
+  std::uint64_t m0=bits[0]&0x000FFFFFFFFFFFFFULL;
+  std::uint64_t m1=bits[1]&0x000FFFFFFFFFFFFFULL;
+  if(m0>=0x0006A09E667F3BCDULL){++e0;m0|=0x3FE0000000000000ULL;}else m0|=0x3FF0000000000000ULL;
+  if(m1>=0x0006A09E667F3BCDULL){++e1;m1|=0x3FE0000000000000ULL;}else m1|=0x3FF0000000000000ULL;
+  std::uint64_t mb[2]{m0,m1};
+  Two m;
+  std::memcpy(&m,mb,sizeof(m));
+  const Two one=Two::all(1.);
+  const Two u=(m-one)/(m+one),u2=u*u;
+  const Two poly=Two::mulAdd(Two::all(0.57671518608320949),u2,Two::all(0.43171769614164396));
+  const Two poly2=Two::mulAdd(Two::all(0.96179883880138539),u2,poly);
+  const Two poly3=Two::mulAdd(Two::all(2.8853900798033369),u2,poly2);
+  return Two::mulAdd(Two::make(static_cast<double>(e0),static_cast<double>(e1)),u,poly3);
+}
+inline Two fastExp2_2(Two y) noexcept {
+  const bool z0=y[0]<=-1022.,z1=y[1]<=-1022.;
+  const double y0=z0?-1022.:(y[0]>=1023.?1023.:y[0]);
+  const double y1=z1?-1022.:(y[1]>=1023.?1023.:y[1]);
+  const Two yc=Two::make(y0,y1),magic=Two::all(6755399441055744.);
+  const Two rounded=(yc+magic)-magic,f=yc-rounded;
+  const std::int64_t k0=static_cast<std::int64_t>(rounded[0]);
+  const std::int64_t k1=static_cast<std::int64_t>(rounded[1]);
+  const std::uint64_t sb[2]{z0?0ULL:(static_cast<std::uint64_t>(k0+1023)<<52),
+                            z1?0ULL:(static_cast<std::uint64_t>(k1+1023)<<52)};
+  Two scale;
+  std::memcpy(&scale,sb,sizeof(scale));
+  const Two p=Two::mulAdd(Two::all(1.0000000000000002),f,
+              Two::mulAdd(Two::all(0.69314720670283336),f,
+              Two::mulAdd(Two::all(0.2402265092228959),f,
+              Two::mulAdd(Two::all(0.055503272266699183),f,
+              Two::mulAdd(Two::all(0.0096180566784577273),f,
+              Two::mulAdd(Two::all(0.0013400428177711935),f,Two::all(0.00015461444721026165)))))));
+  return p*scale;
+}
+inline Two fastPowPos2(double x0,double x1,double exp) noexcept {
+  const bool ok0=x0>1e-30,ok1=x1>1e-30;
+  if(!ok0&&!ok1)return Two::all(0.);
+  const Two r=fastExp2_2(Two::all(exp)*fastLog2Pos2(Two::make(ok0?x0:1.,ok1?x1:1.)));
+  return Two::make(ok0?r[0]:0.,ok1?r[1]:0.);
 }
 // cos and sin of an angle from 0 to pi, to 1e-7: every partial sounding is
 // retuned through here while the pitch bends. Their series about pi/2, put
@@ -321,6 +373,14 @@ KEYRA_FORCE_INLINE float damperEngage(float d,float nap) noexcept {
   const float core=d-damperCoreCurve*d*d*u;
   const float graze=d+damperNapBoost*d*u;
   return core+(graze-core)*nap;
+}
+KEYRA_FORCE_INLINE void damperEngageTerms(float d,float& core,float& span) noexcept {
+  if(d<=0.f){core=0.f;span=0.f;return;}
+  if(d>=1.f){core=1.f;span=0.f;return;}
+  const float u=1.f-d;
+  core=d-damperCoreCurve*d*d*u;
+  const float graze=d+damperNapBoost*d*u;
+  span=graze-core;
 }
 // The bridge's bending waves are bridgeWave / sqrt(f) m long (maple 33 mm
 // high).
@@ -1423,6 +1483,7 @@ struct Contact {
   bool pluckMode=false;
   int pluckAge=0,pluckMuteEnd=0,pluckSamples[3]{},pluckMaxSamples=0;
   double pluckPeak[3]{};
+  float pendingForce[3]{},pendingFHi=0.f;
 };
 struct Biquad {
   double b0=1,b1=0,b2=0,a1=0,a2=0,z1=0,z2=0;
@@ -1513,7 +1574,7 @@ struct Piano::Impl {
   bool quiet=true;
   int quietChunks=0;
   int phase=0;               // samples into the chunk
-  int bankFlushPhase=0;      // 5-chunk amortized SIMD denormal flush for openRows
+  int bankFlushPhase=0;      // 5-chunk amortized SIMD denormal flush for openStates
   float loud=0;              // the chunk's peak
   bool retuneVoices=false,retuneBank=false; // pending boundary updates
   float knocks[points]{};    // impulses waiting for the bridge, newton-samples
@@ -2402,23 +2463,24 @@ struct Piano::Impl {
     for(int j=0;j<v.strings;++j){const double s=stringShare(key,v.strings,soft,j);if(j==0)first=s;squared+=s*s;}
     v.longScale=static_cast<float>(squared/(first*first));
     const bool bolted=controls.preparation==Preparation::bolt&&controls.prepAmount>0.f;
-    double base2Shape[maxK],denom[maxK];
-    for(int k=0;k<v.partials;++k){
-      const double w=2*pi*f0*key.ratio[k];
-      base2Shape[k]=2*strikeShape[k];
-      denom[k]=key.density*key.length*w;
-    }
     if(!bolted){
-      for(int k=0;k<v.partials;++k)v.drive[k]=static_cast<float>(base2Shape[k]/denom[k]/sampleRate);
+      const double sub=static_cast<double>(substeps);
+      for(int k=0;k<v.partials;++k)v.drive[k]=static_cast<float>(static_cast<double>(strikeShape[k])*(v.subDriveBase[k]*sub));
       for(int string=1;string<v.strings;++string)
         std::copy_n(v.drive,v.apart,v.drive+planeStart[string]);
       for(int string=0;string<v.strings;++string){
         const double struckBy=key.acrossDrive[string];
         const int o=planeStart[3+string];
         for(int k=0;k<v.across;++k)
-          v.drive[o+k]=static_cast<float>(struckBy*base2Shape[k]/denom[k]/sampleRate);
+          v.drive[o+k]=static_cast<float>(struckBy*static_cast<double>(strikeShape[k])*(v.subDriveBase[k]*sub));
       }
       return;
+    }
+    double base2Shape[maxK],denom[maxK];
+    for(int k=0;k<v.partials;++k){
+      const double w=2*pi*f0*key.ratio[k];
+      base2Shape[k]=2*strikeShape[k];
+      denom[k]=key.density*key.length*w;
     }
     for(int plane=0;plane<6;++plane){
       const int string=plane%3;const bool isAcross=plane>=3;
@@ -2464,23 +2526,31 @@ struct Piano::Impl {
     c.apart=v.strings>1?std::min(v.partials,v.apart):0;
     c.giveLo=c.giveHi=0;c.late=late;c.strength=strength;
     c.lastAccel=0;
+    c.pendingForce[0]=c.pendingForce[1]=c.pendingForce[2]=c.pendingFHi=0.f;
+    static_assert((maxKv&7)==0&&(maxK&7)==0,"Contact SIMD padding requires 8-aligned capacities");
+    const double invRate=1./rate;
+    float dCore=0.f,dSpan=0.f;
+    damperEngageTerms(v.damper,dCore,dSpan);
+    const bool zeroDamper=v.damper<=0.f;
     const auto bankOf=[&](int k,float& bre,float& bim){
       bankComplexAt(index,k,bre,bim);
     };
     const auto subGain=[&](int k) noexcept {
-      const double gSamp=v.open[k]+(v.damped[k]-v.open[k])*damperEngage(v.damper,v.napWeight[k]);
+      const double gSamp=zeroDamper?v.open[k]:v.open[k]+(v.damped[k]-v.open[k])*(dCore+dSpan*v.napWeight[k]);
       return gSamp>0
         ?(substeps==4?fastSqrt(fastSqrt(gSamp)):substeps==2?fastSqrt(gSamp):substeps==1?gSamp:std::pow(gSamp,1./substeps))
         :0.;
     };
     const auto bridgeTurnWithGain=[&](int k,double together,double gSub,float cosSub,float sinSub,float& outRe,float& outIm) noexcept {
-      const double reC=key.couplingRe[k]*together/rate,imC=key.couplingIm[k]*together/rate;
+      const double reC=key.couplingRe[k]*together*invRate,imC=key.couplingIm[k]*together*invRate;
       const double cr=reC*cosSub-imC*sinSub,ci=reC*sinSub+imC*cosSub;
       outRe=static_cast<float>(cosSub*gSub-cr);
       outIm=static_cast<float>(sinSub*gSub-ci);
     };
     double gSubLo[maxKv]{};
-    for(int k=0;k<c.apart;++k)gSubLo[k]=subGain(k);
+    float bankReLo[maxKv]{},bankImLo[maxKv]{};
+    for(int k=0;k<c.apart;++k){gSubLo[k]=subGain(k);bankOf(k,bankReLo[k],bankImLo[k]);}
+    double metHi=0.;
     for(int k=0;k<c.partials;++k){
       const float cSub=v.subCosHi[k],sSub=v.subSinHi[k];
       c.shape[k]=strikeShape[k];
@@ -2492,20 +2562,26 @@ struct Piano::Impl {
         bridgeTurnWithGain(k,together,subGain(k),cSub,sSub,c.turnReHi[k],c.turnImHi[k]);
         float bre,bim;bankOf(k,bre,bim);
         c.reHi[k]=v.re[k]/v.strings+bre;c.imHi[k]=v.im[k]/v.strings+bim;
+        metHi+=static_cast<double>(c.shape[k])*c.imHi[k];
         c.giveHi+=term;
       }
+    }
+    const int nUp8=(c.partials+7)&~7,apartUp8=(c.apart+7)&~7;
+    for(int k=c.partials;k<nUp8;++k){
+      c.shape[k]=c.drive[k]=c.reHi[k]=c.imHi[k]=c.turnReHi[k]=c.turnImHi[k]=0.f;
     }
     double met[3]{};
     for(int j=0;j<c.strings;++j){
       const int o=planeStart[j];
-      double m=0;
+      double m=metHi;
       for(int k=0;k<c.apart;++k){
         bridgeTurnWithGain(k,1.,gSubLo[k],v.subCosS[j][k],v.subSinS[j][k],c.turnReS[j][k],c.turnImS[j][k]);
-        float bre,bim;bankOf(k,bre,bim);
-        c.reS[j][k]=v.re[o+k]+bre;c.imS[j][k]=v.im[o+k]+bim;
+        c.reS[j][k]=v.re[o+k]+bankReLo[k];c.imS[j][k]=v.im[o+k]+bankImLo[k];
         m+=static_cast<double>(c.shape[k])*c.imS[j][k];
       }
-      for(int k=c.apart;k<c.partials;++k)m+=static_cast<double>(c.shape[k])*c.imHi[k];
+      for(int k=c.apart;k<apartUp8;++k){
+        c.reS[j][k]=c.imS[j][k]=c.turnReS[j][k]=c.turnImS[j][k]=0.f;
+      }
       met[j]=m;
     }
     double minMet=met[0];for(int j=1;j<c.strings;++j)minMet=std::min(minMet,met[j]);
@@ -2638,7 +2714,7 @@ struct Piano::Impl {
   }
   // One step of the hammer and all 1..3 strings of the unison together using
   // Sherman-Morrison on the rank-1 hammer-coupling system (D + a 1 dF^T) dx = r.
-  void runContact(Contact& c,int frames) noexcept {
+  KEYRA_NOINLINE void runContact(Contact& c,int frames) noexcept {
     Voice& v=voices[c.key];
     if(c.pluckMode){
       const int sCount=c.strings;
@@ -2665,122 +2741,215 @@ struct Piano::Impl {
       }
       return;
     }
-    const double dt=1/(sampleRate*substeps);
+    const double dt=1./(sampleRate*substeps),halfDt=.5*dt,halfDt2=.5*dt*dt;
     const int sCount=c.strings,apart=c.apart,n=c.partials;
-    const double g=c.giveLo,a=.5*dt*dt/c.mass+c.giveHi/sCount,p=c.exponent;
+    const int apartUp8=(apart+7)&~7;
+    const int hiEnd=(apart<n&&(apart&7)==0)?((n+7)&~7):n;
+    const double invMass=1./c.mass,invSCount=1./sCount,invSubsteps=1./substeps;
+    const double g=c.giveLo,a=halfDt2*invMass+c.giveHi*invSCount,p=c.exponent,pMinus1=p-1.,pPlus3=p+3.;
+    const double oneMinusAlpha=1.-c.alpha;
     for(int s=0;s<frames;++s){
       double total[3]{},compRate=0;
       for(int sub=0;sub<substeps;++sub){
-        const auto rotateAndSum1=[&](float* r,float* im,const float* tr,const float* ti,int k0,int k1) noexcept {
+        const auto rotateAndSum1=[&](auto hasForceTag,float* r,float* im,const float* tr,const float* ti,int k0,int k1,float pf) noexcept {
+          constexpr bool hasForce=decltype(hasForceTag)::value;
+          const Four fv=Four::all(pf);
           Four low=Four::all(0),high=Four::all(0);
           int k=k0;
           for(;k+8<=k1;k+=8){
             {
-              const Four ra=Four::at(r+k),ia=Four::at(im+k),tra=Four::at(tr+k),tia=Four::at(ti+k);
-              const Four nr=tra*ra-tia*ia,ni=tia*ra+tra*ia;
+              Four ra=Four::at(r+k),ia=Four::at(im+k);
+              const Four tra=Four::at(tr+k),tia=Four::at(ti+k);
+              if constexpr(hasForce){
+                const Four d=Four::at(c.drive+k)*fv;
+                ra=Four::mulAdd(ra,tra,d);ia=Four::mulAdd(ia,tia,d);
+              }
+              const Four nr=Four::mulSub(tra*ra,tia,ia),ni=Four::mulAdd(tra*ia,tia,ra);
               nr.to(r+k);ni.to(im+k);
               low=Four::mulAdd(low,Four::at(c.shape+k),ni);
             }
             {
-              const Four rb=Four::at(r+k+4),ib=Four::at(im+k+4),trb=Four::at(tr+k+4),tib=Four::at(ti+k+4);
-              const Four nr=trb*rb-tib*ib,ni=tib*rb+trb*ib;
+              Four rb=Four::at(r+k+4),ib=Four::at(im+k+4);
+              const Four trb=Four::at(tr+k+4),tib=Four::at(ti+k+4);
+              if constexpr(hasForce){
+                const Four d=Four::at(c.drive+k+4)*fv;
+                rb=Four::mulAdd(rb,trb,d);ib=Four::mulAdd(ib,tib,d);
+              }
+              const Four nr=Four::mulSub(trb*rb,tib,ib),ni=Four::mulAdd(trb*ib,tib,rb);
               nr.to(r+k+4);ni.to(im+k+4);
               high=Four::mulAdd(high,Four::at(c.shape+k+4),ni);
             }
           }
           float rest=0;
           if(k+4<=k1){
-            const Four ra=Four::at(r+k),ia=Four::at(im+k),tra=Four::at(tr+k),tia=Four::at(ti+k);
-            const Four nr=tra*ra-tia*ia,ni=tia*ra+tra*ia;
+            Four ra=Four::at(r+k),ia=Four::at(im+k);
+            const Four tra=Four::at(tr+k),tia=Four::at(ti+k);
+            if constexpr(hasForce){
+              const Four d=Four::at(c.drive+k)*fv;
+              ra=Four::mulAdd(ra,tra,d);ia=Four::mulAdd(ia,tia,d);
+            }
+            const Four nr=Four::mulSub(tra*ra,tia,ia),ni=Four::mulAdd(tra*ia,tia,ra);
             nr.to(r+k);ni.to(im+k);
-            const Four p=Four::at(c.shape+k)*ni;
-            rest+=(p[0]+p[1])+(p[2]+p[3]);
+            const Four pr=Four::at(c.shape+k)*ni;
+            rest+=(pr[0]+pr[1])+(pr[2]+pr[3]);
             k+=4;
           }
           for(;k<k1;++k){
-            const float nr=tr[k]*r[k]-ti[k]*im[k];
-            im[k]=ti[k]*r[k]+tr[k]*im[k];r[k]=nr;
+            float rk=r[k],ik=im[k];
+            if constexpr(hasForce){
+              const float d=c.drive[k]*pf;
+              rk+=tr[k]*d;ik+=ti[k]*d;
+            }
+            const float nr=tr[k]*rk-ti[k]*ik;
+            im[k]=ti[k]*rk+tr[k]*ik;r[k]=nr;
             rest+=c.shape[k]*im[k];
           }
           return ((low[0]+low[1])+(low[2]+low[3]))+((high[0]+high[1])+(high[2]+high[3]))+rest;
         };
         float yLo[3]{};
         if(sCount==3&&apart>0){
-          Four low0=Four::all(0),high0=Four::all(0),low1=Four::all(0),high1=Four::all(0),low2=Four::all(0),high2=Four::all(0);
-          int k=0;
-          const auto step3=[&](int idx,Four& a0,Four& a1,Four& a2){
-            const Four sh=Four::at(c.shape+idx);
-            const auto one=[&](int j,Four& acc){
-              const Four r=Four::at(c.reS[j]+idx),im=Four::at(c.imS[j]+idx),tr=Four::at(c.turnReS[j]+idx),ti=Four::at(c.turnImS[j]+idx);
-              const Four nr=tr*r-ti*im,ni=ti*r+tr*im;
-              nr.to(c.reS[j]+idx);ni.to(c.imS[j]+idx);
-              acc=Four::mulAdd(acc,sh,ni);
+          const auto runS3=[&](auto hasForceTag) noexcept {
+            constexpr bool hasForce=decltype(hasForceTag)::value;
+            const Four pf0=Four::all(c.pendingForce[0]),pf1=Four::all(c.pendingForce[1]),pf2=Four::all(c.pendingForce[2]);
+            Four low0=Four::all(0),high0=Four::all(0),low1=Four::all(0),high1=Four::all(0),low2=Four::all(0),high2=Four::all(0);
+            const auto step3=[&](int idx,Four& a0,Four& a1,Four& a2) noexcept {
+              const Four sh=Four::at(c.shape+idx);
+              const Four drv=hasForce?Four::at(c.drive+idx):Four::all(0.f);
+              const auto one=[&](int j,Four pf,Four& acc) noexcept {
+                Four r=Four::at(c.reS[j]+idx),im=Four::at(c.imS[j]+idx);
+                const Four tr=Four::at(c.turnReS[j]+idx),ti=Four::at(c.turnImS[j]+idx);
+                if constexpr(hasForce){
+                  const Four d=drv*pf;
+                  r=Four::mulAdd(r,tr,d);im=Four::mulAdd(im,ti,d);
+                }
+                const Four nr=Four::mulSub(tr*r,ti,im),ni=Four::mulAdd(tr*im,ti,r);
+                nr.to(c.reS[j]+idx);ni.to(c.imS[j]+idx);
+                acc=Four::mulAdd(acc,sh,ni);
+              };
+              one(0,pf0,a0);one(1,pf1,a1);one(2,pf2,a2);
             };
-            one(0,a0);one(1,a1);one(2,a2);
+            for(int k=0;k<apartUp8;k+=8){step3(k,low0,low1,low2);step3(k+4,high0,high1,high2);}
+            yLo[0]=((low0[0]+low0[1])+(low0[2]+low0[3]))+((high0[0]+high0[1])+(high0[2]+high0[3]));
+            yLo[1]=((low1[0]+low1[1])+(low1[2]+low1[3]))+((high1[0]+high1[1])+(high1[2]+high1[3]));
+            yLo[2]=((low2[0]+low2[1])+(low2[2]+low2[3]))+((high2[0]+high2[1])+(high2[2]+high2[3]));
           };
-          for(;k+8<=apart;k+=8){step3(k,low0,low1,low2);step3(k+4,high0,high1,high2);}
-          float rest[3]{};
-          if(k+4<=apart){
-            const Four sh=Four::at(c.shape+k);
-            for(int j=0;j<3;++j){
-              const Four r=Four::at(c.reS[j]+k),im=Four::at(c.imS[j]+k),tr=Four::at(c.turnReS[j]+k),ti=Four::at(c.turnImS[j]+k);
-              const Four nr=tr*r-ti*im,ni=ti*r+tr*im;
-              nr.to(c.reS[j]+k);ni.to(c.imS[j]+k);
-              const Four p=sh*ni;rest[j]+=(p[0]+p[1])+(p[2]+p[3]);
-            }
-            k+=4;
+          if(c.pendingForce[0]>0.f||c.pendingForce[1]>0.f||c.pendingForce[2]>0.f)runS3(std::true_type{});
+          else runS3(std::false_type{});
+        }else if(sCount==2&&apart>0){
+          const auto runS2=[&](auto hasForceTag) noexcept {
+            constexpr bool hasForce=decltype(hasForceTag)::value;
+            const Four pf0=Four::all(c.pendingForce[0]),pf1=Four::all(c.pendingForce[1]);
+            Four low0=Four::all(0),high0=Four::all(0),low1=Four::all(0),high1=Four::all(0);
+            const auto step2=[&](int idx,Four& a0,Four& a1) noexcept {
+              const Four sh=Four::at(c.shape+idx);
+              const Four drv=hasForce?Four::at(c.drive+idx):Four::all(0.f);
+              const auto one=[&](int j,Four pf,Four& acc) noexcept {
+                Four r=Four::at(c.reS[j]+idx),im=Four::at(c.imS[j]+idx);
+                const Four tr=Four::at(c.turnReS[j]+idx),ti=Four::at(c.turnImS[j]+idx);
+                if constexpr(hasForce){
+                  const Four d=drv*pf;
+                  r=Four::mulAdd(r,tr,d);im=Four::mulAdd(im,ti,d);
+                }
+                const Four nr=Four::mulSub(tr*r,ti,im),ni=Four::mulAdd(tr*im,ti,r);
+                nr.to(c.reS[j]+idx);ni.to(c.imS[j]+idx);
+                acc=Four::mulAdd(acc,sh,ni);
+              };
+              one(0,pf0,a0);one(1,pf1,a1);
+            };
+            for(int k=0;k<apartUp8;k+=8){step2(k,low0,low1);step2(k+4,high0,high1);}
+            yLo[0]=((low0[0]+low0[1])+(low0[2]+low0[3]))+((high0[0]+high0[1])+(high0[2]+high0[3]));
+            yLo[1]=((low1[0]+low1[1])+(low1[2]+low1[3]))+((high1[0]+high1[1])+(high1[2]+high1[3]));
+          };
+          if(c.pendingForce[0]>0.f||c.pendingForce[1]>0.f)runS2(std::true_type{});
+          else runS2(std::false_type{});
+        }else if(apart>0){
+          for(int j=0;j<sCount;++j){
+            const float pf=c.pendingForce[j];
+            yLo[j]=pf>0.f?rotateAndSum1(std::true_type{},c.reS[j],c.imS[j],c.turnReS[j],c.turnImS[j],0,apartUp8,pf)
+                         :rotateAndSum1(std::false_type{},c.reS[j],c.imS[j],c.turnReS[j],c.turnImS[j],0,apartUp8,0.f);
           }
-          for(;k<apart;++k){
-            const float sh=c.shape[k];
-            for(int j=0;j<3;++j){
-              const float nr=c.turnReS[j][k]*c.reS[j][k]-c.turnImS[j][k]*c.imS[j][k];
-              c.imS[j][k]=c.turnImS[j][k]*c.reS[j][k]+c.turnReS[j][k]*c.imS[j][k];c.reS[j][k]=nr;
-              rest[j]+=sh*c.imS[j][k];
-            }
-          }
-          yLo[0]=((low0[0]+low0[1])+(low0[2]+low0[3]))+((high0[0]+high0[1])+(high0[2]+high0[3]))+rest[0];
-          yLo[1]=((low1[0]+low1[1])+(low1[2]+low1[3]))+((high1[0]+high1[1])+(high1[2]+high1[3]))+rest[1];
-          yLo[2]=((low2[0]+low2[1])+(low2[2]+low2[3]))+((high2[0]+high2[1])+(high2[2]+high2[3]))+rest[2];
-        }else{
-          for(int j=0;j<sCount;++j)yLo[j]=rotateAndSum1(c.reS[j],c.imS[j],c.turnReS[j],c.turnImS[j],0,apart);
         }
-        const float yHi=rotateAndSum1(c.reHi,c.imHi,c.turnReHi,c.turnImHi,apart,n);
-        const double vHalf=c.velocity+.5*dt*c.lastAccel,posPred=c.position+dt*vHalf;
+        float yHi=0.f;
+        if(apart<n){
+          yHi=c.pendingFHi>0.f
+            ?rotateAndSum1(std::true_type{},c.reHi,c.imHi,c.turnReHi,c.turnImHi,apart,hiEnd,c.pendingFHi)
+            :rotateAndSum1(std::false_type{},c.reHi,c.imHi,c.turnReHi,c.turnImHi,apart,hiEnd,0.f);
+        }
+        const double vHalf=c.velocity+halfDt*c.lastAccel,posPred=c.position+dt*vHalf;
         double u[3]{},x[3]{};bool any=false;
         for(int j=0;j<sCount;++j){
           u[j]=posPred-(yLo[j]+yHi);
           if(u[j]>0){x[j]=c.prevX[j]>0.?c.prevX[j]:u[j];any=true;}
         }
+        double lastFelt[3]{},lastDFelt[3]{},lastDx[3]{};
+        bool hasLast[3]{},converged=false;
         if(any){
           for(int iter=0;iter<8;++iter){
             double sumF=0,F[3]{},dF[3]{};
-            for(int j=0;j<sCount;++j){
-              if(u[j]<=0||x[j]<=0)continue;
-              const double power=fastPowPos(x[j],p-1),uC=x[j]*c.invCore,u3=uC*uC*uC;
-              const double felt=power*x[j]*(1+u3),dFelt=power*(p+(p+3)*u3);
-              const double fj=c.instant[j]*felt-c.memory[j]*c.hist[j];
-              if(fj>0){F[j]=fj;dF[j]=c.instant[j]*dFelt;sumF+=fj;}
+            if(sCount>=2&&u[0]>0&&u[1]>0&&x[0]>0&&x[1]>0){
+              const Two pw01=fastPowPos2(x[0],x[1],pMinus1);
+              for(int j=0;j<2;++j){
+                const double power=pw01[j],uC=x[j]*c.invCore,u3=uC*uC*uC;
+                const double felt=power*x[j]*(1+u3),dFelt=power*(p+pPlus3*u3);
+                lastFelt[j]=felt;lastDFelt[j]=dFelt;hasLast[j]=true;
+                const double fj=c.instant[j]*felt-c.memory[j]*c.hist[j];
+                if(fj>0){F[j]=fj;dF[j]=c.instant[j]*dFelt;sumF+=fj;}
+              }
+              if(sCount==3&&u[2]>0&&x[2]>0){
+                const double power=fastPowPos(x[2],pMinus1),uC=x[2]*c.invCore,u3=uC*uC*uC;
+                const double felt=power*x[2]*(1+u3),dFelt=power*(p+pPlus3*u3);
+                lastFelt[2]=felt;lastDFelt[2]=dFelt;hasLast[2]=true;
+                const double fj=c.instant[2]*felt-c.memory[2]*c.hist[2];
+                if(fj>0){F[2]=fj;dF[2]=c.instant[2]*dFelt;sumF+=fj;}
+              }else hasLast[2]=false;
+            }else{
+              for(int j=0;j<sCount;++j){
+                if(u[j]<=0||x[j]<=0){hasLast[j]=false;continue;}
+                const double power=fastPowPos(x[j],pMinus1),uC=x[j]*c.invCore,u3=uC*uC*uC;
+                const double felt=power*x[j]*(1+u3),dFelt=power*(p+pPlus3*u3);
+                lastFelt[j]=felt;lastDFelt[j]=dFelt;hasLast[j]=true;
+                const double fj=c.instant[j]*felt-c.memory[j]*c.hist[j];
+                if(fj>0){F[j]=fj;dF[j]=c.instant[j]*dFelt;sumF+=fj;}
+              }
             }
             double sumW=0,sumWV=0,invD[3]{},V[3]{};
-            for(int j=0;j<sCount;++j){
-              if(u[j]<=0)continue;
-              const double rj=x[j]+g*F[j]+a*sumF-u[j];
-              const double dj=1+g*dF[j];
-              invD[j]=1/dj;V[j]=rj*invD[j];
-              const double wj=dF[j]*invD[j];
-              sumW+=wj;sumWV+=wj*V[j];
+            if(sCount>=2&&u[0]>0&&u[1]>0){
+              const Two invD01=Two::all(1.)/Two::make(1.+g*dF[0],1.+g*dF[1]);
+              invD[0]=invD01[0];invD[1]=invD01[1];
+              for(int j=0;j<2;++j){
+                const double rj=x[j]+g*F[j]+a*sumF-u[j];
+                V[j]=rj*invD[j];
+                const double wj=dF[j]*invD[j];
+                sumW+=wj;sumWV+=wj*V[j];
+              }
+              if(sCount==3&&u[2]>0){
+                const double rj=x[2]+g*F[2]+a*sumF-u[2];
+                invD[2]=1./(1.+g*dF[2]);V[2]=rj*invD[2];
+                const double wj=dF[2]*invD[2];
+                sumW+=wj;sumWV+=wj*V[2];
+              }
+            }else{
+              for(int j=0;j<sCount;++j){
+                if(u[j]<=0)continue;
+                const double rj=x[j]+g*F[j]+a*sumF-u[j];
+                invD[j]=1./(1.+g*dF[j]);V[j]=rj*invD[j];
+                const double wj=dF[j]*invD[j];
+                sumW+=wj;sumWV+=wj*V[j];
+              }
             }
             const double coeff=a*sumWV/(1+a*sumW);
             double maxStep=0;bool changed=false;
             for(int j=0;j<sCount;++j){
               if(u[j]<=0)continue;
               const double dx=V[j]-coeff*invD[j];
+              lastDx[j]=dx;
               const double nextX=std::max(x[j]-dx,0.);
+              if(nextX<=0.)hasLast[j]=false;
               if(nextX!=x[j])changed=true;
               x[j]=nextX;
               maxStep=std::max(maxStep,fastAbs(dx));
             }
-            if(maxStep<1e-12||!changed)break;
+            if(maxStep<1e-12||!changed){converged=true;break;}
           }
         }
         double totalForce=0,force[3]{};
@@ -2788,58 +2957,31 @@ struct Piano::Impl {
         for(int j=0;j<sCount;++j){
           double felt=0,fj=0;
           if(u[j]>0){
-            felt=feltOf(x[j]);
+            if(x[j]<=0.)felt=0.;
+            else if(converged&&hasLast[j]&&fastAbs(lastDx[j])<=1e-10*x[j])
+              felt=std::max(0.,lastFelt[j]-lastDFelt[j]*lastDx[j]);
+            else felt=feltOf(x[j]);
             fj=c.instant[j]*felt-c.memory[j]*c.hist[j];
             if(fj<0)fj=0;
             c.deepest=std::max(c.deepest,x[j]);
             c.prevX[j]=x[j];
           }else c.prevX[j]=0.;
-          c.hist[j]=c.alpha*c.hist[j]+(1-c.alpha)*felt;
+          c.hist[j]=c.alpha*c.hist[j]+oneMinusAlpha*felt;
           force[j]=fj;totalForce+=fj;total[j]+=fj;
         }
-        const double accel=-totalForce/c.mass;
-        c.position=posPred+.5*dt*dt*accel;
-        c.velocity=vHalf+.5*dt*accel;
+        const double accel=-totalForce*invMass;
+        c.position=posPred+halfDt2*accel;
+        c.velocity=vHalf+halfDt*accel;
         c.lastAccel=accel;
         if(totalForce>0&&vHalf>0)compRate=std::max(compRate,vHalf);
-        const auto injectForce=[&](float* r,float* im,const float* tr,const float* ti,int k0,int k1,float f) noexcept {
-          const Four fv=Four::all(f);
-          int k=k0;
-          for(;k+4<=k1;k+=4){
-            const Four d=Four::at(c.drive+k)*fv;
-            Four::mulAdd(Four::at(r+k),Four::at(tr+k),d).to(r+k);
-            Four::mulAdd(Four::at(im+k),Four::at(ti+k),d).to(im+k);
-          }
-          for(;k<k1;++k){const float d=c.drive[k]*f;r[k]+=tr[k]*d;im[k]+=ti[k]*d;}
-        };
-        if(sCount==3&&force[0]>0&&force[1]>0&&force[2]>0){
-          const Four f0=Four::all(static_cast<float>(force[0])),f1=Four::all(static_cast<float>(force[1])),f2=Four::all(static_cast<float>(force[2]));
-          int k=0;
-          for(;k+4<=apart;k+=4){
-            const Four drv=Four::at(c.drive+k);
-            const auto add1=[&](int j,Four fv){
-              const Four d=drv*fv;
-              Four::mulAdd(Four::at(c.reS[j]+k),Four::at(c.turnReS[j]+k),d).to(c.reS[j]+k);
-              Four::mulAdd(Four::at(c.imS[j]+k),Four::at(c.turnImS[j]+k),d).to(c.imS[j]+k);
-            };
-            add1(0,f0);add1(1,f1);add1(2,f2);
-          }
-          for(;k<apart;++k){
-            const float drv=c.drive[k];
-            for(int j=0;j<3;++j){const float d=drv*static_cast<float>(force[j]);c.reS[j][k]+=c.turnReS[j][k]*d;c.imS[j][k]+=c.turnImS[j][k]*d;}
-          }
-        }else{
-          for(int j=0;j<sCount;++j){
-            const float f=static_cast<float>(force[j]);
-            if(f>0)injectForce(c.reS[j],c.imS[j],c.turnReS[j],c.turnImS[j],0,apart,f);
-          }
-        }
-        const float fHi=static_cast<float>(totalForce/sCount);
-        if(fHi>0)injectForce(c.reHi,c.imHi,c.turnReHi,c.turnImHi,apart,n,fHi);
+        c.pendingForce[0]=static_cast<float>(force[0]);
+        c.pendingForce[1]=static_cast<float>(force[1]);
+        c.pendingForce[2]=static_cast<float>(force[2]);
+        c.pendingFHi=static_cast<float>(totalForce*invSCount);
       }
       float sumAvg=0;
       for(int j=0;j<sCount;++j){
-        const float avg=static_cast<float>(total[j]/substeps);
+        const float avg=static_cast<float>(total[j]*invSubsteps);
         v.force[j][s]+=avg;
         if(c.attackLeft)c.attackForce[j][s]=avg;
         sumAvg+=avg;
@@ -6593,7 +6735,7 @@ void Piano::strike(int key,float velocity,float soft,std::uint32_t chance) noexc
     const double dA=pi*xp,dB=pi*.0012/(2*made.length);
     const double ca=std::cos(dA),sa=std::sin(dA),cb=std::cos(dB),sb=std::sin(dB);
     double sinA=0.,cosA=1.,sinB=0.,cosB=1.;
-    for(int n=1;n<=maxK;++n){
+    for(int n=1;n<=v.partials;++n){
       const double nSinA=sinA*ca+cosA*sa,nCosA=cosA*ca-sinA*sa;
       const double nSinB=sinB*cb+cosB*sb,nCosB=cosB*cb-sinB*sb;
       sinA=nSinA;cosA=nCosA;sinB=nSinB;cosB=nCosB;
@@ -6601,14 +6743,14 @@ void Piano::strike(int key,float velocity,float soft,std::uint32_t chance) noexc
       p.strikeShape[n-1]=static_cast<float>(sinA*sinB/(n*dB));
     }
   }else if(shift==0){
-    std::copy(made.shape,made.shape+maxK,p.strikeShape);
+    std::copy_n(made.shape,v.partials,p.strikeShape);
   }else{
     const double dA=pi*(made.strike+shift/made.length);
     const double dB=pi*feltWidth(key)/(2*made.length); // as the key's own shape is made
     const double ca=std::cos(dA),sa=std::sin(dA);
     const double cb=std::cos(dB),sb=std::sin(dB);
     double sinA=0.,cosA=1.,sinB=0.,cosB=1.;
-    for(int n=1;n<=maxK;++n){
+    for(int n=1;n<=v.partials;++n){
       const double nSinA=sinA*ca+cosA*sa,nCosA=cosA*ca-sinA*sa;
       const double nSinB=sinB*cb+cosB*sb,nCosB=cosB*cb-sinB*sb;
       sinA=nSinA;cosA=nCosA;sinB=nSinB;cosB=nCosB;
