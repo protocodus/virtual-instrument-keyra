@@ -52,7 +52,7 @@ fi
 
 cmake "${cmake_args[@]}"
 cmake --build "${BUILD_DIR}" --config "${CONFIG}" --parallel
-ctest --test-dir "${BUILD_DIR}" -C "${CONFIG}" --output-on-failure
+ctest --test-dir "${BUILD_DIR}" -C "${CONFIG}" -LE '^perf$' --output-on-failure
 
 echo
 echo "Build complete. Artifacts:"

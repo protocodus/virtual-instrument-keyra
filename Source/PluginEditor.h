@@ -57,6 +57,7 @@ private:
     void handleNoteOn(juce::MidiKeyboardState*, int, int note, float velocity) override;
     void handleNoteOff(juce::MidiKeyboardState*, int, int note, float) override;
     void showView(int);
+    void dismissAboutAlert(juce::AlertWindow* expected = nullptr);
     KeyraAudioProcessor& keyraProcessor;
     KeyraLookAndFeel look;
     juce::ComboBox program, body, temperament, preparation;
@@ -72,7 +73,8 @@ private:
     juce::MidiKeyboardComponent keyboard { keyboardState, juce::MidiKeyboardComponent::horizontalKeyboard };
     juce::TooltipWindow tooltips { this, 750 };
     KeyraAboutArea about;
-    juce::ScopedMessageBox aboutMessageBox;
+    std::unique_ptr<juce::AlertWindow> aboutAlert;
+    std::array<juce::Path, 4> grainPaths;
     float level = 0;
     bool activity = false;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(KeyraAudioProcessorEditor)

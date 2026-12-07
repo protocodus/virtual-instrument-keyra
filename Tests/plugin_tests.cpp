@@ -397,6 +397,350 @@ void keyboardOverflowRelease()
     require(held != keyUp, "keyboard overflow witness ignored its key-up");
     require(overflowed == keyUp, "keyboard overflow failed to release an already sounding GUI note");
 }
+
+double releaseTailRms(KeyraAudioProcessor& proc)
+{
+    juce::AudioBuffer<float> audio(2, 128);
+    juce::MidiBuffer midi;
+    midi.addEvent(juce::MidiMessage::noteOn(1, 60, .8f), 0);
+    for (int b = 0; b < 8; ++b) {
+        proc.processBlock(audio, midi);
+        midi.clear();
+    }
+    midi.addEvent(juce::MidiMessage::noteOff(1, 60), 0);
+    double sumSq = 0.0;
+    for (int b = 0; b < 200; ++b) {
+        proc.processBlock(audio, midi);
+        midi.clear();
+        if (b >= 150) {
+            for (int i = 0; i < 128; ++i) {
+                const double s = audio.getSample(0, i);
+                sumSq += s * s;
+            }
+        }
+    }
+    return std::sqrt(sumSq / (50.0 * 128.0));
+}
+
+void bypassAndLiveStateSync()
+{
+    // 1. Bypass pedal sync & unbypass no-thump + positive sustain witness.
+    KeyraAudioProcessor bp;
+    set(bp, "gain", .7f);
+    set(bp, "sympathetic", 0.0f);
+    bp.prepareToPlay(48000, 128);
+    juce::AudioBuffer<float> audio(2, 128);
+    juce::MidiBuffer midi;
+    bp.processBlockBypassed(audio, midi);
+    set(bp, "sustain", 1.0f);
+    set(bp, "soft", .4f);
+    {
+        const auto allocBefore = allocationProbe::count;
+        allocationProbe::active = true;
+        bp.processBlockBypassed(audio, midi);
+        allocationProbe::active = false;
+        require(allocationProbe::count == allocBefore, "repeated processBlockBypassed allocated");
+    }
+    require(bp.sustainLevel.load() > .99f && std::abs(bp.softLevel.load() - .4f) < 1e-5f,
+        "processBlockBypassed did not sync panel pedal changes");
+    for (int b = 0; b < 8; ++b) {
+        bp.processBlock(audio, midi);
+        require(exactEqual(audio.getMagnitude(0, 128), 0.0f),
+            "unbypassing with sustain=1 produced phantom sustain thump");
+    }
+    set(bp, "soft", 0.0f);
+    KeyraAudioProcessor dryRef;
+    set(dryRef, "gain", .7f);
+    set(dryRef, "sympathetic", 0.0f);
+    dryRef.prepareToPlay(48000, 128);
+    require(releaseTailRms(bp) > releaseTailRms(dryRef) * 3.0,
+        "sustain pedal synced during bypass was not active after unbypass");
+
+    // 2. bypass -> setStateInformation -> unbypass.
+    bp.processBlockBypassed(audio, midi);
+    KeyraAudioProcessor stateSrc;
+    set(stateSrc, "gain", .7f);
+    set(stateSrc, "sustain", 1.0f);
+    set(stateSrc, "soft", .5f);
+    set(stateSrc, "sympathetic", 0.0f);
+    juce::MemoryBlock stateBin;
+    stateSrc.getStateInformation(stateBin);
+    bp.setStateInformation(stateBin.getData(), static_cast<int>(stateBin.getSize()));
+    require(bp.sustainLevel.load() > .99f && std::abs(bp.softLevel.load() - .5f) < 1e-5f,
+        "setStateInformation during bypass did not publish pedal snapshots");
+    for (int b = 0; b < 8; ++b) {
+        bp.processBlock(audio, midi);
+        require(exactEqual(audio.getMagnitude(0, 128), 0.0f),
+            "unbypassing after setStateInformation produced phantom sustain thump");
+    }
+
+    // 3. Live setStateInformation (schema-2 and schema-1) without prepareToPlay/reset,
+    // plus rejected/corrupt payloads must NOT trigger stateRestored or cut active voices.
+    KeyraAudioProcessor live;
+    set(live, "gain", .7f);
+    set(live, "sympathetic", 0.0f);
+    live.prepareToPlay(48000, 128);
+    midi.addEvent(juce::MidiMessage::noteOn(1, 60, .9f), 0);
+    float activePeak = 0.0f;
+    for (int b = 0; b < 12; ++b) {
+        live.processBlock(audio, midi);
+        midi.clear();
+        activePeak = std::max(activePeak, audio.getMagnitude(0, 128));
+    }
+    require(activePeak > 1e-4f, "live state test initial strike failed to sound");
+
+    live.setStateInformation(nullptr, 16);
+    live.setStateInformation("abc", 0);
+    std::vector<char> oversized(1024 * 1024 + 1, 'x');
+    live.setStateInformation(oversized.data(), static_cast<int>(oversized.size()));
+    {
+        juce::XmlElement wrongTag("WrongState");
+        juce::MemoryBlock bin;
+        juce::AudioProcessor::copyXmlToBinary(wrongTag, bin);
+        live.setStateInformation(bin.getData(), static_cast<int>(bin.getSize()));
+        juce::XmlElement badSchema("KeyraState");
+        badSchema.setAttribute("schemaVersion", 99);
+        badSchema.setAttribute("program", 0);
+        juce::MemoryBlock badSchemaBin;
+        juce::AudioProcessor::copyXmlToBinary(badSchema, badSchemaBin);
+        live.setStateInformation(badSchemaBin.getData(), static_cast<int>(badSchemaBin.getSize()));
+    }
+    live.processBlock(audio, midi);
+    require(audio.getMagnitude(0, 128) > 1e-4f,
+        "rejected setStateInformation payload killed active voice");
+
+    live.setStateInformation(stateBin.getData(), static_cast<int>(stateBin.getSize()));
+    require(live.sustainLevel.load() > .99f && std::abs(live.softLevel.load() - .5f) < 1e-5f,
+        "live schema-2 setStateInformation did not publish panel pedals immediately");
+    {
+        const auto allocBefore = allocationProbe::count;
+        allocationProbe::active = true;
+        for (int b = 0; b < 8; ++b) {
+            live.processBlock(audio, midi);
+            require(exactEqual(audio.getMagnitude(0, 128), 0.0f),
+                "live schema-2 setStateInformation leaked old voice or phantom sustain thump");
+        }
+        allocationProbe::active = false;
+        require(allocationProbe::count == allocBefore, "live processBlock after setStateInformation allocated");
+    }
+    set(live, "soft", 0.0f);
+    require(releaseTailRms(live) > releaseTailRms(dryRef) * 3.0,
+        "live schema-2 setStateInformation did not engage restored sustain pedal");
+
+    // Live schema-1 restore while a voice is sounding.
+    midi.addEvent(juce::MidiMessage::noteOn(1, 64, .9f), 0);
+    for (int b = 0; b < 12; ++b) {
+        live.processBlock(audio, midi);
+        midi.clear();
+    }
+    const auto liveSchema1 = session1(1, { { "gain", "0.7" }, { "sustain", "1" }, { "brightness", "0.8" } });
+    live.setStateInformation(liveSchema1.getData(), static_cast<int>(liveSchema1.getSize()));
+    require(live.sustainLevel.load() > .99f,
+        "live schema-1 setStateInformation did not publish panel sustain immediately");
+    for (int b = 0; b < 8; ++b) {
+        live.processBlock(audio, midi);
+        require(exactEqual(audio.getMagnitude(0, 128), 0.0f),
+            "live schema-1 setStateInformation leaked old voice or phantom sustain thump");
+    }
+
+    // 4. Pre-prepareToPlay enqueueKeyboard is drained on prepareToPlay.
+    KeyraAudioProcessor pre;
+    pre.enqueueKeyboard(true, 60, .9f);
+    pre.prepareToPlay(48000, 128);
+    for (int b = 0; b < 8; ++b) {
+        pre.processBlock(audio, midi);
+        require(exactEqual(audio.getMagnitude(0, 128), 0.0f),
+            "pre-prepareToPlay queued GUI note played after prepareToPlay");
+    }
+}
+
+void sparseBusAndMidiCoverage()
+{
+    // Sparse aux bus: main stereo + mono Tube only (other 4 aux buses disabled), plus invalid layouts.
+    KeyraAudioProcessor plain, sparse;
+    auto layout = sparse.getBusesLayout();
+    for (int bus = 1; bus <= keyra::model::micCount; ++bus) {
+        layout.outputBuses.getReference(bus) = bus == 1 + keyra::model::micTube
+            ? juce::AudioChannelSet::mono() : juce::AudioChannelSet::disabled();
+    }
+    require(sparse.isBusesLayoutSupported(layout) && sparse.setBusesLayout(layout),
+        "sparse main+tube bus layout was rejected");
+    {
+        auto badIn = sparse.getBusesLayout();
+        badIn.inputBuses.add(juce::AudioChannelSet::mono());
+        require(!sparse.isBusesLayoutSupported(badIn), "non-disabled main input was accepted");
+        auto badMain = sparse.getBusesLayout();
+        badMain.outputBuses.getReference(0) = juce::AudioChannelSet::mono();
+        require(!sparse.isBusesLayoutSupported(badMain), "mono main output was accepted");
+        auto badClose = sparse.getBusesLayout();
+        badClose.outputBuses.getReference(1) = juce::AudioChannelSet::mono();
+        require(!sparse.isBusesLayoutSupported(badClose), "mono Close mic bus was accepted");
+        auto badTube = sparse.getBusesLayout();
+        badTube.outputBuses.getReference(1 + keyra::model::micTube) = juce::AudioChannelSet::stereo();
+        require(!sparse.isBusesLayoutSupported(badTube), "stereo Tube mic bus was accepted");
+    }
+    plain.prepareToPlay(48000, 128);
+    sparse.prepareToPlay(48000, 128);
+    require(plain.getTotalNumOutputChannels() == 2 && sparse.getTotalNumOutputChannels() == 3,
+        "unexpected channel count for sparse main+tube layout");
+    juce::AudioBuffer<float> plainBuf(2, 128), sparseBuf(3, 128);
+    juce::MidiBuffer midi;
+    midi.addEvent(juce::MidiMessage::noteOn(1, 60, .8f), 0);
+    float tubePeak = 0.0f;
+    for (int b = 0; b < 40; ++b) {
+        auto m1 = midi, m2 = midi;
+        plain.processBlock(plainBuf, m1);
+        sparse.processBlock(sparseBuf, m2);
+        midi.clear();
+        for (int ch = 0; ch < 2; ++ch)
+            for (int i = 0; i < 128; ++i)
+                require(exactEqual(plainBuf.getSample(ch, i), sparseBuf.getSample(ch, i)),
+                    "sparse main+tube layout altered main stereo output");
+        tubePeak = std::max(tubePeak, sparseBuf.getMagnitude(2, 0, 128));
+    }
+    require(tubePeak > 1e-3f, "sparse main+tube mono output was silent");
+
+    // Pitch bend (0xE0), release velocity (0x80), and 0x90 vel 0 note-off.
+    const auto playPitchOrRelease = [](int mode) {
+        KeyraAudioProcessor p;
+        p.prepareToPlay(48000, 128);
+        juce::AudioBuffer<float> audio(2, 128);
+        juce::MidiBuffer playMidi;
+        std::vector<float> out;
+        for (int b = 0; b < 24; ++b) {
+            playMidi.clear();
+            if (b == 0) playMidi.addEvent(juce::MidiMessage::noteOn(1, 60, .8f), 0);
+            if (mode == 1 && b == 2) playMidi.addEvent(juce::MidiMessage::pitchWheel(1, 16383), 0);
+            if (b == 8) {
+                if (mode == 2) playMidi.addEvent(juce::MidiMessage::noteOff(1, 60, 1.0f), 0);
+                else if (mode == 3) playMidi.addEvent(juce::MidiMessage::noteOff(1, 60, 0.05f), 0);
+                else if (mode == 4) playMidi.addEvent(juce::MidiMessage::noteOn(1, 60, static_cast<juce::uint8>(0)), 0);
+            }
+            p.processBlock(audio, playMidi);
+            for (int i = 0; i < 128; ++i) out.push_back(audio.getSample(0, i));
+        }
+        return out;
+    };
+    const auto held = playPitchOrRelease(0), bent = playPitchOrRelease(1);
+    const auto fastRel = playPitchOrRelease(2), slowRel = playPitchOrRelease(3), velZeroOff = playPitchOrRelease(4);
+    require(held != bent, "MIDI pitch bend (0xE0) did not alter output");
+    require(fastRel != slowRel, "MIDI release velocity (0x80) did not alter release");
+    require(velZeroOff != held, "MIDI note-on velocity 0 did not release note");
+}
+
+void editorViewsThemeAndPresets()
+{
+    KeyraAudioProcessor proc;
+    auto& hammer = *proc.parameters.getParameter("hammer");
+    struct Listener final : juce::AudioProcessorParameter::Listener {
+        explicit Listener(juce::AudioProcessorParameter& p) : param(p) { param.addListener(this); }
+        ~Listener() override { param.removeListener(this); }
+        void parameterValueChanged(int, float) override { ++values; }
+        void parameterGestureChanged(int, bool starting) override { if (starting) ++starts; else ++ends; }
+        juce::AudioProcessorParameter& param;
+        int values = 0, starts = 0, ends = 0;
+    } listener(hammer);
+
+    std::unique_ptr<juce::AudioProcessorEditor> editor(proc.createEditor());
+    require(editor != nullptr && editor->isOpaque(), "editor missing or not marked opaque");
+    auto& lf = editor->getLookAndFeel();
+    const auto sliderBg = lf.findColour(juce::Slider::textBoxBackgroundColourId);
+    require(sliderBg.getAlpha() == 0 && sliderBg.withAlpha(1.0f) == juce::Colour(0xffeee8dc),
+        "slider textBoxBackgroundColourId does not resolve to ivory when opaque");
+    require(lf.findColour(juce::Label::backgroundWhenEditingColourId) == juce::Colour(0xffeee8dc)
+        && lf.findColour(juce::TextEditor::backgroundColourId) == juce::Colour(0xffeee8dc)
+        && lf.findColour(juce::PopupMenu::backgroundColourId) == juce::Colour(0xffeee8dc)
+        && lf.findColour(juce::TooltipWindow::backgroundColourId) == juce::Colour(0xffeee8dc)
+        && lf.findColour(juce::AlertWindow::backgroundColourId) == juce::Colour(0xffeee8dc),
+        "editor editing or popup surfaces are not themed in ivory");
+
+    std::array<KeyraTab*, 4> tabs {};
+    for (auto* child : editor->getChildren()) {
+        if (auto* tab = dynamic_cast<KeyraTab*>(child)) {
+            if (tab->getName() == "PIANO") tabs[0] = tab;
+            else if (tab->getName() == "BODY") tabs[1] = tab;
+            else if (tab->getName() == "MICS") tabs[2] = tab;
+            else if (tab->getName() == "PREP") tabs[3] = tab;
+        }
+    }
+    for (size_t i = 0; i < tabs.size(); ++i)
+        require(tabs[i] != nullptr, "missing KeyraTab child");
+    for (size_t i : { 1u, 2u, 3u, 0u }) {
+        tabs[i]->setToggleState(true, juce::sendNotificationSync);
+        require(proc.editorView == static_cast<int>(i), "clicking KeyraTab did not switch editorView");
+    }
+
+    juce::Image fullImg(juce::Image::ARGB, 980, 560, true), clipImg(juce::Image::ARGB, 980, 560, true);
+    {
+        juce::Graphics gFull(fullImg);
+        editor->paint(gFull);
+        juce::Graphics gClip(clipImg);
+        gClip.reduceClipRegion(852, 75, 56, 7);
+        editor->paint(gClip);
+    }
+    for (int y = 75; y < 82; ++y)
+        for (int x = 852; x < 908; ++x) {
+            const auto a = clipImg.getPixelAt(x, y), b = fullImg.getPixelAt(x, y);
+            require(a.getAlpha() == b.getAlpha()
+                && std::abs(static_cast<int>(a.getRed()) - static_cast<int>(b.getRed())) <= 1
+                && std::abs(static_cast<int>(a.getGreen()) - static_cast<int>(b.getGreen())) <= 1
+                && std::abs(static_cast<int>(a.getBlue()) - static_cast<int>(b.getBlue())) <= 1,
+                "clipped editor paint diverged from full paint inside panel bounds");
+        }
+
+    juce::Component hostWindow;
+    hostWindow.setBounds(300, 200, 1400, 900);
+    hostWindow.addAndMakeVisible(*editor);
+    editor->setTopLeftPosition(250, 150);
+
+    KeyraAboutArea* about = nullptr;
+    for (auto* child : editor->getChildren())
+        if (auto* found = dynamic_cast<KeyraAboutArea*>(child)) about = found;
+    require(about != nullptr && about->onClick != nullptr, "About hit area callback missing");
+    about->onClick();
+    juce::AlertWindow* alert = nullptr;
+    for (auto* child : editor->getChildren())
+        if (auto* found = dynamic_cast<juce::AlertWindow*>(child)) alert = found;
+    require(alert != nullptr && &alert->getLookAndFeel() == &lf && alert->isCurrentlyModal(),
+        "About AlertWindow was not parented/modal with KeyraLookAndFeel");
+    require(editor->getLocalBounds().contains(alert->getBounds()),
+        "About AlertWindow escaped offset editor local bounds");
+    require(alert->findColour(juce::AlertWindow::backgroundColourId) == juce::Colour(0xffeee8dc)
+        && alert->findColour(juce::AlertWindow::textColourId) == juce::Colour(0xff302c26),
+        "About AlertWindow colours do not match ivory/ink theme");
+    juce::Image alertCanvas(juce::Image::ARGB, alert->getWidth(), alert->getHeight(), true);
+    {
+        juce::Graphics gAlert(alertCanvas);
+        alert->paintEntireComponent(gAlert, true);
+    }
+    bool hasIvoryBg = false, hasDarkInkText = false;
+    for (int y = 0; y < alertCanvas.getHeight(); ++y) {
+        for (int x = 0; x < alertCanvas.getWidth(); ++x) {
+            const auto px = alertCanvas.getPixelAt(x, y);
+            if (px == juce::Colour(0xffeee8dc)) hasIvoryBg = true;
+            if (px.getAlpha() == 255 && px.getRed() < 90 && px.getGreen() < 90 && px.getBlue() < 90)
+                hasDarkInkText = true;
+        }
+    }
+    require(hasIvoryBg && hasDarkInkText,
+        "About AlertWindow paint did not render dark ink text on ivory background");
+
+    // Destroying the editor while the modal About box is still open must cleanly teardown with zero leaks.
+    hostWindow.removeChildComponent(editor.get());
+    editor.reset();
+
+    // Host setCurrentProgram sends no gestures; editor selectProgramFromEditor wraps gestures.
+    proc.setCurrentProgram(3);
+    require(listener.values > 0 && listener.starts == 0 && listener.ends == 0 && proc.getCurrentProgram() == 3,
+        "host setCurrentProgram emitted parameter gestures or failed");
+    const auto vBefore = listener.values;
+    proc.selectProgramFromEditor(0);
+    require(listener.values > vBefore && listener.starts > 0 && listener.starts == listener.ends && proc.getCurrentProgram() == 0,
+        "selectProgramFromEditor did not emit balanced parameter gestures");
+    proc.selectProgramFromEditor(-1);
+    proc.selectProgramFromEditor(proc.getNumPrograms());
+    require(proc.getCurrentProgram() == 0, "out-of-range selectProgramFromEditor mutated currentProgram");
+}
 }
 
 int main()
@@ -406,6 +750,9 @@ int main()
         mechanicsStateCompatibility();
         mechanicsEditorMapping();
         tuningEditorControls();
+        bypassAndLiveStateSync();
+        sparseBusAndMidiCoverage();
+        editorViewsThemeAndPresets();
         KeyraAudioProcessor processor;
         set(processor, "hammer", .83f);
         set(processor, "mute", .37f);

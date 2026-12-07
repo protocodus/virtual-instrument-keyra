@@ -28,6 +28,7 @@ public:
     int getNumPrograms() override { return static_cast<int>(keyra::factoryPresets.size()); }
     int getCurrentProgram() override { return currentProgram.load(std::memory_order_relaxed); }
     void setCurrentProgram(int) override;
+    void selectProgramFromEditor(int);
     const juce::String getProgramName(int) override;
     void changeProgramName(int, const juce::String&) override {}
     void getStateInformation(juce::MemoryBlock&) override;
@@ -48,12 +49,15 @@ private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
     keyra::Parameters readParameters() const noexcept;
     void dispatch(const juce::MidiMessage&) noexcept;
+    void applyProgram(int index, bool withGestures);
     void publishPedals() noexcept;
+    void publishPanelPedals() noexcept;
     void resetWrapperState() noexcept;
     keyra::Engine engine;
     std::array<std::atomic<float>*, 34> values {};
     bool prepared = false, bypassed = false;
     std::atomic<int> currentProgram { 0 };
+    std::atomic<bool> stateRestored { false };
     struct KeyboardEvent { bool down; int note; float velocity; };
     std::array<KeyboardEvent, 256> keyboardQueue {};
     std::atomic<unsigned> keyboardWrite { 0 }, keyboardRead { 0 };

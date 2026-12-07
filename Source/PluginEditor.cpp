@@ -82,10 +82,34 @@ KeyraLookAndFeel::KeyraLookAndFeel()
 {
     setColour(juce::Slider::textBoxTextColourId, ink);
     setColour(juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
-    setColour(juce::Slider::textBoxBackgroundColourId, juce::Colours::transparentBlack);
+    setColour(juce::Slider::textBoxBackgroundColourId, ivory.withAlpha(0.0f));
     setColour(juce::Slider::textBoxHighlightColourId, brass.withAlpha(.25f));
-    setColour(juce::TextEditor::highlightColourId, brass.withAlpha(.25f));
+    setColour(juce::Label::textWhenEditingColourId, ink);
+    setColour(juce::Label::backgroundWhenEditingColourId, ivory);
+    setColour(juce::Label::outlineWhenEditingColourId, brass.withAlpha(.55f));
+    setColour(juce::TextEditor::backgroundColourId, ivory);
     setColour(juce::TextEditor::textColourId, ink);
+    setColour(juce::TextEditor::highlightColourId, brass.withAlpha(.25f));
+    setColour(juce::TextEditor::highlightedTextColourId, ink);
+    setColour(juce::TextEditor::outlineColourId, brass.withAlpha(.45f));
+    setColour(juce::TextEditor::focusedOutlineColourId, brass);
+    setColour(juce::CaretComponent::caretColourId, ink);
+    setColour(juce::ComboBox::outlineColourId, brass.withAlpha(.35f));
+    setColour(juce::TextButton::buttonColourId, ivory.darker(.06f));
+    setColour(juce::TextButton::buttonOnColourId, brass);
+    setColour(juce::TextButton::textColourOffId, ink);
+    setColour(juce::TextButton::textColourOnId, ivory);
+    setColour(juce::PopupMenu::backgroundColourId, ivory);
+    setColour(juce::PopupMenu::textColourId, ink);
+    setColour(juce::PopupMenu::highlightedBackgroundColourId, brass.withAlpha(.25f));
+    setColour(juce::PopupMenu::highlightedTextColourId, ink);
+    setColour(juce::PopupMenu::headerTextColourId, muted);
+    setColour(juce::TooltipWindow::backgroundColourId, ivory);
+    setColour(juce::TooltipWindow::textColourId, ink);
+    setColour(juce::TooltipWindow::outlineColourId, brass.withAlpha(.55f));
+    setColour(juce::AlertWindow::backgroundColourId, ivory);
+    setColour(juce::AlertWindow::textColourId, ink);
+    setColour(juce::AlertWindow::outlineColourId, brass.withAlpha(.55f));
 }
 
 void KeyraLookAndFeel::drawRotarySlider(juce::Graphics& g, int x, int y, int width, int height,
@@ -222,6 +246,7 @@ void KeyraPedal::paintButton(juce::Graphics& g, bool highlighted, bool down)
 KeyraAudioProcessorEditor::KeyraAudioProcessorEditor(KeyraAudioProcessor& p)
     : AudioProcessorEditor(p), keyraProcessor(p)
 {
+    setOpaque(true);
     setLookAndFeel(&look);
     for (int i = 0; i < keyraProcessor.getNumPrograms(); ++i) program.addItem(keyraProcessor.getProgramName(i), i + 1);
     program.setSelectedId(keyraProcessor.getCurrentProgram() + 1, juce::dontSendNotification);
@@ -229,7 +254,10 @@ KeyraAudioProcessorEditor::KeyraAudioProcessorEditor(KeyraAudioProcessor& p)
     program.setColour(juce::ComboBox::textColourId, ink);
     program.setColour(juce::ComboBox::outlineColourId, brass.withAlpha(.35f));
     program.setColour(juce::ComboBox::arrowColourId, brass);
-    program.onChange = [this] { keyraProcessor.setCurrentProgram(program.getSelectedId() - 1); };
+    program.onChange = [this] {
+        if (const auto id = program.getSelectedId(); id > 0)
+            keyraProcessor.selectProgramFromEditor(id - 1);
+    };
     program.setTooltip("A factory piano: a body, how its hammers and strings are kept and where it is heard from. "
                        "Output, tuning, mechanics, felt mute and the pedals stay.");
     addAndMakeVisible(program);
@@ -281,7 +309,7 @@ KeyraAudioProcessorEditor::KeyraAudioProcessorEditor(KeyraAudioProcessor& p)
         // product's units afterwards, and rebuild the editable label after
         // the slider inherits this editor's light-surface look and feel.
         slider.setColour(juce::Slider::textBoxTextColourId, ink);
-        slider.setColour(juce::Slider::textBoxBackgroundColourId, juce::Colours::transparentBlack);
+        slider.setColour(juce::Slider::textBoxBackgroundColourId, ivory.withAlpha(0.0f));
         slider.setColour(juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
         slider.setNumDecimalPlacesToDisplay(i == tuningIndex ? 1 : 0);
         slider.setTooltip(hints[i]);
@@ -365,13 +393,33 @@ KeyraAudioProcessorEditor::KeyraAudioProcessorEditor(KeyraAudioProcessor& p)
     about.setTooltip("About Keyra " KEYRA_BUILD_IDENTITY);
     about.setMouseCursor(juce::MouseCursor::PointingHandCursor);
     about.onClick = [this] {
-        aboutMessageBox = juce::AlertWindow::showScopedAsync(
-            juce::MessageBoxOptions().withTitle("About Keyra")
-                .withMessage("Keyra " KEYRA_BUILD_IDENTITY)
-                .withButton("OK")
-                .withAssociatedComponent(this), nullptr);
+        if (aboutAlert != nullptr) {
+            if (aboutAlert->isCurrentlyModal()) {
+                aboutAlert->toFront(true);
+                return;
+            }
+            dismissAboutAlert();
+        }
+        aboutAlert.reset(look.createAlertWindow("About Keyra", "Keyra " KEYRA_BUILD_IDENTITY,
+            "OK", {}, {}, juce::MessageBoxIconType::NoIcon, 1, nullptr));
+        if (aboutAlert == nullptr) return;
+        addAndMakeVisible(*aboutAlert);
+        aboutAlert->sendLookAndFeelChange();
+        aboutAlert->setCentrePosition(getLocalBounds().getCentre());
+        auto* opened = aboutAlert.get();
+        aboutAlert->enterModalState(true,
+            juce::ModalCallbackFunction::create([safe = juce::Component::SafePointer<KeyraAudioProcessorEditor>(this), opened](int) {
+                if (safe != nullptr) safe->dismissAboutAlert(opened);
+            }), false);
     };
     addAndMakeVisible(about);
+    for (int i = 0; i < 105; ++i) {
+        const auto y = 5.0f + static_cast<float>(i) * 5.3f;
+        const size_t bucket = (i % 3 == 0 ? 1u : 0u) | (i % 4 == 0 ? 2u : 0u);
+        grainPaths[bucket].startNewSubPath(8, y);
+        grainPaths[bucket].cubicTo(270, y + std::sin(static_cast<float>(i) * .37f) * 6,
+            640, y - std::cos(static_cast<float>(i) * .21f) * 5, 972, y + 1);
+    }
     setSize(980, 560);
     keyraProcessor.outputPeak.exchange(0.0f, std::memory_order_relaxed);
     keyraProcessor.noteActivity.exchange(false, std::memory_order_relaxed);
@@ -381,7 +429,7 @@ KeyraAudioProcessorEditor::KeyraAudioProcessorEditor(KeyraAudioProcessor& p)
 KeyraAudioProcessorEditor::~KeyraAudioProcessorEditor()
 {
     stopTimer();
-    aboutMessageBox = {};
+    dismissAboutAlert();
     for (size_t i = 0; i < pedals.size(); ++i) {
         keyraProcessor.enqueueKeyboard(false, 12 + static_cast<int>(i), 0);
         pedals[i].onHold = nullptr;
@@ -389,6 +437,16 @@ KeyraAudioProcessorEditor::~KeyraAudioProcessorEditor()
     keyboardState.allNotesOff(1);
     keyboardState.removeListener(this);
     setLookAndFeel(nullptr);
+}
+
+void KeyraAudioProcessorEditor::dismissAboutAlert(juce::AlertWindow* expected)
+{
+    if (aboutAlert == nullptr || (expected != nullptr && aboutAlert.get() != expected))
+        return;
+    auto closing = std::move(aboutAlert);
+    if (closing->isCurrentlyModal())
+        closing->exitModalState(0);
+    removeChildComponent(closing.get());
 }
 
 void KeyraAudioProcessorEditor::showView(int view)
@@ -434,31 +492,35 @@ void KeyraAudioProcessorEditor::resized()
     }
     keyboard.setBounds(54, 442, 872, 82);
     about.setBounds(70, 52, 300, 46); // where paint() draws the title
+    if (aboutAlert != nullptr) aboutAlert->setCentrePosition(getLocalBounds().getCentre());
 }
 
 void KeyraAudioProcessorEditor::paint(juce::Graphics& g)
 {
-    g.fillAll(juce::Colour(0xff251810));
-    // Authored vector material: a restrained quarter-sawn walnut frame under
-    // a single top-left light. No photographed or third-party texture.
-    g.setGradientFill(juce::ColourGradient(juce::Colour(0xff68452b), 0, 0,
-        juce::Colour(0xff2d2018), 980, 560, false));
-    g.fillRoundedRectangle(4, 4, 972, 552, 10);
-    for (int i = 0; i < 105; ++i) {
-        const auto y = 5.0f + static_cast<float>(i) * 5.3f;
-        juce::Path grain;
-        grain.startNewSubPath(8, y);
-        grain.cubicTo(270, y + std::sin(static_cast<float>(i) * .37f) * 6, 640, y - std::cos(static_cast<float>(i) * .21f) * 5, 972, y + 1);
-        g.setColour(juce::Colour(0xffbd8954).withAlpha(i % 3 == 0 ? .07f : .035f));
-        g.strokePath(grain, juce::PathStrokeType(i % 4 == 0 ? 1.5f : .7f));
+    const bool paintFrame = !juce::Rectangle<int>(42, 32, 896, 496).contains(g.getClipBounds());
+    if (paintFrame) {
+        g.fillAll(juce::Colour(0xff251810));
+        // Authored vector material: a restrained quarter-sawn walnut frame under
+        // a single top-left light. No photographed or third-party texture.
+        g.setGradientFill(juce::ColourGradient(juce::Colour(0xff68452b), 0, 0,
+            juce::Colour(0xff2d2018), 980, 560, false));
+        g.fillRoundedRectangle(4, 4, 972, 552, 10);
+        for (size_t b = 0; b < grainPaths.size(); ++b) {
+            g.setColour(juce::Colour(0xffbd8954).withAlpha((b & 1u) != 0 ? .07f : .035f));
+            g.strokePath(grainPaths[b], juce::PathStrokeType((b & 2u) != 0 ? 1.5f : .7f));
+        }
+        g.setColour(juce::Colours::black.withAlpha(.3f));
+        g.fillRoundedRectangle(34, 29, 912, 511, 6);
     }
-    g.setColour(juce::Colours::black.withAlpha(.3f));
-    g.fillRoundedRectangle(34, 29, 912, 511, 6);
     g.setGradientFill(juce::ColourGradient(juce::Colour(0xfff6f1e6), 40, 30,
         juce::Colour(0xffe3dbcb), 900, 530, false));
-    g.fillRoundedRectangle(38, 28, 904, 504, 4);
-    g.setColour(juce::Colours::white.withAlpha(.65f));
-    g.drawRoundedRectangle(39, 29, 902, 502, 4, 1);
+    if (paintFrame) {
+        g.fillRoundedRectangle(38, 28, 904, 504, 4);
+        g.setColour(juce::Colours::white.withAlpha(.65f));
+        g.drawRoundedRectangle(39, 29, 902, 502, 4, 1);
+    } else {
+        g.fillRect(42, 32, 896, 496);
+    }
     text(g, "KEYRA", { 70, 52, 300, 50 }, 43, ink, juce::Justification::centredLeft, true);
     text(g, "PRESET", { 420, 102, 62, 25 }, 12, muted, juce::Justification::centredRight);
     text(g, "PROTOCODUS", { 718, 54, 188, 24 }, 15, ink, juce::Justification::centredRight, true);
@@ -487,8 +549,10 @@ void KeyraAudioProcessorEditor::paint(juce::Graphics& g)
     g.fillRect(54, 434, 872, 8);
     g.setColour(brass.withAlpha(.8f));
     g.fillRect(54, 434, 872, 1);
-    text(g, "88 KEYS", { 56, 536, 140, 17 }, 10, footer);
-    text(g, "MOD WHEEL  /  FELT MUTE", { 620, 536, 304, 17 }, 10, footer, juce::Justification::centredRight);
+    if (paintFrame) {
+        text(g, "88 KEYS", { 56, 536, 140, 17 }, 10, footer);
+        text(g, "MOD WHEEL  /  FELT MUTE", { 620, 536, 304, 17 }, 10, footer, juce::Justification::centredRight);
+    }
     g.setColour(activity ? brass : ink.withAlpha(.22f));
     g.fillEllipse(887, 137, 5, 5);
     g.setColour(ink.withAlpha(.15f));

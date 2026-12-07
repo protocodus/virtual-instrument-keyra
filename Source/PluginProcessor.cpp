@@ -70,11 +70,25 @@ const juce::String KeyraAudioProcessor::getProgramName(int index)
 
 void KeyraAudioProcessor::setCurrentProgram(int index)
 {
+    applyProgram(index, false);
+}
+
+void KeyraAudioProcessor::selectProgramFromEditor(int index)
+{
+    if (index < 0 || index >= static_cast<int>(programs.size())) return;
+    applyProgram(index, true);
+    updateHostDisplay(juce::AudioProcessor::ChangeDetails().withProgramChanged(true));
+}
+
+void KeyraAudioProcessor::applyProgram(int index, bool withGestures)
+{
     if (index < 0 || index >= static_cast<int>(programs.size())) return;
     const auto& preset = programs[static_cast<size_t>(index)];
-    const auto set = [this](const char* id, float value) {
+    const auto set = [this, withGestures](const char* id, float value) {
         auto* parameter = parameters.getParameter(id);
+        if (withGestures) parameter->beginChangeGesture();
         parameter->setValueNotifyingHost(parameter->convertTo0to1(value));
+        if (withGestures) parameter->endChangeGesture();
     };
     set("body", static_cast<float>(preset.body));
     set("hammer", preset.hammer);
@@ -183,6 +197,7 @@ void KeyraAudioProcessor::prepareToPlay(double sampleRate, int)
 {
     prepared = std::isfinite(sampleRate) && sampleRate >= 22050.0 && sampleRate <= 192000.0;
     bypassed = false;
+    stateRestored.store(false, std::memory_order_release);
     engine.setParameters(readParameters());
     if (prepared) {
         engine.prepare(sampleRate);
@@ -196,6 +211,7 @@ void KeyraAudioProcessor::prepareToPlay(double sampleRate, int)
 
 void KeyraAudioProcessor::reset()
 {
+    stateRestored.store(false, std::memory_order_release);
     engine.setParameters(readParameters());
     engine.reset();
     resetWrapperState();
@@ -224,6 +240,7 @@ void KeyraAudioProcessor::processBlockBypassed(juce::AudioBuffer<float>& audio, 
         keyboardOverflow.store(false, std::memory_order_relaxed);
         outputPeak.store(0.0f, std::memory_order_relaxed);
         noteActivity.store(false, std::memory_order_relaxed);
+        publishPanelPedals();
     }
 }
 
@@ -304,7 +321,6 @@ void KeyraAudioProcessor::processBlock(juce::AudioBuffer<float>& audio, juce::Mi
 {
     juce::ScopedNoDenormals noDenormals;
     audio.clear();
-    bypassed = false;
     const auto busFits = [this, &audio](int busIndex) {
         if (busIndex < 0 || busIndex >= getBusCount(false)) return false;
         const auto* bus = getBus(false, busIndex);
@@ -315,7 +331,14 @@ void KeyraAudioProcessor::processBlock(juce::AudioBuffer<float>& audio, juce::Mi
         return offset >= 0 && offset + width <= audio.getNumChannels();
     };
     if (!prepared || !busFits(0) || getChannelCountOfBus(false, 0) < 2) { midi.clear(); return; }
+    const bool wasBypassed = bypassed;
+    bypassed = false;
+    const bool restored = stateRestored.exchange(false, std::memory_order_acquire);
     engine.setParameters(readParameters());
+    if (wasBypassed || restored) {
+        engine.reset();
+        resetWrapperState();
+    }
     auto read = keyboardRead.load(std::memory_order_relaxed);
     auto write = keyboardWrite.load(std::memory_order_acquire);
     if (keyboardOverflow.exchange(false, std::memory_order_acquire)) {
@@ -398,6 +421,13 @@ void KeyraAudioProcessor::publishPedals() noexcept
     sustainLevel.store(state.sustain, std::memory_order_relaxed);
 }
 
+void KeyraAudioProcessor::publishPanelPedals() noexcept
+{
+    softLevel.store(juce::jlimit(0.0f, 1.0f, values[6]->load(std::memory_order_relaxed)), std::memory_order_relaxed);
+    sostenutoLevel.store(juce::jlimit(0.0f, 1.0f, values[5]->load(std::memory_order_relaxed)), std::memory_order_relaxed);
+    sustainLevel.store(juce::jlimit(0.0f, 1.0f, values[4]->load(std::memory_order_relaxed)), std::memory_order_relaxed);
+}
+
 void KeyraAudioProcessor::enqueueKeyboard(bool down, int note, float velocity) noexcept
 {
     const auto write = keyboardWrite.load(std::memory_order_relaxed);
@@ -477,6 +507,8 @@ void KeyraAudioProcessor::setStateInformation(const void* data, int bytes)
         if (program >= static_cast<int>(programs.size())) program = 0;
         parameters.replaceState(converted);
         currentProgram.store(program, std::memory_order_relaxed);
+        publishPanelPedals();
+        stateRestored.store(true, std::memory_order_release);
         return;
     }
     if (state.hasProperty("programName")) {
@@ -513,6 +545,8 @@ void KeyraAudioProcessor::setStateInformation(const void* data, int bytes)
     }
     parameters.replaceState(state);
     currentProgram.store(program, std::memory_order_relaxed);
+    publishPanelPedals();
+    stateRestored.store(true, std::memory_order_release);
 }
 
 juce::AudioProcessorEditor* KeyraAudioProcessor::createEditor() { return new KeyraAudioProcessorEditor(*this); }

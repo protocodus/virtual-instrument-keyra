@@ -68,6 +68,8 @@ set(KEYRA_DSP_HEADERS
     Source/DSP/KeyraPresets.h
     Source/DSP/RibbedBoardData.h
     Source/DSP/ForteOutput.h
+    Source/DSP/Four.h
+    Source/DSP/KeyVoicing.h
     Source/DSP/OutputStage.h)
 
 add_library(KeyraDSP STATIC ${KEYRA_DSP_SOURCES} ${KEYRA_DSP_HEADERS})
@@ -384,14 +386,20 @@ if(BUILD_TESTING)
         set_tests_properties(Keyra.Levels PROPERTIES TIMEOUT 900 LABELS audio)
         # U7: the preset demos timed on one thread against the budget in
         # Tools/RenderPresetDemos.cpp. Timing means nothing instrumented.
-        if(CMAKE_BUILD_TYPE STREQUAL "Release" AND NOT KEYRA_ENABLE_SANITIZERS)
+        if((CMAKE_CONFIGURATION_TYPES OR CMAKE_BUILD_TYPE STREQUAL "Release") AND NOT KEYRA_ENABLE_SANITIZERS)
+            set(KEYRA_PERF_TEST_CONFIG_ARGS)
+            if(CMAKE_CONFIGURATION_TYPES)
+                set(KEYRA_PERF_TEST_CONFIG_ARGS CONFIGURATIONS Release)
+            endif()
             add_test(NAME Keyra.CpuBudget
+                     ${KEYRA_PERF_TEST_CONFIG_ARGS}
                      COMMAND RenderKeyraPresetDemos --cpu --json "${CMAKE_BINARY_DIR}/cpu.json"
                              "${CMAKE_CURRENT_SOURCE_DIR}/Docs/audio/midi")
             set_tests_properties(Keyra.CpuBudget PROPERTIES LABELS perf RUN_SERIAL TRUE TIMEOUT 1800)
             add_executable(KeyraCpuRouting Tests/cpu_routing.cpp)
             target_link_libraries(KeyraCpuRouting PRIVATE KeyraDSP Threads::Threads)
             add_test(NAME Keyra.CpuRouting
+                     ${KEYRA_PERF_TEST_CONFIG_ARGS}
                      COMMAND KeyraCpuRouting "${CMAKE_BINARY_DIR}/cpu-routing.json")
             set_tests_properties(Keyra.CpuRouting PROPERTIES LABELS perf RUN_SERIAL TRUE TIMEOUT 600)
         endif()

@@ -7,6 +7,7 @@ flat colour. Pixels are not compared with the committed image: font
 rasterisation differs between platforms.
 """
 import argparse
+import hashlib
 from pathlib import Path
 import struct
 import subprocess
@@ -32,12 +33,13 @@ def read_png(path: Path):
     return width, height, depth, colour, zlib.decompress(idat)
 
 
-def distinct_rows(width, height, depth, colour, raw) -> int:
-    # Unfilter scanlines (PNG filter types 0-4) and count distinct rows.
+def decode_pixels(width, height, depth, colour, raw):
+    # Unfilter scanlines (PNG filter types 0-4) and return pixel rows and digest.
     channels = {0: 1, 2: 3, 4: 2, 6: 4}[colour]
     stride = width * channels * depth // 8
     pixel = max(1, channels * depth // 8)
     previous, rows = bytearray(stride), set()
+    hasher = hashlib.sha256()
     for row in range(height):
         start = row * (stride + 1)
         kind, line = raw[start], bytearray(raw[start + 1:start + 1 + stride])
@@ -51,28 +53,42 @@ def distinct_rows(width, height, depth, colour, raw) -> int:
                 p = left + up - corner
                 pa, pb, pc = abs(p - left), abs(p - up), abs(p - corner)
                 line[i] = (line[i] + (left if pa <= pb and pa <= pc else up if pb <= pc else corner)) & 255
-        rows.add(bytes(line))
+        row_bytes = bytes(line)
+        rows.add(row_bytes)
+        hasher.update(row_bytes)
         previous = line
-    return len(rows)
+    return len(rows), hasher.hexdigest()
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--editor-preview", type=Path, required=True)
     args = parser.parse_args()
+    expected = read_png(COMMITTED)[:2]
+    digests = {}
+    summary_size = expected
+    summary_rows = 0
     with tempfile.TemporaryDirectory(prefix="keyra-render-tier-") as folder:
-        snapshot = Path(folder, "keyra.png")
-        subprocess.run([str(args.editor_preview), str(snapshot)], check=True,
-                       stdout=subprocess.DEVNULL, timeout=600)
-        width, height, *image = read_png(snapshot)
-        expected = read_png(COMMITTED)[:2]
-        if (width, height) != expected:
-            raise AssertionError(f"rendered {width}x{height}, the committed screenshot is "
-                                 f"{expected[0]}x{expected[1]}")
-        rows = distinct_rows(width, height, *image)
-        if rows < height // 4:
-            raise AssertionError(f"only {rows} distinct rows in {height}: the render looks blank")
-    print(f"Keyra: editor rendered at {width}x{height} with {rows} distinct rows")
+        views = [("piano", []), ("body", ["--body"]), ("mics", ["--mics"]), ("prep", ["--prep"])]
+        for name, extra_args in views:
+            snapshot = Path(folder, f"keyra-{name}.png")
+            subprocess.run([str(args.editor_preview), str(snapshot), *extra_args], check=True,
+                           stdout=subprocess.DEVNULL, timeout=600)
+            width, height, *image = read_png(snapshot)
+            if (width, height) != expected:
+                raise AssertionError(f"{name}: rendered {width}x{height}, the committed screenshot is "
+                                     f"{expected[0]}x{expected[1]}")
+            rows, digest = decode_pixels(width, height, *image)
+            if rows < height // 4:
+                raise AssertionError(f"{name}: only {rows} distinct rows in {height}: the render looks blank")
+            digests[name] = digest
+            if name == "piano":
+                summary_size = (width, height)
+                summary_rows = rows
+    if len(set(digests.values())) != len(views):
+        raise AssertionError(f"editor views rendered duplicate pixel buffers: {digests}")
+    print(f"Keyra: all {len(views)} editor views rendered at {summary_size[0]}x{summary_size[1]} "
+          f"(piano: {summary_rows} distinct rows)")
     return 0
 
 
