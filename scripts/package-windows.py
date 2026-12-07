@@ -15,14 +15,23 @@ REQUIRED = (
 )
 
 
-def notices() -> list[Path]:
-    return [PROJECT_DIR / "LICENSE", PROJECT_DIR / "THIRD_PARTY_NOTICES.md",
-            *sorted((PROJECT_DIR / "ThirdParty").iterdir())]
+def notices() -> list[tuple[Path, str]]:
+    return [
+        (PROJECT_DIR / "LICENSE", "LICENSE"),
+        (PROJECT_DIR / "THIRD_PARTY_NOTICES.md", "THIRD_PARTY_NOTICES.md"),
+        (PROJECT_DIR / "External/ProtocodusDSP/LICENSE", "ProtocodusDSP-LICENSE.txt"),
+        (PROJECT_DIR / "External/ProtocodusDSP/THIRD_PARTY_NOTICES.md", "ProtocodusDSP-THIRD_PARTY_NOTICES.md"),
+        *((path, path.name) for path in sorted((PROJECT_DIR / "ThirdParty").iterdir())),
+    ]
 
 
 def package(build_dir: Path, config: str) -> Path:
     artefacts = build_dir / "Keyra_artefacts" / config
-    for source in (*(artefacts / name for name in REQUIRED), *notices()):
+    notice_entries = notices()
+    archive_notice_names = [archive_name for _, archive_name in notice_entries]
+    if len(set(archive_notice_names)) != len(archive_notice_names):
+        raise ValueError("Duplicate notice archive name")
+    for source in (*(artefacts / name for name in REQUIRED), *(src for src, _ in notice_entries)):
         if not source.is_file() or source.stat().st_size == 0:
             raise FileNotFoundError(f"Missing or empty distribution file: {source}")
 
@@ -38,13 +47,13 @@ def package(build_dir: Path, config: str) -> Path:
             for source in sorted((artefacts / directory).rglob("*")):
                 if source.is_file():
                     archive.write(source, source.relative_to(artefacts).as_posix())
-        for notice in notices():
-            archive.write(notice, notice.name)
+        for source, archive_name in notice_entries:
+            archive.write(source, archive_name)
 
     with ZipFile(archive_path) as archive:
         if archive.testzip() is not None:
             raise ValueError(f"Corrupt archive: {archive_path}")
-        for name in (*REQUIRED, *(notice.name for notice in notices())):
+        for name in (*REQUIRED, *archive_notice_names):
             if archive.getinfo(name).file_size == 0:
                 raise ValueError(f"Empty archive entry: {name}")
     return archive_path

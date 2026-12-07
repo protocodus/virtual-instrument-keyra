@@ -4,14 +4,17 @@
 
 Since 2.0.0 the piano itself (strings, hammers, soundboard, microphones) is a
 physical model, `Source/DSP/PianoModel.cpp`: it holds no recording and no
-table fitted from one. The recordings below serve three things: the action's
-noises, a few constants of the model, and benchmarks. No recorded waveform or
+table fitted from one. The recordings below serve historical action fits and
+numerical calibration/benchmarks. No recorded waveform or
 impulse response is loaded by the instrument, and none is in this repository,
 a Keyra build or any audio Keyra publishes.
 
-**The action's noises** (keys, dampers and pedal knocks) are numbers fitted
-for 1.0.0 and kept: body mode frequencies, decays and levels, knock levels
-and phases and band noise densities, in `Source/DSP/Measured*.h`.
+**The action's mechanics.** `1.0.0` fitted body modes, knock levels and phases,
+and band noise densities from recordings in `Source/DSP/Measured*.h`. Since
+`2.29.0`, keybed landings, key returns, falling dampers, and pedal mechanics
+are physically synthesized inside `Source/DSP/PianoModel.cpp` (with the unused
+`Source/DSP/Measured*.h` headers removed in `3.0.0`). The historical
+attributions below cover those earlier fits and the ongoing benchmarks.
 
 Salamander Grand Piano V3 recordings are by **Alexander Holm**, licensed under
 [Creative Commons Attribution 3.0 Unported](https://creativecommons.org/licenses/by/3.0/).
@@ -116,6 +119,36 @@ submodules:
   Its MIT licence is included in [`ThirdParty/CLAP-HELPERS-LICENSE.md`](ThirdParty/CLAP-HELPERS-LICENSE.md).
 
 Both dependencies are Copyright (c) 2021 Alexandre BIQUE.
+
+## ProtocodusDSP
+
+Keyra's reverberator (`ConcertHall.h`), microphone models (`Microphone.h`), and
+output limiter (`OutputStage.h`) come from the `External/ProtocodusDSP`
+submodule, covered by [`External/ProtocodusDSP/LICENSE`](External/ProtocodusDSP/LICENSE)
+(PolyForm Noncommercial License 1.0.0 with official-build commercial-use
+permission; shipped as `ProtocodusDSP-LICENSE.txt` in release packages):
+
+> Required Notice: Copyright (c) 2026 Protocodus (https://protocodus.cz)
+
+Complete third-party numerical attributions for `External/ProtocodusDSP` are
+retained in [`External/ProtocodusDSP/THIRD_PARTY_NOTICES.md`](External/ProtocodusDSP/THIRD_PARTY_NOTICES.md)
+(shipped as `ProtocodusDSP-THIRD_PARTY_NOTICES.md` in release packages),
+including the required notices used via `ProtocodusDSP/Math/FastMath.h`:
+
+- **fdlibm** (Sun Microsystems, as FreeBSD's msun carries it): polynomial
+  coefficients of `Sin` and `Cos` (`__kernel_sin`, `__kernel_cos`) and the
+  three-part pi/2 reduction (`__ieee754_rem_pio2`) in `FastMath.h`:
+  > Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+  > Developed at SunSoft, a Sun Microsystems, Inc. business.
+  > Permission to use, copy, modify, and distribute this software is freely
+  > granted, provided that this notice is preserved.
+- **Cephes Mathematical Library** (Stephen L. Moshier): polynomial and rational
+  coefficients of `Tanh`, `Tan`, and `Atan` in `FastMath.h` (may be used freely;
+  redistributed under the 3-clause BSD licence as carried by SciPy).
+- **SplitMix64** (CC0, Sebastiano Vigna; Steele, Lea & Flood 2014) and **the
+  ziggurat method** (Marsaglia & Tsang 2000; Doornik 2005), alongside circuit
+  references in `Circuits/PiezoPreamp.h`, are detailed in
+  [`External/ProtocodusDSP/THIRD_PARTY_NOTICES.md`](External/ProtocodusDSP/THIRD_PARTY_NOTICES.md).
 
 The native editor's material and control artwork is authored vector code.
 `Assets/Brand/` retains the official Protocodus logo from the portfolio's brand

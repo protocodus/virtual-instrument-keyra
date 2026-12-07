@@ -1,37 +1,31 @@
 # Tagline
 
-Keyra Modelled Grand Piano.
+Keyra Physically Modelled Piano.
 
 # Top features
 
-* Sample-free, continuously voiced piano
-* Three pedals with dedicated keyswitches
-* Felt muting from the modulation wheel
+* Five sample-free, physically modelled pianos with five mixable microphone perspectives
+* Eight historical temperaments and prepared piano (`Bolt` and `Plucked`)
+* Three continuous pedals with keyswitches and unified physical action mechanics
 
 # Intro
 
-Keyra brings a continuously voiced, sample-free grand piano into a walnut-and-ivory instrument interface, with three visible brass pedals and direct control over the touch, resonance and stereo image.
+Keyra is a physically modelled 88-key piano — zero samples, five pianos from Concert Grand to Upright — housed in a walnut-and-ivory interface with three brass pedals, historical temperaments, prepared-piano voicing, and five mixable microphones in an algorithmic concert hall.
 
 # Product desc
 
-Keyra generates its tone from tuned, dispersive string modes, each with the beating and stereo spread of its unison strings, over a measured soundboard ring and the noise of the board under every strike. Numerical voicing comes from 264 recordings of a grand piano; the sound engine does not play back recorded notes or impulse responses.
+Keyra computes its hammers, coupled dispersive unison strings, 2D ribbed finite-element soundboards, bridge impedance, key/damper/pedal mechanics, and five distinct microphone perspectives in real time with zero samples or recorded impulse responses.
 
-The soft, sostenuto and sustain pedals can be held on screen or played from MIDI. Dedicated momentary keyswitches sit below the piano range: C0 / MIDI 12 for soft, C#0 / MIDI 13 for sostenuto and D0 / MIDI 14 for sustain, using C4 = MIDI 60. Continuous sliders and standard CC67, CC66 and CC64 messages provide pedal depth, with visible pedal travel following the effective performance state.
+Four views organize the instrument cleanly: **Piano** (hammer felt, string age, unison detune, Railsback stretch, dynamics, practice felt, felt mute), **Body** (lid height, soundboard ring, sympathetic strings, duplex scales, physical action mechanics, output), **Mics** (Close, XY, Live, Distant pairs plus mono Tube cardioid, per-mic polarity switches, direct mic output buses, Concert Hall room size, stereo width), and **Prep** (`Off`, `Bolt`, or `Plucked` preparation, coupling amount, and string position). The header adds body selection, 15 factory presets, A4 concert tuning (`415–466 Hz`), and eight historical temperaments.
 
-The felt mute adds smooth damping even while keys remain held. Move the modulation wheel to bring it in during a phrase, or set its depth directly. Hammer brightness, sympathetic resonance, stereo width, concert tuning and output level shape the instrument around a performance.
-
-Five authored presets offer concert, studio, warm, felt and open-string starting points. The DAW front end provides VST3 and CLAP plug-ins, an Audio Unit on macOS and a standalone instrument, sample-accurate MIDI scheduling, persistent panel parameters and a playable on-screen keyboard. Momentary pedal performances remain separate from the saved panel settings.
+Soft, sostenuto, and sustain pedals operate continuously via on-screen controls, standard MIDI CCs (`CC67`, `CC66`, `CC64`), or momentary keyswitches below `A0` (`MIDI 12`, `13`, `14`), with release-velocity-sensitive dampers and half-pedalling. Available as VST3, CLAP, Audio Unit (macOS), and Standalone.
 
 ## Version history
 
-### 0.4.0
+### 3.0.1
 
-Native instrument with a real-time modal core voiced from 264 recordings of a grand piano, with a measured soundboard ring and board noise, five presets, three visible pedals, momentary pedal keyswitches, continuous pedal depth and modulation-wheel felt muting, as VST3, CLAP, Audio Unit and standalone builds.
+Five physically modelled pianos (Concert Grand, Studio Grand, Parlor Grand, Baby Grand, Upright) with 2D ribbed FEM soundboards, unified physical action mechanics, `ProtocodusDSP` Concert Hall room and five microphone models with dedicated multi-bus outputs, eight historical temperaments, prepared piano (`Bolt` and `Plucked`), 15 factory presets, 34 saved parameters, and VST3, CLAP, Audio Unit, and Standalone builds.
 
 # Images
 
 ![Native editor](../screenshots/keyra.png)
-
-![Pedals held by MIDI keyswitches](../screenshots/keyra-editor-pedals-down.png)
-
-![Product thumbnail](../screenshots/Keyra_Native_Thumbnail_800.png)

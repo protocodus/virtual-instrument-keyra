@@ -3,9 +3,9 @@
 ## Architecture
 
 This is Keyra's canonical repository: it owns the physically modelled piano
-in `Source/DSP/` (`PianoModel.cpp`, the strings, hammers, soundboard and
-microphones; `KeyraEngine.cpp`, the keys, pedals, MIDI and the action's
-measured noises around it) and the JUCE plug-in (VST3, AU, CLAP, Standalone)
+in `Source/DSP/` (`PianoModel.cpp`, the strings, hammers, soundboard, action
+mechanics, and microphones; `KeyraEngine.cpp`, the keys, pedals, MIDI, and
+controller routing around it) and the JUCE plug-in (VST3, AU, CLAP, Standalone)
 that wraps it. The Reason Rack Extension in the private
 `protocodus/reason-rack-extensions` repository is a thin adapter that mounts
 this repository as the pinned submodule `Examples/Keyra/Instrument` and
@@ -258,11 +258,11 @@ suite. `scripts/validate-plugins.sh build-plugin Keyra aumu Kyra Ptoc
   Source/DSP/KeyVoicing.h`), rebuild, re-pin `pascalScale` in
   `KeyraEngine.cpp` to what `KeyraLevels --report` reads, and run
   `KeyraLevels --check`, which fails on a stale table.
-- `Source/DSP/MeasuredModalData.h`, `MeasuredUprightData.h`,
-  `MeasuredActionNoise.h` and `MeasuredRoom.h` are 1.0.0's fits, frozen. The
-  engine reads only the action's rows of them (body modes, knocks, clicks,
-  layers, the action's room); their generators went with the fitted engine
-  and are in Git history at `dbc5692`. Do not edit or regenerate them.
+- `1.0.0`'s frozen `MeasuredModalData.h`, `MeasuredUprightData.h`,
+  `MeasuredActionNoise.h`, and `MeasuredRoom.h` tables were retired in
+  `2.29.0` (action mechanics moved into `PianoModel.cpp`) and deleted from
+  `Source/DSP/` in `3.0.0` (`04ce3db`). Their historical generators stay in
+  Git history at `dbc5692`.
 - `Tools/` holds the render and benchmark workflows: `keyra_render` (an event
   score through the engine), `benchmark_recordings.py` and
   `compare_benchmarks.py` (notes against the recordings), the pedal, release

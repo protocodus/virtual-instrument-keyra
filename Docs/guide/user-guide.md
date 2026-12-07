@@ -2,9 +2,10 @@
 
 Keyra is an 88-key piano made by a physical model: hammers, strings, a
 soundboard and microphones are computed as you play, and no samples are
-loaded. You choose one of five pianos, keep it as you like it and place the
-microphones. The keys', dampers' and pedals' own noises play beside it. What
-is not yet verified for version 2.0.0 is listed in the README's Known gaps.
+loaded. You choose one of five pianos, set its temperament or prepared-piano
+modifications, keep it as you like it, and place the microphones. The keys',
+dampers' and pedals' physical mechanics excite the soundboard and near-field
+air directly. What is not yet verified is listed in the README's Known gaps.
 
 ## Playing
 
@@ -15,14 +16,15 @@ player's do. A note-on with velocity zero releases a key. Each MIDI channel
 owns its keys and pedals; the strings are one piano's, so all channels play
 the same strings.
 
-The panel has three views, Piano, Body and Mics, and the tables below follow
-them.
+The panel has four views, Piano, Body, Mics and Prep, and the tables below
+follow them.
 
 ## The piano
 
 | Control | Behavior |
 | --- | --- |
-| Piano | Concert Grand (2.74 m), Parlor Grand (1.86 m), Baby Grand (1.50 m), Upright (1.25 m) or Studio Grand (2.0 m). Smaller pianos have shorter bass strings, a smaller soundboard and lighter, harder hammers. Changing the piano stops what sounds. Not offered for automation |
+| Piano | Concert Grand (2.74 m), Studio Grand (2.0 m), Parlor Grand (1.86 m), Baby Grand (1.50 m) or Upright (1.25 m). Smaller pianos have shorter bass strings, a smaller soundboard and lighter, harder hammers. Changing the piano stops what sounds. Not offered for automation |
+| Temperament | Equal, Pythagorean, Just, Meantone 1/4, Werckmeister III, Kirnberger III, Vallotti, or Kellner (Bach), anchored at A4. Not offered for automation |
 | Hammer | The felt, from soft and worn-in at −1 to hard and bright at +1; 0 is the piano as built. Applies from the next strike |
 | String age | 0 is new strings. Towards 1 the strings lose their upper partials' sustain, the wound bass strings most, and beat against themselves. Applies from the next strike |
 | Detune | How far apart the two or three strings of a note are tuned: pure at 0, a well-kept piano at the default 0.3, a bar piano at 1 |
@@ -60,16 +62,26 @@ inverts it, in the mix and on its own output.
 | Live | A spaced pair of valve omnis in the room beside a grand, or over the player's head at an upright, their top rising a little: the piano with some of its room |
 | Distant | A wide pair of omnis across the room, lifted for the diffuse field: mostly room |
 | Tube | One valve cardioid over the strings, toward the hammers, in mono: a broad presence and a rounded top |
-| Room | The size of the room every microphone hears, each from where it stands and at its own share by its distance: a small room ringing 0.3 s at 0, 0.8 s at 0.5, a hall's 2.2 s at 1. A larger room rings longer, not louder. 0.6 by default, a recital room's 1 s |
+| Room | The size of the room every microphone hears, each from where it stands and at its own share by its distance: a small room ringing 0.34 s at 0, 0.89 s at 0.5, a hall's 2.33 s at 1. A larger room rings longer, not louder. 0.6 by default, a recital room's 1.08 s |
 | Width | The stereo image: the microphones' own at 0.75, mono at 0 |
+
+## Preparation
+
+| Control | Behavior |
+| --- | --- |
+| Preparation | Choose Off, Bolt (mass coupled between unison strings), or Plucked (plectrum pull) |
+| Prep amount | How strongly the preparation couples to or plucks the strings (0–100%) |
+| Prep position | Where along the speaking length the preparation sits (8% near the bridge to 50% at the string midpoint) |
 
 Each microphone also has its own output, after its circuit, at full level
 and in its polarity, with the room as it hears it: the pairs stereo, the
 tube mono. In the plug-in they are extra output buses the host turns on; in
-Reason, sockets on the back. The main output's Width, Output and output
-stage, and the action's noises, are in the mix only.
+Reason, sockets on the back. Every microphone output carries both strings and
+physical action mechanics through the same board, air, lid and room path; only
+the main output's Width, Output and output stage apply to the main mix only.
 
-Tuning, in the header of every view, sets concert A from 415 to 466 Hz.
+Piano, Temperament, Preset and Tuning (concert A from 415 to 466 Hz) sit in
+the header of every view.
 
 ## Pedals
 
@@ -87,10 +99,11 @@ keyboard is playable. Pitch bend spans two semitones each way.
 
 ## Presets
 
-The thirteen factory presets set the piano, its controls, the microphones, Room
-(the size of a room that piano would be played in),
-Width and the practice felt; Output, Tuning, Mechanics, the felt mute and the
-pedals keep their settings. Every preset plays at about the same level. The
+The fifteen factory presets set the piano, its controls, the five microphone
+levels, Room (the size of a room that piano would be played in), Width, the
+practice felt, Preparation, Prep amount and Prep position; Output, Tuning,
+Temperament, Mechanics, microphone polarity switches (`Ø`), the felt mute and
+the pedals keep their settings. Every preset plays at about the same level. The
 five pianos as built come first, then the special versions, piano by piano.
 
 | Preset | What it is |
@@ -108,6 +121,8 @@ five pianos as built come first, then the special versions, piano by piano.
 | Felt Upright | The upright under the practice felt, top half open |
 | Pop Upright | The upright with hard hammers, close and dry |
 | Bar Piano | The upright with old strings, hard hammers and unisons far apart |
+| Prepared Bolt | Concert grand with a bolt prepared at 27% of the string |
+| Plucked Grand | Concert grand plucked by plectrum at 14% near the bridge |
 
 ## Pedal keyswitches
 
@@ -155,7 +170,7 @@ concert grand, D♯6 on the upright); the felt mute damps them as well.
 
 ## Save and recall
 
-The host's state stores the 24 saved parameters. Held notes and MIDI
+The host's state stores the 34 saved parameters. Held notes and MIDI
 controller positions are performance state. Malformed, incomplete or
 unsupported state is rejected.
 
@@ -172,7 +187,8 @@ scale; the panel shows a tapered 0–100% knob.
 The strings, hammers, soundboard and microphones are computed from a
 description of each piano; none of it is fitted to a recording note by note,
 and the five pianos are typical of their kinds, not one maker's instruments.
-The keys', dampers' and pedals' noises are numbers fitted from recordings of
-a grand and an upright and play beside the model: the pedal going down does
-not set the strings whispering. The room is a small reverberator, not a
-measured hall. The README's How it works and Known gaps say more.
+Key, damper, and pedal mechanics are physically synthesized inside the model and
+excite the soundboard rim and near-field air along with the strings; pressing
+the sustain pedal triggers the damper-lift string whisper. The room is an
+algorithmic `ConcertHall` reverberator, not a measured hall. The README's How it
+works and Known gaps say more.

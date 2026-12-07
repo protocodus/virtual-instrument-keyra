@@ -4,8 +4,8 @@
 #include <memory>
 
 namespace keyra {
-// The piano that plays and where it is heard from. Every control but the
-// body is continuous; PianoModel.h says what each one is in the instrument.
+// The piano that plays and where it is heard from; PianoModel.h says what
+// each control is in the instrument.
 struct Parameters {
   float gain=.7f;
   model::Body body=model::Body::concertGrand;
@@ -26,8 +26,8 @@ struct Parameters {
   // Each microphone's polarity inverted.
   bool invert[model::micCount]{};
   // The size of the room the microphones and the action's sound ring in: 0
-  // a small room (0.29 s), 0.5 0.8 s, 1 a hall's 2.2 s (model::Controls).
-  // 0.6 by default.
+  // a small room (0.34 s), 0.5 0.89 s, 0.6 default (1.08 s), 1 a hall's
+  // 2.33 s (model::Controls).
   float room=.6f;
   // Whether the microphones hear the room: for tests' dry measures only.
   bool roomHeard=true;

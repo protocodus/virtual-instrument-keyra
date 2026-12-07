@@ -39,7 +39,7 @@ constexpr std::array<const char*, 26> hints {{
     "A spaced pair of flat pressure omnis inside the piano, over the hammers: the pop sound. "
     "Behind an upright's soundboard.",
     "A coincident pair of small cardioids at the open lid, a metre off.",
-    "A spaced pair of valve omnis in the room at 2.5 m, their top rising with distance; on the upright, the player's side.",
+    "A spaced pair of valve omnis in the room at 2.3 m, their top rising with distance; on the upright, the player's side.",
     "A wide pair of omnis across the room, lifted for the diffuse field.",
     "The size of the room every microphone hears, from a small room (0.34 s) to a hall (2.33 s).",
     "A practice felt between the hammers and the strings. Applies from the next note.",
@@ -272,7 +272,10 @@ KeyraAudioProcessorEditor::KeyraAudioProcessorEditor(KeyraAudioProcessor& p)
     addAndMakeVisible(body);
     bodyAttachment = std::make_unique<juce::ParameterAttachment>(*keyraProcessor.parameters.getParameter("body"),
         [this](float value) { body.setSelectedId(juce::roundToInt(value) + 1, juce::dontSendNotification); });
-    body.onChange = [this] { bodyAttachment->setValueAsCompleteGesture(static_cast<float>(body.getSelectedId() - 1)); };
+    body.onChange = [this] {
+        if (const auto id = body.getSelectedId(); id > 0)
+            bodyAttachment->setValueAsCompleteGesture(static_cast<float>(id - 1));
+    };
     bodyAttachment->sendInitialUpdate();
     for (size_t i = 0; i < keyra::temperamentNames.size(); ++i) temperament.addItem(keyra::temperamentNames[i], static_cast<int>(i) + 1);
     temperament.setColour(juce::ComboBox::backgroundColourId, ivory.withAlpha(.55f));
@@ -283,7 +286,10 @@ KeyraAudioProcessorEditor::KeyraAudioProcessorEditor(KeyraAudioProcessor& p)
     addAndMakeVisible(temperament);
     temperamentAttachment = std::make_unique<juce::ParameterAttachment>(*keyraProcessor.parameters.getParameter("temperament"),
         [this](float value) { temperament.setSelectedId(juce::roundToInt(value) + 1, juce::dontSendNotification); });
-    temperament.onChange = [this] { temperamentAttachment->setValueAsCompleteGesture(static_cast<float>(temperament.getSelectedId() - 1)); };
+    temperament.onChange = [this] {
+        if (const auto id = temperament.getSelectedId(); id > 0)
+            temperamentAttachment->setValueAsCompleteGesture(static_cast<float>(id - 1));
+    };
     temperamentAttachment->sendInitialUpdate();
     for (size_t i = 0; i < keyra::preparationNames.size(); ++i) preparation.addItem(keyra::preparationNames[i], static_cast<int>(i) + 1);
     preparation.setColour(juce::ComboBox::backgroundColourId, ivory.withAlpha(.55f));
@@ -294,7 +300,10 @@ KeyraAudioProcessorEditor::KeyraAudioProcessorEditor(KeyraAudioProcessor& p)
     addAndMakeVisible(preparation);
     preparationAttachment = std::make_unique<juce::ParameterAttachment>(*keyraProcessor.parameters.getParameter("preparation"),
         [this](float value) { preparation.setSelectedId(juce::roundToInt(value) + 1, juce::dontSendNotification); });
-    preparation.onChange = [this] { preparationAttachment->setValueAsCompleteGesture(static_cast<float>(preparation.getSelectedId() - 1)); };
+    preparation.onChange = [this] {
+        if (const auto id = preparation.getSelectedId(); id > 0)
+            preparationAttachment->setValueAsCompleteGesture(static_cast<float>(id - 1));
+    };
     preparationAttachment->sendInitialUpdate();
     for (size_t i = 0; i < controls.size(); ++i) {
         auto& slider = controls[i];

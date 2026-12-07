@@ -32,10 +32,10 @@ constexpr int temperamentCount=8;
 // The microphone pairs, each mixed at its own level:
 // close    a spaced pair inside, over the hammers (behind an upright's board)
 // xy       a coincident cardioid pair at the open lid, a metre off
-// live     a spaced pair in the room at 2.5 m, the player's side of an upright
+// live     a spaced pair in the room at 2.3 m, the player's side of an upright
 // distant  a wide pair across the room
 // tube     one valve condenser over the strings, mono (its two channels alike)
-// Each microphone has its own circuit (PianoModel.cpp, MicCircuit) after
+// Each microphone has its own circuit (ProtocodusDSP/Microphones/Microphone.h) after
 // what it hears; the mix sums them at their levels and polarities.
 enum Mic {micClose,micXY,micLive,micDistant,micTube};
 constexpr int micCount=5;

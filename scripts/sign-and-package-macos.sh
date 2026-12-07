@@ -20,8 +20,8 @@ if [[ "$(uname -s)" != "Darwin" ]]; then
     exit 1
 fi
 
-if [[ ! "${BUILD_NUMBER}" =~ ^[0-9]+$ ]]; then
-    echo "error: set BUILD_NUMBER to a numeric build number (or run in GitHub Actions)" >&2
+if [[ ! "${BUILD_NUMBER}" =~ ^[1-9][0-9]*$ ]]; then
+    echo "error: set BUILD_NUMBER to a positive integer (or run in GitHub Actions)" >&2
     exit 1
 fi
 
@@ -61,14 +61,17 @@ if [[ -n "${NOTARY_PROFILE}" ]]; then
     xcrun --find stapler >/dev/null
 fi
 
-# Every upstream licence text in ThirdParty/ ships beside Keyra's own.
+# Every upstream licence text in ThirdParty/ and ProtocodusDSP ships beside Keyra's own.
 JUCE_NOTICE="${PROJECT_DIR}/ThirdParty/JUCE-LICENSE.md"
 JUCE_DEPENDENCIES="${PROJECT_DIR}/ThirdParty/JUCE-DEPENDENCY-NOTICES.txt"
+PROTOCODUS_DSP_LICENSE="${PROJECT_DIR}/External/ProtocodusDSP/LICENSE"
+PROTOCODUS_DSP_NOTICES="${PROJECT_DIR}/External/ProtocodusDSP/THIRD_PARTY_NOTICES.md"
 THIRD_PARTY_LICENCES=("${PROJECT_DIR}"/ThirdParty/*)
 for notice in "${PROJECT_DIR}/LICENSE" "${PROJECT_DIR}/THIRD_PARTY_NOTICES.md" \
+              "${PROTOCODUS_DSP_LICENSE}" "${PROTOCODUS_DSP_NOTICES}" \
               "${JUCE_NOTICE}" "${JUCE_DEPENDENCIES}"; do
-    if [[ ! -f "${notice}" ]]; then
-        echo "error: missing distribution notice: ${notice}" >&2
+    if [[ ! -f "${notice}" || ! -s "${notice}" ]]; then
+        echo "error: missing or empty distribution notice: ${notice}" >&2
         exit 1
     fi
 done
@@ -173,6 +176,9 @@ mkdir -p "${NOTICE_ROOT}"
 ditto "${PROJECT_DIR}/LICENSE" "${NOTICE_ROOT}/Keyra-LICENSE.txt"
 ditto "${PROJECT_DIR}/THIRD_PARTY_NOTICES.md" \
     "${NOTICE_ROOT}/THIRD_PARTY_NOTICES.md"
+ditto "${PROTOCODUS_DSP_LICENSE}" "${NOTICE_ROOT}/ProtocodusDSP-LICENSE.txt"
+ditto "${PROTOCODUS_DSP_NOTICES}" \
+    "${NOTICE_ROOT}/ProtocodusDSP-THIRD_PARTY_NOTICES.md"
 for licence in "${THIRD_PARTY_LICENCES[@]}"; do
     ditto "${licence}" "${NOTICE_ROOT}/${licence##*/}"
 done
@@ -189,6 +195,10 @@ for bundle in \
     ditto "${PROJECT_DIR}/LICENSE" "${bundle_notice_root}/Keyra-LICENSE.txt"
     ditto "${PROJECT_DIR}/THIRD_PARTY_NOTICES.md" \
         "${bundle_notice_root}/THIRD_PARTY_NOTICES.md"
+    ditto "${PROTOCODUS_DSP_LICENSE}" \
+        "${bundle_notice_root}/ProtocodusDSP-LICENSE.txt"
+    ditto "${PROTOCODUS_DSP_NOTICES}" \
+        "${bundle_notice_root}/ProtocodusDSP-THIRD_PARTY_NOTICES.md"
     for licence in "${THIRD_PARTY_LICENCES[@]}"; do
         ditto "${licence}" "${bundle_notice_root}/${licence##*/}"
     done
@@ -260,8 +270,26 @@ if [[ -n "${NOTARY_PROFILE}" ]]; then
     rm -f "${ZIP_PATH}"
 fi
 
+COMPONENT_PLIST="${RELEASE_WORK_DIR}/components.plist"
+pkgbuild --analyze --root "${PACKAGE_ROOT}" "${COMPONENT_PLIST}"
+bundle_index=0
+while "${PLIST_BUDDY}" -c "Print :${bundle_index}:RootRelativeBundlePath" "${COMPONENT_PLIST}" >/dev/null 2>&1; do
+    "${PLIST_BUDDY}" -c "Delete :${bundle_index}:BundleIsRelocatable" "${COMPONENT_PLIST}" >/dev/null 2>&1 || true
+    "${PLIST_BUDDY}" -c "Add :${bundle_index}:BundleIsRelocatable bool false" "${COMPONENT_PLIST}"
+    "${PLIST_BUDDY}" -c "Delete :${bundle_index}:BundleIsVersionChecked" "${COMPONENT_PLIST}" >/dev/null 2>&1 || true
+    "${PLIST_BUDDY}" -c "Add :${bundle_index}:BundleIsVersionChecked bool false" "${COMPONENT_PLIST}"
+    "${PLIST_BUDDY}" -c "Delete :${bundle_index}:BundleOverwriteAction" "${COMPONENT_PLIST}" >/dev/null 2>&1 || true
+    "${PLIST_BUDDY}" -c "Add :${bundle_index}:BundleOverwriteAction string upgrade" "${COMPONENT_PLIST}"
+    bundle_index=$((bundle_index + 1))
+done
+if [[ "${bundle_index}" -ne 4 ]]; then
+    echo "error: expected 4 component bundles in ${COMPONENT_PLIST}, found ${bundle_index}" >&2
+    exit 1
+fi
+
 COPYFILE_DISABLE=1 pkgbuild \
     --root "${PACKAGE_ROOT}" \
+    --component-plist "${COMPONENT_PLIST}" \
     --identifier cz.protocodus.keyra.pkg \
     --version "${VERSION}" \
     --install-location / \

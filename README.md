@@ -9,19 +9,18 @@ concert grand, a studio grand, a parlor grand, a baby grand and an upright,
 and each is kept
 as you like it: the hammers' felt, the strings' age, the unisons' tuning, the
 tuner's stretch, the dynamic range, the lid, and how the soundboard, the
-sympathetic strings and the duplex scales ring. Beside the model plays the
-action measured from recordings for 1.x: the keys, the dampers and the
-pedals' knocks. It builds as VST3 and CLAP plug-ins, an Audio Unit on macOS
-and a standalone application. Version 2.0.0 replaces 1.x's partials fitted
-from recordings with this model; what is not yet verified for it is listed
+sympathetic strings and the duplex scales ring. Key, damper, and pedal
+mechanics are physically synthesized inside the model and excite the soundboard
+rim and near-field air directly. It builds as VST3 and CLAP plug-ins, an Audio Unit on macOS
+and a standalone application; what is not yet verified is listed
 under Known gaps.
 
 ![Keyra](Docs/screenshots/keyra.png)
 
 ## Audio demos
 
-One phrase per factory preset, written for what that preset is for and
-rendered from `Docs/audio/midi/` through the shipping engine.
+Eight curated demo phrases rendered from `Docs/audio/midi/` through the
+shipping engine.
 
 <!-- audio-demos-begin -->
 
@@ -51,15 +50,23 @@ committed; `Docs/decisions.md` records the verdicts. The
 
 ## Version history
 
+### 3.0.1 — 2026-12-07 — shared concert hall & microphones, editor controls, hardening, and SIMD performance
+
+Completes the 3.0.x line ahead of release:
+
+- **Editor controls & multi-bus recall:** wired the 8 historical temperaments (`Temperament`) and Prepared Piano (`Off`, `Bolt`, `Plucked`, `Prep amount`, `Prep position`, `Prep` view, `34` saved parameters) into the JUCE plug-in/UI; fixed A4 tuning sync, preset change gestures, theme/paint caching, bypass entry reset/silence sync, live mid-note state restore, and per-bus runtime channel bounds checks.
+- **Shared `ProtocodusDSP` acoustics & output stage:** integrated the 32-line golden-ratio `ConcertHall` reverberator (`0.34–2.33 s` RT60, 13 early reflections, dual decay + sub-bass clarity shelves), shared `Microphone` models, and `ForteOutput` output stage across all five pianos.
+- **DSP stability & SIMD optimization:** hardened tail decay, look-ahead sleep draining, unilateral Newton hammer contact, bolt coupling stability, NaN/stem guards, and O(1) key sync; delivered portable and ARM64/NEON SIMD optimizations across coupled unison strings, sympathetic string banks, longitudinal modes, harmonic bloom, 2D ribbed FEM `boardPressure`, and shared multi-mic radiation/early-reflection paths.
+
 ### 3.0.0 — 2026-12-05 — treble composure, expressive releases, and pedal realism
 
-Refines high-frequency radiation, treble dynamic balance, key release realism, and continuous sustain/una corda pedal behavior across all five pianos, confirmed by ear against 3.0.0 (`A`) and Arturia Piano V3 (`P`):
+Refines high-frequency radiation, treble dynamic balance, key release realism, and continuous sustain/una corda pedal behavior across all five pianos, confirmed by ear against the prior 3.0.0 baseline (`A`) and a commercial physical-modeling reference (`P`):
 
 - **Radiation, bloom, and bass balance:** switched the bridge-radiation high roll-off to a critically damped two-pole lowpass (`5600 Hz`, `Q = 0.54`) with Soundboard-scaled diffuse HF weighting, lowered the grand odd-order harmonic bloom focus to `1800 Hz` (`gain = 0.50`), velocity-scaled below-C6 `FeltBurst` high-band energy (`0.30–0.80`), and trimmed bass `lfBypassGain` from `0.30` to `0.18`.
 - **Treble composure & keybed mass:** smoothed the `C5–E7` treble velocity floor lift and `F#5–E7` top-rise taper, and tapered keybed rim impulse mass up the compass (`1.0x` at `A0` to `0.55x` at `C8`).
 - **Release velocity & string-coupled damper brush:** added `Engine::noteOff(note, releaseVelocity01, channel)` (keeping `noteOff(note, channel)` backward-compatible), wired MIDI Note-Off velocity in the plug-in and `keyra_render`, modulated damper seating speed (`0.55x–1.45x`), expanded `actionSlots` (`16 -> 24`), and added a live-string-energy-coupled felt-on-string contact brush (`650–2200 Hz`) on damped releases.
 - **Pedal nuance:** scaled continuous sustain pedal end-stop mechanics by ramp speed (`0.55x–1.30x`), added chord-string-energy coupling to upward pedal release `woosh`, and extended grand `una corda` felt relaxation time by `+22%` on ungrooved edge felt.
-- **Calibration & tests:** regenerated `Source/DSP/KeyVoicing.h`, re-pinned `pascalScale` (`-9.00 VU` exact on all five bodies), passed `KeyraLevels --check`, `KeyraDSPCxx17` (0 warnings), and `13/13` CTest suites.
+- **Temperaments, prepared piano, & 15-preset bank:** added 8 historical temperaments (`temperament`) and Prepared Piano (`Off`, `Bolt`, `Plucked`) with two factory presets (`Prepared Bolt`, `Plucked Grand`, 15 total), retired the unused `Source/DSP/Measured*.h` headers, regenerated `Source/DSP/KeyVoicing.h`, re-pinned `pascalScale` (`-9.00 VU` exact on all five bodies), and verified `KeyraLevels --check` and `KeyraDSPCxx17`.
 
 ### 2.29.1 — 2026-12-01 — a gentler grand treble
 
@@ -1432,8 +1439,8 @@ unevenly; the plain-string stray and hammer unevenness are estimates.
 
 **Soundboard.** The bridge drives the modes of a two-dimensional finite-element
 Kirchhoff plate (`Tools/solve_ribbed_boards.py` -> `Source/DSP/RibbedBoardData.h`)
-modelling each piano's wing shape, thickness taper, and spruce ribs (`105–152` modes
-under ~`2.6 kHz`, with modal point impedance around `1456–2265 kg/s`, matching
+modelling each piano's wing shape, thickness taper, and spruce ribs (`116–152` modes
+under ~`2.6 kHz`, with modal point impedance around `1126–2075 kg/s`, matching
 measured boards in Ege, Boutillon and Rebillat 2013; Giordano 1998), followed
 above crossover by a 4-zone × 4-line Hadamard FDN and a 3D `airDirect` / `airFloor` / `airLid`
 near-field tap matrix. Modal radiation preserves authentic wood/rib formants
@@ -1519,12 +1526,10 @@ scales.
 | Studio Grand, 2.0 m | 1.60 m | 1.43 × 1.22 m | B2 | F♯6 |
 
 The dimensions are typical of each kind of piano, not one maker's
-instrument. Each piano's description also holds its board's mass and
-bending stiffnesses, its bridge's mass and narrowing, and where its hammers
-strike; the five share one board, bridge and strike point (a board of
-about 2500 kg/s, a maple bridge, the hammers at 0.12 of the string up to
-C5), since no measurement says how one maker's differ from another's. The
-smaller pianos have shorter, stiffer bass strings (more inharmonic, so tuned with more stretch), lighter and harder hammers and a
+instrument. Each piano carries its own 2D ribbed FEM soundboard (`116–152`
+modes, `1126–2075 kg/s` point impedance), 16-point split bridge, hammer felt
+and mass curve, strike-point law, and wound/plain string scale.
+The smaller pianos have shorter, stiffer bass strings (more inharmonic, so tuned with more stretch), lighter and harder hammers and a
 smaller board. Changing the piano stops what sounds.
 
 ### Microphones and the room
@@ -1553,57 +1558,55 @@ its distance from the board, the on-axis response its maker publishes
 its amplifier's curvature, set to the distortion its data sheet states and
 acting at the pressure the microphone stands in. That stays far under
 hearing except in the live pair's valves, which reach 0.5 % at 114 dB.
-The sources are cited beside each in `PianoModel.cpp` (`designCircuit`).
+The sources are cited in `External/ProtocodusDSP/Source/ProtocodusDSP/Microphones/Microphone.h` (invoked from `PianoModel.cpp`).
 A microphone that hears the board through the case hears it in the
 opposite polarity; each is wired, as an engineer flips the ones on the far
 side, so that the board's bass reaches all five alike and a mix of them
 adds rather than cancels (on the upright, the pairs behind the board and
 those in front stood -0.3 to -0.4 alike in the bass before). Each
 microphone's own output is it after its circuit, at full level and in its
-polarity, with its share of the room. Each dedicated output keeps its microphone's solo voicing
-as the main faders move. Width, Output and the action's noises apply to the
+polarity, with both strings and physical action mechanics plus its share of
+the room. Each dedicated output keeps its microphone's solo voicing as the
+main faders move; `Width`, `Output`, and the output stage apply only to the
 main mix. Connecting a direct output during a phrase starts its microphone
 history at that point. Direct microphone outputs bypass the main limiter and can exceed 0 dBFS on loud notes or sustained chords. Leave headroom on the receiving mixer channels before recording to a fixed-point format.
 
 At the same level every microphone plays the piano as loud as the close pair: a
-level is a balance, and the distance is in the sound already. The room is a
-feedback delay network of 32 lines under a Hadamard mix (Jot and Chaigne
-1991), each a prime number of samples long and each decaying alike, which
+level is a balance, and the distance is in the sound already. The room is the
+shared `ConcertHall` algorithmic reverberator (32 prime-length delay lines in a
+two-stage Hadamard feedback delay network after Jot and Chaigne 1991), which
 hears the piano as the distant pair does. Every microphone hears it inside
 its own sound, at its own share by its distance, the close pair least (set
 against what the Salamander grand's treble notes leave after the knock under
 them) and the distant pair most, so with every microphone down nothing
 sounds (2.18.0). Each hears it from where it stands: under its own row of
 signs across the lines, so no two microphones' rooms correlate and none in
-the opposite polarity cancels another's; with its own first reflections off the
-room's four walls and ceiling, timed and weighed from its position and its
-pattern and softened above 4.5 kHz by a first-order wall-absorption shelf
-matching the room's decay ratio; its two channels as alike as their spacing
+the opposite polarity cancels another's; with up to 13 first reflections off
+the room (5 primary walls, an overhead stage canopy above Room `0.25`, and 7
+second-order bounces), timed and weighed from its position and its pattern,
+shaped by dual high (`3913 Hz`, ~`3.9 kHz`) and low (`250 Hz`) decay shelves
+plus a `42 Hz` sub-bass clarity shelf; its two channels as alike as their spacing
 makes them in a diffuse field (about 0.855 for grand XY and 0.75 for upright XY,
 alike only in the bass for a spaced pair); and darker inside the case, for the
-close pair and the tube (an estimate). Room is the room's size, the owner's choice
-(2.18.0): it scales the lines and the walls with the decay time, as rooms of
-one shape and one surface do (Sabine), from a small room ringing 0.29 s at
-Room 0 (0.16 s at 5 kHz) through 0.8 s at 0.5 to a hall's 2.2 s at 1
-(1.2 s at 5 kHz). Each line loses the same over a pass at every size, so a
-larger room plays the same echoes further apart, longer and sparser, with
-the same energy: Room does not set the room's level. A size reached while
+close pair and the tube (an estimate). `Room` sets the size and decay time of
+the room (0.34 s at `0`, 0.89 s at `0.5`, 1.08 s at the default `0.6`, and a
+2.33 s concert hall at `1`, leaving the wet level balanced while keeping the
+large hall's echo density full). A size reached while
 the piano sounds glides there, the lines' lengths with it and each wall's
 reflection, its delay and its strength together (2.18.1). The default 0.6
-is a recital room's 1 s, heard in the close pair as a small hint. The
+is a recital room's 1.08 s, heard in the close pair as a small hint. The
 room also hears the case: the knock the blow gives the frame under the top
 strings goes to it directly, through three allpass sections (Schroeder
 1962), as well as through the board and its above-modes radiation (`> 2.6 kHz`),
-where a 4-line Hadamard network gives the scattered high-frequency board field
+where a 4-zone × 4-line (16-line) Hadamard network gives the scattered high-frequency board field
 the decay implied by the soundboard's loss. Width at 0.75 is the pairs' own image and
 0 is mono.
 
 Each microphone hears a mode at the level Rayleigh's integral gives it, and
 the two of a pair hear it in the phase the sound field at a pair gives in
-the mean. The smeared plate's own phases would not do: its modes are exact,
-every second one odd across the board's middle and so exactly out of phase
-at two microphones either side of it, in the bass too, as no ribbed and
-bridged board's are. The cosine of the angle between the two microphones
+the mean. Unlike an idealized unribbed plate where every second mode is symmetric
+and strictly opposite across the board's midline even in the bass, the ribbed,
+asymmetrical FEM board keeps natural inter-microphone phase variation. The cosine of the angle between the two microphones
 is, for the board's own sound, sin(kr)/(kr), with k the wavenumber in air
 and r the most that the two paths from one point of the board can differ
 (the van Cittert–Zernike theorem: a pair close over a wide board hears it
@@ -1637,11 +1640,15 @@ is what the board and the microphones give it.
 | Sympathetic, Duplex | 0 to 1 | How strongly the open strings and the duplex scales answer |
 | Close, XY, Live, Distant, Tube | 0 to 1 | Each microphone's level |
 | Ø (each microphone) | off, on | Its polarity, in the mix and on its own output |
-| Room | 0 to 1 | The size of the room every microphone hears, at its own share: 0.29 s at 0, 0.8 s at 0.5, 2.2 s at 1; 0.6 by default |
+| Room | 0 to 1 | The size of the room every microphone hears, at its own share: 0.34 s at 0, 0.89 s at 0.5, 1.08 s at 0.6 (default), 2.33 s at 1 |
 | Width | 0 to 1 | The stereo image |
 | Practice felt | 0 to 1 | A felt strip between hammers and strings: up to four decades softer |
 | Felt mute | 0 to 1 | Felt laid on every sounding string, held or not (the mod wheel) |
 | A4 tuning | 415 to 466 Hz | Concert pitch |
+| Temperament | eight | Equal, Pythagorean, Just, Meantone 1/4, Werckmeister III, Kirnberger III, Vallotti, or Kellner (Bach), anchored at A4 |
+| Preparation | Off, Bolt, Plucked | Prepared piano modification coupled to the strings |
+| Prep amount | 0 to 1 | Depth of the bolt coupling mass or plectrum pull |
+| Prep position | 0.08 to 0.50 | Placement along the speaking length (`8%` near the bridge to `50%` midpoint) |
 | Mechanics | 0 to 2 | How loud the action plays |
 | Output | 0 to 1 | The output level |
 
@@ -1683,11 +1690,12 @@ end of its travel, once each way.
 
 ### Presets, MIDI and saved state
 
-The thirteen factory presets in `Source/DSP/KeyraPresets.h`, each piano as
+The fifteen factory presets in `Source/DSP/KeyraPresets.h`, each piano as
 built first and then the special versions, set the piano, its
-controls from Hammer to Duplex, the four microphone levels, Room, Width and
-the practice felt;
-Output, Tuning, Mechanics, the mod wheel's mute and the pedals keep their
+controls from Hammer to Duplex, the five microphone levels, Room, Width,
+the practice felt, Preparation, Prep amount and Prep position;
+Output, Tuning, Temperament, Mechanics, microphone polarity switches (`Ø`),
+the mod wheel's mute and the pedals keep their
 values. Notes, pedals and pitch bend (two semitones each way) are dispatched
 at their sample positions. Each MIDI channel owns its keys and pedals. CC1
 controls the felt mute. CC120 silences the whole piano and preserves its
@@ -1695,7 +1703,8 @@ current pitch bend. CC121 resets the sending channel’s controllers and
 recentres the strings if that channel last set their bend. CC123 releases the
 sending channel’s keys and switches. Every
 strike lands a little harder or softer than its velocity, as a player's do.
-The plug-in saves 24 parameters; the piano is not offered for automation. A
+The plug-in saves 34 parameters; Piano (`body`) and `Temperament` are not
+offered for automation. A
 1.x session loads as the Version history describes. The
 [user guide](Docs/guide/user-guide.md) describes every control.
 
@@ -1706,8 +1715,7 @@ meter (the louder channel's RMS over 300 ms, 0 VU at −12 dBFS), playing
 single notes every fourth semitone and eight chords at velocities 70, 90 and
 110 for typical playing. Each piano's output scale puts its default sound's
 typical playing at −9 VU at the default Output; a preset has no level of its
-own, and its microphone levels keep it within 2 dB of that (they read −11.0
-to −8.9 VU). The output stage after it is the portfolio's compressor and
+own, and its microphone levels keep it within 2 dB of −9 VU. The output stage after it is the portfolio's compressor and
 peak limiter with 1.0.0's half-drive response: nothing passes −1.5 dBFS, and
 its 2.5 ms look-ahead is reported to the host.
 
@@ -1922,19 +1930,21 @@ is written independently of it.
   56 Hz stand 5.2 dB over those grands'.
 - **Uneven keys on the close pair.** Two keys lean to one side of the image
   on the Close pair.
-- **The action does not ring the strings.** The recorded action noises play
-  beside the model: a key's or the pedal's knock does not reach the
-  soundboard's model. The pedal's whisper is the felt letting the strings
-  go and holds, under 150 Hz, 25 to 35 dB less than the Salamander's
-  pedal-down takes ring there; its level against the notes rests on the
-  engine's pedal knock, 2.8.0's, not on a measurement of its own.
+- **Action coupling and pedal whisper below 150 Hz.** Physical action
+  mechanics (`triggerKeyDown`, `triggerKeyUp`, `triggerPedal`, and `ActionBurst`
+  in `Source/DSP/PianoModel.cpp`) drive the soundboard rim and near-field air
+  on all five bodies, rather than directly plucking idle strings. The pedal's
+  whisper (`whisper()`) is the felt letting the strings go and holds, under
+  150 Hz, 25 to 35 dB less than the Salamander's pedal-down takes ring there;
+  its level against the notes rests on the engine's pedal knock, not on a
+  measurement of its own.
 - **The microphones are their makers' typical curves.** Each circuit is
   fitted to a published on-axis response and data-sheet distortion, not to
   a measured microphone, and only on axis. The valve cardioid's maker
   publishes no curve: its two presence peaks (2.5 and 3 dB at 5 and 12 kHz)
   and its bass corner are set inside its rated ±3 dB from its brochure's
-  description. The action's noises are in the mix only, not on the
-  microphones' own outputs.
+  description. Every dedicated microphone output carries both strings and
+  physical action mechanics through the same board/air/lid/room path.
 - **The Reason device has five microphones only once its pin advances.**
   Until then it plays 2.14.0's four pairs, without polarity switches or
   their own outputs.
@@ -2005,35 +2015,33 @@ is written independently of it.
   closed 0.4 to 1.6 dB of the model's shortfall there from C3 to C6. The
   bass hammers have not been fitted again with it in. The lengths behind
   the bridge (the duplex scales) are still ideal strings.
-- **CPU.** On a development machine (an Intel Xeon at 2.1 GHz, GCC 13) the
-  eight demos take 6 to 14 % of one core and their heaviest 256-frame
-  blocks 35 to 62 % of the block's time. 2.3.0 read 6 to 13 % and 20 to
-  54 % there, and 5 to 11 % and 12 to 29 % on the CI runner (main build
-  105). Timed one after the other on that machine, 2.9.0 and 2.10.0 both
-  took 7 to 16 %, with heaviest blocks so unsteady there (0.2 to 1.6 of
-  the block for both) that they compare nothing. 2.13.0 reads 7 to 15 %
-  there, its heaviest blocks as unsteady (0.2 to 1.6 of the block); built
-  the way Reason's compiler builds, a dense pedalled phrase takes 33 % of
-  one core, above the portfolio's 10 %. The portfolio's stress phrase,
-  sixteen notes ringing under the pedal, takes 12 to 18 % of one core
-  through the eight demos' presets there (2.13.1) and its heaviest block
-  24 to 29 %; `Keyra.CpuBudget` warns of it and does not fail. Designing the five pianos when the
-  engine is made takes about a fifth of a second there; how long Reason's
-  own maths library takes over it is not measured. There is no Quality
-  setting to lighten it.
+- **CPU.** On the development machine (`3.0.1`, Apple M1 Max, Release ARM64),
+  the eight curated demos take `5.1%` to `8.9%` of one core (`0.051–0.089` of
+  real time) with heaviest 256-frame blocks at `15.5%` to `36.9%`, and the
+  16-note pedal-held stress phrases take `7.6%` to `9.3%` of one core (`24.9%`
+  to `41.0%` worst 256-frame block). On `Keyra.CpuRouting` (`64`-frame
+  callbacks), `48 kHz` and `96 kHz` run within budget (`mean ~0.123–0.225 ms`, `0`
+  missed deadlines at `48 kHz` and on 6-bus `96 kHz`), while `192 kHz` still sees
+  occasional deadline overruns on dense 6-bus chords (`0.366 ms` p99 vs a
+  `0.333 ms` callback budget). `Keyra.CpuBudget` fails above `0.33` of real
+  time and warns where a 256-frame block exceeds `0.10` (10%); there is no
+  Quality setting to lighten it. CI and Reason/DAW targets have their own
+  performance characteristics.
 - **Typical dimensions.** The five pianos are typical of their kinds, not
   one maker's instruments, though from `2.29.0` each has its own 2D
   tapered, ribbed, wing-shaped FEM soundboard, 16-point split bridge,
   felt properties, and winding parameters (`Tools/solve_ribbed_boards.py`),
   with only modes above ~`2.6 kHz` handled by a 4-zone × 4-line spatial FDN
   and near-field taps.
-- **The room** is a small feedback delay network, not a measured hall.
+- **The room** is an algorithmic 32-line `ConcertHall` reverberator, not a
+  measured hall.
 - **1.x sessions do not sound as they did.** They load mapped to the nearest
   piano (Version history).
-- **Host acceptance.** pluginval, clap-validator, auval, Windows, manual DAW
-  workflows and Reason are unverified for the physical model. The Rack
-  Extension adapter's source pins it, and 2.12.0 compiles and links under
-  Reason's SDK; no Rack Extension of it has been built or run in Reason.
+- **Host acceptance.** Automated validation passes in CI on macOS, Linux, and
+  Windows (`pluginval` at strictness `10` for VST3, `clap-validator` for CLAP,
+  and `auval -strict` on macOS for AU). Manual DAW host workflows and the Reason
+  Rack Extension runtime remain unverified (the Rack Extension adapter's
+  source pins Keyra, and compiled/linked under Reason's SDK as of `2.12.0`).
 
 ## Build
 
@@ -2106,13 +2114,14 @@ The research in `Experiments/` is configured on its own:
 Keyra's source is available under the [PolyForm Noncommercial License
 1.0.0](LICENSE), with an additional permission to use official builds for any
 purpose, commercial music included. The piano model holds no recording and no
-table fitted from one note by note; its hammers and losses were set against
-notes of Jon Meyer's "Steinway Grand" for Decent Sampler and of the MAPS
-database's ENSTDkCl upright. The action's noises are numbers fitted from
-Salamander Grand Piano V3 by Alexander Holm under CC BY 3.0 and from the
-Helsinki 1967 Tube-Ribbon Edition by Mikko Patama, whose author permits
-fitting numbers from them provided the recordings are not distributed. JUCE,
-CLAP and the other dependencies keep their own licences.
+table fitted from one note by note; its hammers, strings, and benchmarks were calibrated against
+notes of Jon Meyer's "Steinway Grand" for Decent Sampler, the MAPS
+database's ENSTDkCl upright, Salamander Grand Piano V3 by Alexander Holm under CC BY 3.0, and
+Helsinki 1967 Tube-Ribbon Edition by Mikko Patama (whose author permits
+fitting numbers from them provided the recordings are not distributed; historical
+1.0.0 action fits also used Salamander and Helsinki). JUCE,
+CLAP, and `External/ProtocodusDSP` (including `fdlibm` and Cephes notices) keep
+their own licences.
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) lists them, with the licence
-texts in `ThirdParty/`. The licensed Reason Jukebox SDK is not part of this
+texts in `ThirdParty/` and `External/ProtocodusDSP/`. The licensed Reason Jukebox SDK is not part of this
 repository.

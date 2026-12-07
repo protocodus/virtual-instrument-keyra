@@ -31,7 +31,7 @@ jobs:
           submodules: recursive
           persist-credentials: false
 
-      - name: Build universal plug-in and run every tier
+      - name: Build universal plug-in and run tests
         env:
           BUILD_UNIVERSAL: "ON"
         run: ./scripts/build-macos.sh
@@ -78,6 +78,10 @@ jobs:
           } >> "$GITHUB_ENV"
           state="Developer ID signed, not notarized"
           if [[ -n "$NOTARY_PASSWORD" ]]; then
+            if [[ -z "$NOTARY_APPLE_ID" || -z "$NOTARY_TEAM_ID" ]]; then
+              echo "::error::MACOS_NOTARY_PASSWORD needs MACOS_NOTARY_APPLE_ID and MACOS_NOTARY_TEAM_ID."
+              exit 1
+            fi
             xcrun notarytool store-credentials keyra-notary --apple-id "$NOTARY_APPLE_ID" \
               --team-id "$NOTARY_TEAM_ID" --password "$NOTARY_PASSWORD" --keychain "$keychain"
             {
@@ -160,7 +164,7 @@ jobs:
       - name: Configure and build
         run: |
           cmake -S . -B build-plugin -A x64 -DKEYRA_BUILD_PLUGIN=ON -DBUILD_TESTING=ON "-DCMAKE_EXE_LINKER_FLAGS=/STACK:33554432"
-          cmake --build build-plugin --config Release --parallel
+          cmake --build build-plugin --config Release --parallel 1
 
       - name: Run every tier
         run: ctest --test-dir build-plugin -C Release --output-on-failure
@@ -222,7 +226,7 @@ jobs:
             echo "- Windows x64: not Authenticode-signed."
             echo "- Linux x64: not signed."
             echo
-            echo "Every test tier passed on each platform; the VST3 passed pluginval at strictness 10, the CLAP passed clap-validator and the AU passed auval -strict. The Standalone is built and packaged but checked by none of them."
+            echo "Unit, audio, render and fuzz test tiers passed on every platform (plus perf on Linux and Windows; macOS skips perf in build-macos.sh); the VST3 passed pluginval at strictness 10, the CLAP passed clap-validator and the AU passed auval -strict. The Standalone is built and packaged but checked by none of them."
           } > "$RUNNER_TEMP/notes.md"
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
             --title "Keyra ${GITHUB_REF_NAME#v}" --notes-file "$RUNNER_TEMP/notes.md" -- *
