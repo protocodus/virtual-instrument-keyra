@@ -4,7 +4,7 @@
 // the bridge. The keys, pedals and controls as a front end meets them are in
 // engine_tests.cpp.
 #include "DSP/PianoModel.h"
-#include "DSP/Four.h"
+#include "ProtocodusDSP/Math/Simd.h"
 #include "DSP/KeyVoicing.h"
 #include <algorithm>
 #include <array>
@@ -2062,18 +2062,19 @@ int main(){
           "maximum Mechanics scales strike mechanics +6 dB to +9.5 dB over default");
   }
   {
-    // Commit 1 regressions: Four::flushTiny NaN/Inf parity, airTail block invariance across
+    // Commit 1 regressions: FlushTiny(Float4) NaN/Inf parity, airTail block invariance across
     // off-boundary emissions and second burst, body-fade key-up deferral, and report() bounds.
-    const float tiny=1e-18f;
-    const float above=std::nextafter(tiny,1.f);
+    const float threshold=1e-18f;
+    const float below=std::nextafter(threshold,0.f);
     const float inf=std::numeric_limits<float>::infinity();
     const float qnan=std::numeric_limits<float>::quiet_NaN();
-    const keyra::Four vec=keyra::Four::flushTiny({{tiny,above,-above,qnan}});
-    check(vec[0]==0.f&&vec[1]==above&&vec[2]==-above&&vec[3]==0.f,
-          "Four::flushTiny zeroes sub-threshold and NaN while keeping values above threshold");
-    const keyra::Four vecInf=keyra::Four::flushTiny({{inf,-inf,-tiny,0.f}});
+    using protocodus::dsp::math::Float4;
+    const Float4 vec=protocodus::dsp::math::FlushTiny(Float4::Of(below,threshold,-threshold,qnan));
+    check(vec[0]==0.f&&vec[1]==threshold&&vec[2]==-threshold&&vec[3]==0.f,
+          "FlushTiny(Float4) zeroes sub-threshold and NaN while keeping values at or above threshold");
+    const Float4 vecInf=protocodus::dsp::math::FlushTiny(Float4::Of(inf,-inf,-below,0.f));
     check(std::isinf(vecInf[0])&&vecInf[0]>0.f&&std::isinf(vecInf[1])&&vecInf[1]<0.f&&vecInf[2]==0.f&&vecInf[3]==0.f,
-          "Four::flushTiny preserves +-Inf while zeroing -threshold");
+          "FlushTiny(Float4) preserves +-Inf while zeroing -sub-threshold");
 
     const auto badLow=piano.report(static_cast<Body>(-1),60-21);
     const auto badHigh=piano.report(static_cast<Body>(keyra::model::bodyCount),60-21);
@@ -3688,29 +3689,30 @@ int main(){
             "live soundboard sweep after body switch and pitch automation stay finite and resonant");
     }
 
-    // Commit 28: Four::transpose4 unit + alias safety.
+    // Commit 28: Transpose4x4 unit + alias safety.
     {
-      using keyra::Four;
-      Four r0=Four::make(1.f,2.f,3.f,4.f);
-      Four r1=Four::make(5.f,6.f,7.f,8.f);
-      Four r2=Four::make(9.f,10.f,11.f,12.f);
-      Four r3=Four::make(13.f,14.f,15.f,16.f);
-      Four::transpose4(r0,r1,r2,r3);
+      using protocodus::dsp::math::Float4;
+      using protocodus::dsp::math::Transpose4x4;
+      Float4 r0=Float4::Of(1.f,2.f,3.f,4.f);
+      Float4 r1=Float4::Of(5.f,6.f,7.f,8.f);
+      Float4 r2=Float4::Of(9.f,10.f,11.f,12.f);
+      Float4 r3=Float4::Of(13.f,14.f,15.f,16.f);
+      Transpose4x4(r0,r1,r2,r3);
       check(r0[0]==1.f&&r0[1]==5.f&&r0[2]==9.f&&r0[3]==13.f&&
             r1[0]==2.f&&r1[1]==6.f&&r1[2]==10.f&&r1[3]==14.f&&
             r2[0]==3.f&&r2[1]==7.f&&r2[2]==11.f&&r2[3]==15.f&&
             r3[0]==4.f&&r3[1]==8.f&&r3[2]==12.f&&r3[3]==16.f,
-            "Four::transpose4 transposes 4x4 matrix accurately");
-      Four::transpose4(r0,r1,r2,r3);
+            "Transpose4x4 transposes 4x4 matrix accurately");
+      Transpose4x4(r0,r1,r2,r3);
       check(r0[0]==1.f&&r0[3]==4.f&&r3[0]==13.f&&r3[3]==16.f,
-            "Four::transpose4 double transpose restores original matrix");
-      Four a=Four::make(1.f,2.f,3.f,4.f),c=Four::make(5.f,6.f,7.f,8.f),s=Four::make(1.f,2.f,3.f,4.f);
-      Four::transpose4(a,a,c,c);
-      Four::transpose4(s,s,s,s);
+            "Transpose4x4 double transpose restores original matrix");
+      Float4 a=Float4::Of(1.f,2.f,3.f,4.f),c=Float4::Of(5.f,6.f,7.f,8.f),s=Float4::Of(1.f,2.f,3.f,4.f);
+      Transpose4x4(a,a,c,c);
+      Transpose4x4(s,s,s,s);
       check(a[0]==2.f&&a[1]==2.f&&a[2]==6.f&&a[3]==6.f&&
             c[0]==4.f&&c[1]==4.f&&c[2]==8.f&&c[3]==8.f&&
             s[0]==4.f&&s[1]==4.f&&s[2]==4.f&&s[3]==4.f,
-            "Four::transpose4 handles aliased vector operands cleanly");
+            "Transpose4x4 handles aliased vector operands cleanly");
     }
 
     // Commit 28: Low-SR (11.025 / 16 / 22.05 kHz) hfRing + earlyDiff fallback, wrap past 2048,

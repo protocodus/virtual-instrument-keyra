@@ -22,7 +22,7 @@ endif()
 
 # C is required in addition to C++: JUCE's macOS plug-in wrappers (AU and
 # Standalone) compile C/Objective-C sources with non-Xcode generators too.
-project(Keyra VERSION 3.0.2 LANGUAGES C CXX)
+project(Keyra VERSION 3.0.3 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -68,7 +68,6 @@ set(KEYRA_DSP_HEADERS
     Source/DSP/KeyraPresets.h
     Source/DSP/RibbedBoardData.h
     Source/DSP/ForteOutput.h
-    Source/DSP/Four.h
     Source/DSP/KeyVoicing.h
     Source/DSP/OutputStage.h)
 

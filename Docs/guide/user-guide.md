@@ -42,7 +42,7 @@ follow them.
 | Sympathetic | How strongly the strings whose dampers are off answer the notes you play: held keys, everything under the sustain pedal, and the top keys, which have no dampers. It also sets how loud the strings whisper when the pedal lifts their dampers |
 | Duplex | How strongly the short lengths of string beyond the bridge ring. The upright has none |
 | Mechanics | How loud the action plays: the keys landing and coming back, the dampers falling and the sustain pedal's knocks. Silent at 0%; the default is 40%. Double-click to reset |
-| Output | Master output level. At its default, typical playing reads about −9 VU on Reason's channel meter; the output stage keeps every sample under −1.5 dBFS and delays the sound by 2.5 ms, which the plug-in reports to the host |
+| Output | Master output level. At its default, typical playing reads about −9 VU on Reason's channel meter; the output stage keeps every sample and inter-sample true peak under −1.5 dBFS and delays the sound by 2 ms, which the plug-in reports to the host |
 
 ## The microphones
 

@@ -50,6 +50,10 @@ committed; `Docs/decisions.md` records the verdicts. The
 
 ## Version history
 
+### 3.0.3 — 2026-12-07 — True-peak output stage (`OutputStage<2>`)
+
+- **Output stage (`ForteOutput.h`, `ProtocodusDSP` `v0.25.0`):** replaced the custom 2-block crest guard with `ProtocodusDSP::OutputStage<2>` configured with the shifted `kVuGuard` compressor (`+20 log10(2)` dB threshold at unity gain) and `kTruePeakLimiter` (30 ms hold, 60 ms release, 4× true-peak detector at `−1.5 dBFS`). Total output look-ahead latency drops from `2.5 ms` (`120` samples at `48 kHz`) to `2.0 ms` (`96` samples at `48 kHz`, `88` at `44.1 kHz`), and forte peaks above `−1.5 dBFS` sound tighter/slightly more restrained due to `kTruePeakLimiter`'s hold/release and true-peak limiting rather than the previous per-block crest curve.
+
 ### 3.0.2 — 2026-12-07 — shared `ProtocodusDSP` math, complex, SIMD, and biquad migration
 
 - **Shared `ProtocodusDSP` (`v0.24.0`):** migrated `Source/DSP/` math, complex, SIMD (`Four`/`Two` backed by `Float4`/`Double2`), and biquad design/`BiquadCascade2` filtering onto `ProtocodusDSP`; output differs from `3.0.1` by ULP rounding only (`< 0.006 dB` RMS across all eight demos, with `KeyraLevels --check` passing).
@@ -1719,9 +1723,10 @@ meter (the louder channel's RMS over 300 ms, 0 VU at −12 dBFS), playing
 single notes every fourth semitone and eight chords at velocities 70, 90 and
 110 for typical playing. Each piano's output scale puts its default sound's
 typical playing at −9 VU at the default Output; a preset has no level of its
-own, and its microphone levels keep it within 2 dB of −9 VU. The output stage after it is the portfolio's compressor and
-peak limiter with 1.0.0's half-drive response: nothing passes −1.5 dBFS, and
-its 2.5 ms look-ahead is reported to the host.
+own, and its microphone levels keep it within 2 dB of −9 VU. The output stage after it is the portfolio's `OutputStage<2>` with the shifted
+VU-guard compressor (retaining 1.0.0's half-drive compressor envelope at unity
+gain) and `kTruePeakLimiter`: nothing passes −1.5 dBFS (including inter-sample
+true peaks), and its 2 ms look-ahead is reported to the host.
 
 ### The full physical research
 

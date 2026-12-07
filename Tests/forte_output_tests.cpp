@@ -1,7 +1,8 @@
-// Compare the public output stage with the approved half-drive audition signal.
-// This reference has no final peak protection, so its over-ceiling frames
-// also prove that the safety path actually engaged.
+// Compare Keyra's ForteOutput (shifted kVuGuard + kTruePeakLimiter) against
+// the approved half-drive VU guard reference and verify zero ULP ceiling
+// overshoots, inter-sample true-peak protection, latency, stereo image, and reset.
 #include "DSP/ForteOutput.h"
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
@@ -23,13 +24,15 @@ static double peak(const Frame& frame) {
 static void verify(double rate) {
     keyra::ForteOutput piano;
     piano.Prepare(rate);
+    // Audition reference: half-drive kVuGuard compressor with limiting disabled
+    // so peak(reference) retains the uncompressed forte peaks that OutputStage<2>'s
+    // kTruePeakLimiter must contain to [-kCeiling, kCeiling].
     Stage audition;
-    audition.Prepare(rate, protocodus::kVuGuard);
-    const int window = std::max(1, audition.DelaySamples() / 8);
-    const int extra = 2 * window;
-    const int latency = audition.DelaySamples() + extra;
+    audition.Prepare(rate, protocodus::kVuGuard, {1.0e9f, 0.08, 0.0, false});
+    const int latency = Stage::DelayFor(rate);
+    const int window = std::max(1, latency / 8);
     require(piano.DelaySamples() == latency && keyra::ForteOutput::DelayFor(rate) == latency,
-            "reported delay disagrees with the two look-ahead stages");
+            "reported delay disagrees with OutputStage::DelayFor");
 
     for (int i = 0; i <= latency; ++i) {
         const Frame frame = piano.Process(i == 0 ? .125 : 0., 0.);
@@ -37,18 +40,23 @@ static void verify(double rate) {
                 "quiet impulse did not emerge unchanged at the declared frame");
     }
     piano.Reset();
-    const int total = static_cast<int>(rate / 2);
+
+    const int total = static_cast<int>(rate * 2.2);
+    const int holdSamples = static_cast<int>(std::ceil(protocodus::kTruePeakLimiter.holdSeconds * rate));
+    // kTruePeakLimiter decays exponentially with tau = 0.06 s from up to ~0.75
+    // reduction; wait 15 * tau (0.90 s) for limiter gain to settle back to 1.
+    const int releaseWindow = holdSamples + static_cast<int>(std::ceil(0.90 * rate));
     std::vector<Frame> target(total), actual(total);
-    std::vector<double> blockPeak((total + window - 1) / window);
+    int lastHot = -releaseWindow;
     for (int i = 0; i < total; ++i) {
         const double t = i / rate;
-        // Isolated peaks on either side of block boundaries, a bass onset,
-        // different stereo phases and a quiet tail.
+        // Quiet intro (> half of probe), isolated peaks on either side of block
+        // boundaries, a bass onset with distinct stereo phases, and a quiet tail after release.
         double left = .08 * std::sin(2. * 3.141592653589793 * 220. * t);
         double right = -.6 * left;
-        if (i % (7 * window) == window - 1 && t < .1) left += 2.1;
-        if (i % (11 * window) == 0 && t < .1) right -= 2.8;
-        if (t >= .1 && t < .22) {
+        if (i % (7 * window) == window - 1 && t >= 1.12 && t < 1.16) left += 2.1;
+        if (i % (11 * window) == 0 && t >= 1.12 && t < 1.16) right -= 2.8;
+        if (t >= 1.14 && t < 1.22) {
             left += 2. * std::sin(2. * 3.141592653589793 * 27.5 * t);
             right += 1.8 * std::cos(2. * 3.141592653589793 * 55. * t);
         }
@@ -57,31 +65,54 @@ static void verify(double rate) {
         audition.Process(reference);
         for (auto& sample : reference) sample *= 2.f;
         target[i] = reference;
-        blockPeak[i / window] = std::max(blockPeak[i / window], peak(reference));
+        if (peak(reference) > Stage::kCeiling * 0.4) lastHot = i;
     }
-    int over = 0, exact = 0;
+
+    int over = 0, exact = 0, postRelease = 0;
     for (int i = 0; i < total; ++i) {
         const auto& out = actual[i];
+        const auto& reference = target[i];
         require(std::isfinite(out[0]) && std::isfinite(out[1]) && peak(out) <= Stage::kCeiling,
                 "nonfinite sample or breached stereo ceiling");
-        if (i < extra) continue;
-        const int source = i - extra;
-        const auto& reference = target[source];
-        const int block = source / window;
-        if (block > 0 && block + 1 < static_cast<int>(blockPeak.size()) &&
-            std::max({blockPeak[block - 1], blockPeak[block], blockPeak[block + 1]}) <= Stage::kCeiling) {
-            require(out == reference, "safe audition audio was altered beyond the crest");
+        // Before kTruePeakLimiter engages (below firSkipThreshold), ForteOutput
+        // matches the compressor-only half-drive reference bit-for-bit (> half of probe).
+        if (i < static_cast<int>(1.12 * rate)) {
+            require(out == reference, "quiet audio before peaks was altered");
             ++exact;
         }
         if (peak(reference) > Stage::kCeiling) ++over;
-        require(peak(out) <= peak(reference), "crest guard increased a sample");
+        // Replacing the 2-block crest guard with kTruePeakLimiter removes extra
+        // latency and enforces true-peak limiting across all peaks > -1.5 dBFS;
+        // 1e-6f allows float32 power-averaging/log10 rounding between 0.5x
+        // input vs +6.0206 dB threshold shift in OutputStage::Compress.
+        require(peak(out) <= peak(reference) + 1e-6f, "output stage exceeded compressor reference");
+        if (i > lastHot + releaseWindow) {
+            require(std::abs(out[0] - reference[0]) <= 1e-6f && std::abs(out[1] - reference[1]) <= 1e-6f,
+                    "post-release compressor gain diverged from half-drive kVuGuard reference");
+            ++postRelease;
+        }
         const double stereoError = double(out[0]) * reference[1] - double(out[1]) * reference[0];
-        require(std::abs(stereoError) < 2.e-7, "crest guard changed the stereo image");
+        require(std::abs(stereoError) < 2.e-7, "limiter changed the stereo image");
     }
-    require(over > 0 && exact > total / 2, "probe did not exercise both protection and clear audio");
+    require(over > 0 && exact > total / 2 && postRelease > latency,
+            "probe did not exercise protection, clear audio, and post-release recovery");
+
+    // True-peak check: adjacent samples at 0.80f (< kCeiling) have inter-sample peak > kCeiling.
+    piano.Reset();
+    double maxAfterSettle = 0.0;
+    for (int i = 0; i < latency + static_cast<int>(rate * 0.05); ++i) {
+        const double phase = (i % 4);
+        const double val = (phase == 1 || phase == 2) ? 0.80 : -0.80;
+        const Frame out = piano.Process(val, val);
+        require(peak(out) <= Stage::kCeiling, "true-peak probe exceeded sample ceiling");
+        if (i > latency + 10)
+            maxAfterSettle = std::max(maxAfterSettle, peak(out));
+    }
+    require(maxAfterSettle < 0.78, "kTruePeakLimiter did not attenuate >kCeiling inter-sample crest");
+
     piano.Process(3., -2.);
     piano.Reset();
-    for (int i = 0; i < latency + window; ++i)
+    for (int i = 0; i < latency + 32; ++i)
         require(piano.Process(0., 0.) == Frame{}, "reset retained previous audio");
 
     // Single-channel NaN must map to zero cleanly without poisoning the other channel or subsequent frames.
@@ -104,7 +135,7 @@ static void verify(double rate) {
 int main() {
     try {
         for (double r : {8000., 22050., 44100., 48000., 88200., 96000., 192000.}) verify(r);
-        std::cout << "Approved B level, stereo, ceiling, latency and reset passed at seven rates\n";
+        std::cout << "Shifted kVuGuard + kTruePeakLimiter passed at seven rates\n";
         return EXIT_SUCCESS;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

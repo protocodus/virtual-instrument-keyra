@@ -1,5 +1,8 @@
 #include "PianoModel.h"
-#include "Four.h"
+#if defined(KEYRA_FORCE_SCALAR) && !defined(PROTOCODUSDSP_SCALAR_LANES)
+#define PROTOCODUSDSP_SCALAR_LANES 1
+#endif
+#include "ProtocodusDSP/Math/Simd.h"
 #include "KeyVoicing.h"
 #include "RibbedBoardData.h"
 #include "ProtocodusDSP/Filters/Biquad.h"
@@ -49,6 +52,14 @@ namespace keyra { namespace model {
 namespace {
 namespace math=protocodus::dsp::math;
 namespace filters=protocodus::dsp::filters;
+using math::Float4;
+using math::Double2;
+inline Float4 flushBelow(Float4 x,Float4 thr) noexcept {
+  const math::UInt4 mag=math::BitsOf(x)&0x7fffffffu;
+  const math::UInt4 tMag=math::BitsOf(thr)&0x7fffffffu;
+  const math::Int4 keep=(mag>tMag)&(mag<=math::UInt4::Splat(0x7f800000u));
+  return math::Select(keep,x,Float4::Splat(0.0f));
+}
 using filters::Biquad;
 using filters::Shape;
 constexpr double pi=math::kPi;
@@ -171,7 +182,7 @@ inline double fastExp2(double y) noexcept {
 inline double fastPowPos(double x,double exp) noexcept {
   return x>1e-30?fastExp2(exp*fastLog2Pos(x)):0.;
 }
-inline Two fastLog2Pos2(Two x) noexcept {
+inline Double2 fastLog2Pos2(Double2 x) noexcept {
   std::uint64_t bits[2];
   math::MemCopy(bits,&x,sizeof(bits));
   int e0=static_cast<int>(bits[0]>>52)-1023;
@@ -180,37 +191,37 @@ inline Two fastLog2Pos2(Two x) noexcept {
   std::uint64_t m1=bits[1]&0x000FFFFFFFFFFFFFULL;
   if(m0>=0x0006A09E667F3BCDULL){++e0;m0|=0x3FE0000000000000ULL;}else m0|=0x3FF0000000000000ULL;
   if(m1>=0x0006A09E667F3BCDULL){++e1;m1|=0x3FE0000000000000ULL;}else m1|=0x3FF0000000000000ULL;
-  const Two m=Two::make(math::DoubleFromBits(m0),math::DoubleFromBits(m1));
-  const Two one=Two::all(1.);
-  const Two u=(m-one)/(m+one),u2=u*u;
-  const Two poly=Two::mulAdd(Two::all(0.57671518608320949),u2,Two::all(0.43171769614164396));
-  const Two poly2=Two::mulAdd(Two::all(0.96179883880138539),u2,poly);
-  const Two poly3=Two::mulAdd(Two::all(2.8853900798033369),u2,poly2);
-  return Two::mulAdd(Two::make(static_cast<double>(e0),static_cast<double>(e1)),u,poly3);
+  const Double2 m=Double2::Of(math::DoubleFromBits(m0),math::DoubleFromBits(m1));
+  const Double2 one=Double2::Splat(1.);
+  const Double2 u=(m-one)/(m+one),u2=u*u;
+  const Double2 poly=math::MulAdd(Double2::Splat(0.57671518608320949),u2,Double2::Splat(0.43171769614164396));
+  const Double2 poly2=math::MulAdd(Double2::Splat(0.96179883880138539),u2,poly);
+  const Double2 poly3=math::MulAdd(Double2::Splat(2.8853900798033369),u2,poly2);
+  return math::MulAdd(Double2::Of(static_cast<double>(e0),static_cast<double>(e1)),u,poly3);
 }
-inline Two fastExp2_2(Two y) noexcept {
+inline Double2 fastExp2_2(Double2 y) noexcept {
   const bool z0=!(y[0]>-1022.),z1=!(y[1]>-1022.);
   const double y0=z0?-1022.:(y[0]>=1023.?1023.:y[0]);
   const double y1=z1?-1022.:(y[1]>=1023.?1023.:y[1]);
-  const Two yc=Two::make(y0,y1),magic=Two::all(6755399441055744.);
-  const Two rounded=(yc+magic)-magic,f=yc-rounded;
+  const Double2 yc=Double2::Of(y0,y1),magic=Double2::Splat(6755399441055744.);
+  const Double2 rounded=(yc+magic)-magic,f=yc-rounded;
   const std::int64_t k0=static_cast<std::int64_t>(rounded[0]);
   const std::int64_t k1=static_cast<std::int64_t>(rounded[1]);
-  const Two scale=Two::make(z0?0.:math::DoubleFromBits(static_cast<std::uint64_t>(k0+1023)<<52),
+  const Double2 scale=Double2::Of(z0?0.:math::DoubleFromBits(static_cast<std::uint64_t>(k0+1023)<<52),
                             z1?0.:math::DoubleFromBits(static_cast<std::uint64_t>(k1+1023)<<52));
-  const Two p=Two::mulAdd(Two::all(1.0000000000000002),f,
-              Two::mulAdd(Two::all(0.69314720670283336),f,
-              Two::mulAdd(Two::all(0.2402265092228959),f,
-              Two::mulAdd(Two::all(0.055503272266699183),f,
-              Two::mulAdd(Two::all(0.0096180566784577273),f,
-              Two::mulAdd(Two::all(0.0013400428177711935),f,Two::all(0.00015461444721026165)))))));
+  const Double2 p=math::MulAdd(Double2::Splat(1.0000000000000002),f,
+              math::MulAdd(Double2::Splat(0.69314720670283336),f,
+              math::MulAdd(Double2::Splat(0.2402265092228959),f,
+              math::MulAdd(Double2::Splat(0.055503272266699183),f,
+              math::MulAdd(Double2::Splat(0.0096180566784577273),f,
+              math::MulAdd(Double2::Splat(0.0013400428177711935),f,Double2::Splat(0.00015461444721026165)))))));
   return p*scale;
 }
-inline Two fastPowPos2(double x0,double x1,double exp) noexcept {
+inline Double2 fastPowPos2(double x0,double x1,double exp) noexcept {
   const bool ok0=x0>1e-30,ok1=x1>1e-30;
-  if(!ok0&&!ok1)return Two::all(0.);
-  const Two r=fastExp2_2(Two::all(exp)*fastLog2Pos2(Two::make(ok0?x0:1.,ok1?x1:1.)));
-  return Two::make(ok0?r[0]:0.,ok1?r[1]:0.);
+  if(!ok0&&!ok1)return Double2::Splat(0.);
+  const Double2 r=fastExp2_2(Double2::Splat(exp)*fastLog2Pos2(Double2::Of(ok0?x0:1.,ok1?x1:1.)));
+  return Double2::Of(ok0?r[0]:0.,ok1?r[1]:0.);
 }
 // cos and sin of an angle in radians via FastMath::SinCos (0.8 ulp across all
 // angles, keeping unit-circle length without renormalization); every partial
@@ -1143,17 +1154,17 @@ void designBoard(Tables& t,int body){
       const double w=2*pi*binHertz(bin);
       const double* aRe=ansRe[bin],*aIm=ansIm[bin];
       for(int ch=0;ch<chCount;++ch){
-        Two HRe[points/2]{},HIm[points/2]{};
+        Double2 HRe[points/2]{},HIm[points/2]{};
         const double* c0=c[ch][0],*zr=zRe[ch];
         for(int k=0;k<t.modes;++k){
           const double zIm=c0[k]*w;
           const double heardRe=zr[k]*aRe[k]-zIm*aIm[k],heardIm=zr[k]*aIm[k]+zIm*aRe[k];
-          const Two hR=Two::all(heardRe),hI=Two::all(heardIm);
+          const Double2 hR=Double2::Splat(heardRe),hI=Double2::Splat(heardIm);
           const double* mk=modeInT[k];
           for(int p=0;p<points/2;++p){
-            const Two mv=Two::at(mk+2*p);
-            HRe[p]=Two::mulAdd(HRe[p],mv,hR);
-            HIm[p]=Two::mulAdd(HIm[p],mv,hI);
+            const Double2 mv=Double2::Load(mk+2*p);
+            HRe[p]=math::MulAdd(HRe[p],mv,hR);
+            HIm[p]=math::MulAdd(HIm[p],mv,hI);
           }
         }
         double binPow=0;
@@ -1474,19 +1485,19 @@ struct BiquadState {
 // than being duplicated across every Radiation path, and hot loops flush at
 // chunk boundaries (Radiation::flushTiny / boundary) instead of per sample.
 struct BiquadCoeffsTwo {
-  Two b0,b1,b2,a1,a2;
+  Double2 b0,b1,b2,a1,a2;
   explicit BiquadCoeffsTwo(const BiquadCoeffs& c) noexcept
-    :b0(Two::all(c.b0)),b1(Two::all(c.b1)),b2(Two::all(c.b2)),a1(Two::all(c.a1)),a2(Two::all(c.a2)){}
+    :b0(Double2::Splat(c.b0)),b1(Double2::Splat(c.b1)),b2(Double2::Splat(c.b2)),a1(Double2::Splat(c.a1)),a2(Double2::Splat(c.a2)){}
   BiquadCoeffsTwo(const Biquad& a,const Biquad& b) noexcept
-    :b0(Two::make(a.b0,b.b0)),b1(Two::make(a.b1,b.b1)),b2(Two::make(a.b2,b.b2)),a1(Two::make(a.a1,b.a1)),a2(Two::make(a.a2,b.a2)){}
+    :b0(Double2::Of(a.b0,b.b0)),b1(Double2::Of(a.b1,b.b1)),b2(Double2::Of(a.b2,b.b2)),a1(Double2::Of(a.a1,b.a1)),a2(Double2::Of(a.a2,b.a2)){}
 };
 struct BiquadStateTwo {
-  Two z1,z2;
+  Double2 z1,z2;
   static BiquadStateTwo pack(const BiquadState& a,const BiquadState& b) noexcept {
-    return {Two::make(a.z1,b.z1),Two::make(a.z2,b.z2)};
+    return {Double2::Of(a.z1,b.z1),Double2::Of(a.z2,b.z2)};
   }
   static BiquadStateTwo pack(const Biquad& a,const Biquad& b) noexcept {
-    return {Two::make(a.z1,b.z1),Two::make(a.z2,b.z2)};
+    return {Double2::Of(a.z1,b.z1),Double2::Of(a.z2,b.z2)};
   }
   void unpack(BiquadState& a,BiquadState& b) const noexcept {
     a.z1=z1[0];a.z2=z2[0];b.z1=z1[1];b.z2=z2[1];
@@ -1501,10 +1512,10 @@ inline double runBiquad(Biquad& f,double x) noexcept {
 inline double runBiquad(const BiquadCoeffs& c,BiquadState& s,double x) noexcept {
   const double y=c.b0*x+s.z1;s.z1=c.b1*x-c.a1*y+s.z2;s.z2=c.b2*x-c.a2*y;return y;
 }
-KEYRA_FORCE_INLINE Two runBiquadTwo(const BiquadCoeffsTwo& c,BiquadStateTwo& s,Two x) noexcept {
-  const Two y=Two::mulAdd(s.z1,c.b0,x);
-  s.z1=Two::mulSub(Two::mulAdd(s.z2,c.b1,x),c.a1,y);
-  s.z2=Two::mulSub(c.b2*x,c.a2,y);
+KEYRA_FORCE_INLINE Double2 runBiquadTwo(const BiquadCoeffsTwo& c,BiquadStateTwo& s,Double2 x) noexcept {
+  const Double2 y=math::MulAdd(s.z1,c.b0,x);
+  s.z1=math::MulSub(math::MulAdd(s.z2,c.b1,x),c.a1,y);
+  s.z2=math::MulSub(c.b2*x,c.a2,y);
   return y;
 }
 // A microphone's own circuit after what its capsule hears, one a channel.
@@ -1619,16 +1630,16 @@ struct Piano::Impl {
   std::uint32_t wooshRng=0x243f6a88u;
   // A chunk's open strings, four keys abreast: a lane for each key, a row for
   // each mode, so that a key's pulls add up without crossing lanes.
-  struct OpenState {Four re,im;};
-  struct OpenCoeff {Four turnRe,turnIm,backRatio,lagInRe,lagInIm;};
+  struct OpenState {Float4 re,im;};
+  struct OpenCoeff {Float4 turnRe,turnIm,backRatio,lagInRe,lagInIm;};
   static_assert(sizeof(OpenCoeff)==80&&alignof(OpenCoeff)==4,"OpenCoeff layout");
-  struct OpenRowEnd {Four re,im;};
+  struct OpenRowEnd {Float4 re,im;};
   struct BankGroup {int laneKey[4]{-1,-1,-1,-1};int lanes=0,rows=0,row=0,speakRows=0;bool upper=false,hasDuplex=false,duplexRows=false,allDuplex=false;};
   static constexpr int openGroups=(keyCount+3)/4+1,openRowsMost=openGroups*(bankSlots+bankUpperSlots);
   OpenState openStates[openRowsMost]{};
   OpenCoeff openCoeffs[openRowsMost]{};
   OpenRowEnd openRowEnd[openRowsMost]{};
-  Four openFlushMin[openRowsMost]{};
+  Float4 openFlushMin[openRowsMost]{};
   BankGroup bankGroups[openGroups]{};
   int bankGroupCount=0,bankRowCount=0;
   int keyBankGroup[keyCount]{},keyBankLane[keyCount]{};
@@ -1962,7 +1973,7 @@ struct Piano::Impl {
   int attackFrames=0;
   float spreadLine[roomSpreads][spreadSize]{};
   int spreadDelay[roomSpreads]{};
-  Four rimModalIn[maxModes/8][2][chunk]{};
+  Float4 rimModalIn[maxModes/8][2][chunk]{};
   float casePulse[points+1]{},caseLow[points+1]{},caseLowPole=0;
   int catchIn[keyCount]{},catches=0;  // samples until a key's hammer is caught (-1: none), and how many wait
   float catchPush[keyCount]{};        // newtons for one sample
@@ -2112,14 +2123,14 @@ struct Piano::Impl {
     const int n=v.sounding,s0=twoPoleStart0(v);
     const int across=std::min(n,v.across),sa=twoPoleStartAcross(v,across);
     const auto enterRange=[&](int o,int k0,int k1) noexcept {
-      const Four half=Four::all(.5f);
+      const Float4 half=Float4::Splat(.5f);
       int k=k0;
       for(;k+4<=k1;k+=4){
-        const Four ti=o==0?(Four::at(v.turnIm+k)-Four::at(v.couplingIm+k)):Four::at(v.turnIm+o+k);
-        const Four br=Four::at(v.bridge+k);
-        const Four re=Four::at(motion.re+o+k),im=Four::at(motion.im+o+k);
-        (br*Four::mulAdd(ti*re,half*Four::at(v.a1+o+k),im)).to(motion.re+o+k);
-        (br*im).to(motion.im+o+k);
+        const Float4 ti=o==0?(Float4::Load(v.turnIm+k)-Float4::Load(v.couplingIm+k)):Float4::Load(v.turnIm+o+k);
+        const Float4 br=Float4::Load(v.bridge+k);
+        const Float4 re=Float4::Load(motion.re+o+k),im=Float4::Load(motion.im+o+k);
+        (br*math::MulAdd(ti*re,half*Float4::Load(v.a1+o+k),im)).Store(motion.re+o+k);
+        (br*im).Store(motion.im+o+k);
       }
       for(;k<k1;++k){
         const float ti=o==0?v.turnIm[k]-v.couplingIm[k]:v.turnIm[o+k];
@@ -2137,17 +2148,17 @@ struct Piano::Impl {
     const int n=v.sounding,s0=twoPoleStart0(v);
     const int across=std::min(n,v.across),sa=twoPoleStartAcross(v,across);
     const auto exitRange=[&](int o,int k0,int k1) noexcept {
-      const Four one=Four::all(1.f),half=Four::all(.5f);
+      const Float4 one=Float4::Splat(1.f),half=Float4::Splat(.5f);
       int k=k0;
       for(;k+4<=k1;k+=4){
-        const Four br=Four::at(v.bridge+k);
-        const Four ti=o==0?(Four::at(v.turnIm+k)-Four::at(v.couplingIm+k)):Four::at(v.turnIm+o+k);
+        const Float4 br=Float4::Load(v.bridge+k);
+        const Float4 ti=o==0?(Float4::Load(v.turnIm+k)-Float4::Load(v.couplingIm+k)):Float4::Load(v.turnIm+o+k);
         if(fastAbsf(br[0])>1e-12f&&fastAbsf(br[1])>1e-12f&&fastAbsf(br[2])>1e-12f&&fastAbsf(br[3])>1e-12f
            &&fastAbsf(ti[0])>1e-12f&&fastAbsf(ti[1])>1e-12f&&fastAbsf(ti[2])>1e-12f&&fastAbsf(ti[3])>1e-12f){
-          const Four invBr=one/br;
-          const Four im=Four::at(motion.im+o+k)*invBr,reNext=Four::at(motion.re+o+k)*invBr;
-          im.to(motion.im+o+k);
-          ((reNext-half*Four::at(v.a1+o+k)*im)/ti).to(motion.re+o+k);
+          const Float4 invBr=one/br;
+          const Float4 im=Float4::Load(motion.im+o+k)*invBr,reNext=Float4::Load(motion.re+o+k)*invBr;
+          im.Store(motion.im+o+k);
+          ((reNext-half*Float4::Load(v.a1+o+k)*im)/ti).Store(motion.re+o+k);
         }else{
           for(int j=k;j<k+4;++j){
             const float brj=v.bridge[j],invBr=fastAbsf(brj)>1e-12f?1.f/brj:0.f;
@@ -2219,11 +2230,11 @@ struct Piano::Impl {
     else if(d>=1.f)gVert=v.damped;
     else{
       float dCore=0.f,dSpan=0.f;damperEngageTerms(d,dCore,dSpan);
-      const Four vCore=Four::all(dCore),vSpan=Four::all(dSpan);
+      const Float4 vCore=Float4::Splat(dCore),vSpan=Float4::Splat(dSpan);
       int k=0;
       for(;k+4<=nVert;k+=4){
-        const Four op=Four::at(v.open+k),dm=Four::at(v.damped+k);
-        Four::mulAdd(op,dm-op,Four::mulAdd(vCore,vSpan,Four::at(v.napWeight+k))).to(gVertBuf+k);
+        const Float4 op=Float4::Load(v.open+k),dm=Float4::Load(v.damped+k);
+        math::MulAdd(op,dm-op,math::MulAdd(vCore,vSpan,Float4::Load(v.napWeight+k))).Store(gVertBuf+k);
       }
       for(;k<nVert;++k)gVertBuf[k]=v.open[k]+(v.damped[k]-v.open[k])*(dCore+dSpan*v.napWeight[k]);
       gVert=gVertBuf;
@@ -2235,11 +2246,11 @@ struct Piano::Impl {
       if(dA>=1.f)gAcross=v.damped;
       else{
         float aCore=0.f,aSpan=0.f;damperEngageTerms(dA,aCore,aSpan);
-        const Four vCore=Four::all(aCore),vSpan=Four::all(aSpan);
+        const Float4 vCore=Float4::Splat(aCore),vSpan=Float4::Splat(aSpan);
         int k=0;
         for(;k+4<=nAcross;k+=4){
-          const Four op=Four::at(v.open+k),dm=Four::at(v.damped+k);
-          Four::mulAdd(op,dm-op,Four::mulAdd(vCore,vSpan,Four::at(v.napWeight+k))).to(gAcrossBuf+k);
+          const Float4 op=Float4::Load(v.open+k),dm=Float4::Load(v.damped+k);
+          math::MulAdd(op,dm-op,math::MulAdd(vCore,vSpan,Float4::Load(v.napWeight+k))).Store(gAcrossBuf+k);
         }
         for(;k<nAcross;++k)gAcrossBuf[k]=v.open[k]+(v.damped[k]-v.open[k])*(aCore+aSpan*v.napWeight[k]);
         gAcross=gAcrossBuf;
@@ -2247,9 +2258,9 @@ struct Piano::Impl {
     }
     const bool hasGlide=v.glide!=0.f;
     if(hasGlide){
-      const Four vGlide=Four::all(v.glide);
+      const Float4 vGlide=Float4::Splat(v.glide);
       int k=0;
-      for(;k+4<=nVert;k+=4)(vGlide*Four::at(v.lift+k)).to(liftBuf+k);
+      for(;k+4<=nVert;k+=4)(vGlide*Float4::Load(v.lift+k)).Store(liftBuf+k);
       for(;k<nVert;++k)liftBuf[k]=v.glide*v.lift[k];
     }
     const auto fillPlane=[&](auto hasGlideTag,auto computeTwoPoleTag,auto hasSelfTag,auto plane0Tag,
@@ -2258,33 +2269,33 @@ struct Piano::Impl {
       constexpr bool doTwoPole=decltype(computeTwoPoleTag)::value;
       constexpr bool useSelf=decltype(hasSelfTag)::value;
       constexpr bool isPlane0=decltype(plane0Tag)::value;
-      [[maybe_unused]] const Four vSelf=Four::all(selfScale),vTwo=Four::all(2.f);
+      [[maybe_unused]] const Float4 vSelf=Float4::Splat(selfScale),vTwo=Float4::Splat(2.f);
       int k=k0;
       for(;k+4<=k1;k+=4){
-        const Four cs=Four::at(v.cosine+o+k),sn=Four::at(v.sine+o+k),g=Four::at(gArr+k);
-        Four tr,ti;
+        const Float4 cs=Float4::Load(v.cosine+o+k),sn=Float4::Load(v.sine+o+k),g=Float4::Load(gArr+k);
+        Float4 tr,ti;
         if constexpr(useSelf){
-          const Four cRe=vSelf*Four::at(v.couplingRe+k),cIm=vSelf*Four::at(v.couplingIm+k);
+          const Float4 cRe=vSelf*Float4::Load(v.couplingRe+k),cIm=vSelf*Float4::Load(v.couplingIm+k);
           if constexpr(useGlide){
-            const Four lft=Four::at(liftBuf+k);
-            tr=Four::mulAdd(Four::all(0.f)-cRe,Four::mulSub(cs,lft,sn),g);
-            ti=Four::mulAdd(Four::all(0.f)-cIm,Four::mulAdd(sn,lft,cs),g);
+            const Float4 lft=Float4::Load(liftBuf+k);
+            tr=math::MulAdd(Float4::Splat(0.f)-cRe,math::MulSub(cs,lft,sn),g);
+            ti=math::MulAdd(Float4::Splat(0.f)-cIm,math::MulAdd(sn,lft,cs),g);
           }else{
-            tr=Four::mulAdd(Four::all(0.f)-cRe,cs,g);
-            ti=Four::mulAdd(Four::all(0.f)-cIm,sn,g);
+            tr=math::MulAdd(Float4::Splat(0.f)-cRe,cs,g);
+            ti=math::MulAdd(Float4::Splat(0.f)-cIm,sn,g);
           }
         }else if constexpr(useGlide){
-          const Four lft=Four::at(liftBuf+k);
-          tr=Four::mulSub(cs,lft,sn)*g;ti=Four::mulAdd(sn,lft,cs)*g;
+          const Float4 lft=Float4::Load(liftBuf+k);
+          tr=math::MulSub(cs,lft,sn)*g;ti=math::MulAdd(sn,lft,cs)*g;
         }else{
           tr=cs*g;ti=sn*g;
         }
-        tr.to(v.turnRe+o+k);ti.to(v.turnIm+o+k);
+        tr.Store(v.turnRe+o+k);ti.Store(v.turnIm+o+k);
         if constexpr(doTwoPole){
-          const Four etr=isPlane0?(tr-Four::at(v.couplingRe+k)):tr;
-          const Four eti=isPlane0?(ti-Four::at(v.couplingIm+k)):ti;
-          (vTwo*etr).to(v.a1+o+k);
-          (Four::all(0.f)-Four::mulAdd(etr*etr,eti,eti)).to(v.a2+o+k);
+          const Float4 etr=isPlane0?(tr-Float4::Load(v.couplingRe+k)):tr;
+          const Float4 eti=isPlane0?(ti-Float4::Load(v.couplingIm+k)):ti;
+          (vTwo*etr).Store(v.a1+o+k);
+          (Float4::Splat(0.f)-math::MulAdd(etr*etr,eti,eti)).Store(v.a2+o+k);
         }
       }
       for(;k<k1;++k){
@@ -2502,7 +2513,7 @@ struct Piano::Impl {
       // Dampers hold a partial the less the nearer one of its nodes lies to
       // the felt, averaged across the damper's physical width along the string.
       const double felt=key.damperFelt[k];
-      const Two decays{math::Exp2(Two::make(loss*negLog2eInvSr,(loss+key.damper*felt)*negLog2eInvSr).vec)};
+      const Double2 decays=math::Exp2(Double2::Of(loss*negLog2eInvSr,(loss+key.damper*felt)*negLog2eInvSr));
       v.open[k]=static_cast<float>(decays[0]);
       v.damped[k]=static_cast<float>(decays[1]);
       // The string's pull on the bridge is its tension times its slope
@@ -2527,7 +2538,7 @@ struct Piano::Impl {
     }
     for(int k=0;k<count;k+=2){
       const double h0=f0*key.ratio[k],h1=(k+1<count)?f0*key.ratio[k+1]:h0;
-      const Two nw=Two::all(1.)-Two{math::Exp2(Two::make(h0*negLog2eInvNap,h1*negLog2eInvNap).vec)};
+      const Double2 nw=Double2::Splat(1.)-math::Exp2(Double2::Of(h0*negLog2eInvNap,h1*negLog2eInvNap));
       v.napWeight[k]=static_cast<float>(nw[0]);
       if(k+1<count)v.napWeight[k+1]=static_cast<float>(nw[1]);
     }
@@ -2890,44 +2901,44 @@ struct Piano::Impl {
       for(int sub=0;sub<substeps;++sub){
         const auto rotateAndSum1=[&](auto hasForceTag,float* r,float* im,const float* tr,const float* ti,int k0,int k1,float pf) noexcept {
           constexpr bool hasForce=decltype(hasForceTag)::value;
-          [[maybe_unused]] const Four fv=Four::all(pf);
-          Four low=Four::all(0),high=Four::all(0);
+          [[maybe_unused]] const Float4 fv=Float4::Splat(pf);
+          Float4 low=Float4::Splat(0),high=Float4::Splat(0);
           int k=k0;
           for(;k+8<=k1;k+=8){
             {
-              Four ra=Four::at(r+k),ia=Four::at(im+k);
-              const Four tra=Four::at(tr+k),tia=Four::at(ti+k);
+              Float4 ra=Float4::Load(r+k),ia=Float4::Load(im+k);
+              const Float4 tra=Float4::Load(tr+k),tia=Float4::Load(ti+k);
               if constexpr(hasForce){
-                const Four d=Four::at(c.drive+k)*fv;
-                ra=Four::mulAdd(ra,tra,d);ia=Four::mulAdd(ia,tia,d);
+                const Float4 d=Float4::Load(c.drive+k)*fv;
+                ra=math::MulAdd(ra,tra,d);ia=math::MulAdd(ia,tia,d);
               }
-              const Four nr=Four::mulSub(tra*ra,tia,ia),ni=Four::mulAdd(tra*ia,tia,ra);
-              nr.to(r+k);ni.to(im+k);
-              low=Four::mulAdd(low,Four::at(c.shape+k),ni);
+              const Float4 nr=math::MulSub(tra*ra,tia,ia),ni=math::MulAdd(tra*ia,tia,ra);
+              nr.Store(r+k);ni.Store(im+k);
+              low=math::MulAdd(low,Float4::Load(c.shape+k),ni);
             }
             {
-              Four rb=Four::at(r+k+4),ib=Four::at(im+k+4);
-              const Four trb=Four::at(tr+k+4),tib=Four::at(ti+k+4);
+              Float4 rb=Float4::Load(r+k+4),ib=Float4::Load(im+k+4);
+              const Float4 trb=Float4::Load(tr+k+4),tib=Float4::Load(ti+k+4);
               if constexpr(hasForce){
-                const Four d=Four::at(c.drive+k+4)*fv;
-                rb=Four::mulAdd(rb,trb,d);ib=Four::mulAdd(ib,tib,d);
+                const Float4 d=Float4::Load(c.drive+k+4)*fv;
+                rb=math::MulAdd(rb,trb,d);ib=math::MulAdd(ib,tib,d);
               }
-              const Four nr=Four::mulSub(trb*rb,tib,ib),ni=Four::mulAdd(trb*ib,tib,rb);
-              nr.to(r+k+4);ni.to(im+k+4);
-              high=Four::mulAdd(high,Four::at(c.shape+k+4),ni);
+              const Float4 nr=math::MulSub(trb*rb,tib,ib),ni=math::MulAdd(trb*ib,tib,rb);
+              nr.Store(r+k+4);ni.Store(im+k+4);
+              high=math::MulAdd(high,Float4::Load(c.shape+k+4),ni);
             }
           }
           float rest=0;
           if(k+4<=k1){
-            Four ra=Four::at(r+k),ia=Four::at(im+k);
-            const Four tra=Four::at(tr+k),tia=Four::at(ti+k);
+            Float4 ra=Float4::Load(r+k),ia=Float4::Load(im+k);
+            const Float4 tra=Float4::Load(tr+k),tia=Float4::Load(ti+k);
             if constexpr(hasForce){
-              const Four d=Four::at(c.drive+k)*fv;
-              ra=Four::mulAdd(ra,tra,d);ia=Four::mulAdd(ia,tia,d);
+              const Float4 d=Float4::Load(c.drive+k)*fv;
+              ra=math::MulAdd(ra,tra,d);ia=math::MulAdd(ia,tia,d);
             }
-            const Four nr=Four::mulSub(tra*ra,tia,ia),ni=Four::mulAdd(tra*ia,tia,ra);
-            nr.to(r+k);ni.to(im+k);
-            const Four pr=Four::at(c.shape+k)*ni;
+            const Float4 nr=math::MulSub(tra*ra,tia,ia),ni=math::MulAdd(tra*ia,tia,ra);
+            nr.Store(r+k);ni.Store(im+k);
+            const Float4 pr=Float4::Load(c.shape+k)*ni;
             rest+=(pr[0]+pr[1])+(pr[2]+pr[3]);
             k+=4;
           }
@@ -2947,21 +2958,21 @@ struct Piano::Impl {
         if(sCount==3&&apart>0){
           const auto runS3=[&](auto hasForceTag) noexcept {
             constexpr bool hasForce=decltype(hasForceTag)::value;
-            const Four pf0=Four::all(c.pendingForce[0]),pf1=Four::all(c.pendingForce[1]),pf2=Four::all(c.pendingForce[2]);
-            Four low0=Four::all(0),high0=Four::all(0),low1=Four::all(0),high1=Four::all(0),low2=Four::all(0),high2=Four::all(0);
-            const auto step3=[&](int idx,Four& a0,Four& a1,Four& a2) noexcept {
-              const Four sh=Four::at(c.shape+idx);
-              [[maybe_unused]] const Four drv=hasForce?Four::at(c.drive+idx):Four::all(0.f);
-              const auto one=[&](int j,Four pf,Four& acc) noexcept {
-                Four r=Four::at(c.reS[j]+idx),im=Four::at(c.imS[j]+idx);
-                const Four tr=Four::at(c.turnReS[j]+idx),ti=Four::at(c.turnImS[j]+idx);
+            const Float4 pf0=Float4::Splat(c.pendingForce[0]),pf1=Float4::Splat(c.pendingForce[1]),pf2=Float4::Splat(c.pendingForce[2]);
+            Float4 low0=Float4::Splat(0),high0=Float4::Splat(0),low1=Float4::Splat(0),high1=Float4::Splat(0),low2=Float4::Splat(0),high2=Float4::Splat(0);
+            const auto step3=[&](int idx,Float4& a0,Float4& a1,Float4& a2) noexcept {
+              const Float4 sh=Float4::Load(c.shape+idx);
+              [[maybe_unused]] const Float4 drv=hasForce?Float4::Load(c.drive+idx):Float4::Splat(0.f);
+              const auto one=[&](int j,Float4 pf,Float4& acc) noexcept {
+                Float4 r=Float4::Load(c.reS[j]+idx),im=Float4::Load(c.imS[j]+idx);
+                const Float4 tr=Float4::Load(c.turnReS[j]+idx),ti=Float4::Load(c.turnImS[j]+idx);
                 if constexpr(hasForce){
-                  const Four d=drv*pf;
-                  r=Four::mulAdd(r,tr,d);im=Four::mulAdd(im,ti,d);
+                  const Float4 d=drv*pf;
+                  r=math::MulAdd(r,tr,d);im=math::MulAdd(im,ti,d);
                 }
-                const Four nr=Four::mulSub(tr*r,ti,im),ni=Four::mulAdd(tr*im,ti,r);
-                nr.to(c.reS[j]+idx);ni.to(c.imS[j]+idx);
-                acc=Four::mulAdd(acc,sh,ni);
+                const Float4 nr=math::MulSub(tr*r,ti,im),ni=math::MulAdd(tr*im,ti,r);
+                nr.Store(c.reS[j]+idx);ni.Store(c.imS[j]+idx);
+                acc=math::MulAdd(acc,sh,ni);
               };
               one(0,pf0,a0);one(1,pf1,a1);one(2,pf2,a2);
             };
@@ -2975,21 +2986,21 @@ struct Piano::Impl {
         }else if(sCount==2&&apart>0){
           const auto runS2=[&](auto hasForceTag) noexcept {
             constexpr bool hasForce=decltype(hasForceTag)::value;
-            const Four pf0=Four::all(c.pendingForce[0]),pf1=Four::all(c.pendingForce[1]);
-            Four low0=Four::all(0),high0=Four::all(0),low1=Four::all(0),high1=Four::all(0);
-            const auto step2=[&](int idx,Four& a0,Four& a1) noexcept {
-              const Four sh=Four::at(c.shape+idx);
-              [[maybe_unused]] const Four drv=hasForce?Four::at(c.drive+idx):Four::all(0.f);
-              const auto one=[&](int j,Four pf,Four& acc) noexcept {
-                Four r=Four::at(c.reS[j]+idx),im=Four::at(c.imS[j]+idx);
-                const Four tr=Four::at(c.turnReS[j]+idx),ti=Four::at(c.turnImS[j]+idx);
+            const Float4 pf0=Float4::Splat(c.pendingForce[0]),pf1=Float4::Splat(c.pendingForce[1]);
+            Float4 low0=Float4::Splat(0),high0=Float4::Splat(0),low1=Float4::Splat(0),high1=Float4::Splat(0);
+            const auto step2=[&](int idx,Float4& a0,Float4& a1) noexcept {
+              const Float4 sh=Float4::Load(c.shape+idx);
+              [[maybe_unused]] const Float4 drv=hasForce?Float4::Load(c.drive+idx):Float4::Splat(0.f);
+              const auto one=[&](int j,Float4 pf,Float4& acc) noexcept {
+                Float4 r=Float4::Load(c.reS[j]+idx),im=Float4::Load(c.imS[j]+idx);
+                const Float4 tr=Float4::Load(c.turnReS[j]+idx),ti=Float4::Load(c.turnImS[j]+idx);
                 if constexpr(hasForce){
-                  const Four d=drv*pf;
-                  r=Four::mulAdd(r,tr,d);im=Four::mulAdd(im,ti,d);
+                  const Float4 d=drv*pf;
+                  r=math::MulAdd(r,tr,d);im=math::MulAdd(im,ti,d);
                 }
-                const Four nr=Four::mulSub(tr*r,ti,im),ni=Four::mulAdd(tr*im,ti,r);
-                nr.to(c.reS[j]+idx);ni.to(c.imS[j]+idx);
-                acc=Four::mulAdd(acc,sh,ni);
+                const Float4 nr=math::MulSub(tr*r,ti,im),ni=math::MulAdd(tr*im,ti,r);
+                nr.Store(c.reS[j]+idx);ni.Store(c.imS[j]+idx);
+                acc=math::MulAdd(acc,sh,ni);
               };
               one(0,pf0,a0);one(1,pf1,a1);
             };
@@ -3024,7 +3035,7 @@ struct Piano::Impl {
           for(int iter=0;iter<8;++iter){
             double sumF=0,F[3]{},dF[3]{};
             if(sCount>=2&&u[0]>0&&u[1]>0&&x[0]>0&&x[1]>0){
-              const Two pw01=fastPowPos2(x[0],x[1],pMinus1);
+              const Double2 pw01=fastPowPos2(x[0],x[1],pMinus1);
               for(int j=0;j<2;++j){
                 const double power=pw01[j],uC=x[j]*c.invCore,u3=uC*uC*uC;
                 const double felt=power*x[j]*(1+u3),dFelt=power*(p+pPlus3*u3);
@@ -3051,7 +3062,7 @@ struct Piano::Impl {
             }
             double sumW=0,sumWV=0,invD[3]{},V[3]{};
             if(sCount>=2&&u[0]>0&&u[1]>0){
-              const Two invD01=Two::all(1.)/Two::make(1.+g*dF[0],1.+g*dF[1]);
+              const Double2 invD01=Double2::Splat(1.)/Double2::Of(1.+g*dF[0],1.+g*dF[1]);
               invD[0]=invD01[0];invD[1]=invD01[1];
               for(int j=0;j<2;++j){
                 const double rj=x[j]+g*F[j]+a*sumF-u[j];
@@ -3177,77 +3188,77 @@ struct Piano::Impl {
       for(int s=0;s<frames;++s)out[s]+=planeGain*scalarAcc[s];
       return;
     }
-    alignas(16) Four acc[chunk]{};
+    alignas(16) Float4 acc[chunk]{};
     int k=kStart;
     for(;k+16<=kEnd;k+=16){
-      const Four c1_0=Four::at(a1+k),c2_0=Four::at(a2+k);
-      const Four c1_1=Four::at(a1+k+4),c2_1=Four::at(a2+k+4);
-      const Four c1_2=Four::at(a1+k+8),c2_2=Four::at(a2+k+8);
-      const Four c1_3=Four::at(a1+k+12),c2_3=Four::at(a2+k+12);
-      Four y0_0=Four::at(y0Ptr+k),y1_0=Four::at(y1Ptr+k);
-      Four y0_1=Four::at(y0Ptr+k+4),y1_1=Four::at(y1Ptr+k+4);
-      Four y0_2=Four::at(y0Ptr+k+8),y1_2=Four::at(y1Ptr+k+8);
-      Four y0_3=Four::at(y0Ptr+k+12),y1_3=Four::at(y1Ptr+k+12);
+      const Float4 c1_0=Float4::Load(a1+k),c2_0=Float4::Load(a2+k);
+      const Float4 c1_1=Float4::Load(a1+k+4),c2_1=Float4::Load(a2+k+4);
+      const Float4 c1_2=Float4::Load(a1+k+8),c2_2=Float4::Load(a2+k+8);
+      const Float4 c1_3=Float4::Load(a1+k+12),c2_3=Float4::Load(a2+k+12);
+      Float4 y0_0=Float4::Load(y0Ptr+k),y1_0=Float4::Load(y1Ptr+k);
+      Float4 y0_1=Float4::Load(y0Ptr+k+4),y1_1=Float4::Load(y1Ptr+k+4);
+      Float4 y0_2=Float4::Load(y0Ptr+k+8),y1_2=Float4::Load(y1Ptr+k+8);
+      Float4 y0_3=Float4::Load(y0Ptr+k+12),y1_3=Float4::Load(y1Ptr+k+12);
       int s=0;
       for(;s+1<frames;s+=2){
         acc[s]+=(y0_0+y0_1)+(y0_2+y0_3);
         acc[s+1]+=(y1_0+y1_1)+(y1_2+y1_3);
-        y0_0=Four::mulAdd(c2_0*y0_0,c1_0,y1_0);
-        y0_1=Four::mulAdd(c2_1*y0_1,c1_1,y1_1);
-        y0_2=Four::mulAdd(c2_2*y0_2,c1_2,y1_2);
-        y0_3=Four::mulAdd(c2_3*y0_3,c1_3,y1_3);
-        y1_0=Four::mulAdd(c2_0*y1_0,c1_0,y0_0);
-        y1_1=Four::mulAdd(c2_1*y1_1,c1_1,y0_1);
-        y1_2=Four::mulAdd(c2_2*y1_2,c1_2,y0_2);
-        y1_3=Four::mulAdd(c2_3*y1_3,c1_3,y0_3);
+        y0_0=math::MulAdd(c2_0*y0_0,c1_0,y1_0);
+        y0_1=math::MulAdd(c2_1*y0_1,c1_1,y1_1);
+        y0_2=math::MulAdd(c2_2*y0_2,c1_2,y1_2);
+        y0_3=math::MulAdd(c2_3*y0_3,c1_3,y1_3);
+        y1_0=math::MulAdd(c2_0*y1_0,c1_0,y0_0);
+        y1_1=math::MulAdd(c2_1*y1_1,c1_1,y0_1);
+        y1_2=math::MulAdd(c2_2*y1_2,c1_2,y0_2);
+        y1_3=math::MulAdd(c2_3*y1_3,c1_3,y0_3);
       }
       if(s<frames){
         acc[s]+=(y0_0+y0_1)+(y0_2+y0_3);
-        const Four n0=Four::mulAdd(c2_0*y0_0,c1_0,y1_0);y0_0=y1_0;y1_0=n0;
-        const Four n1=Four::mulAdd(c2_1*y0_1,c1_1,y1_1);y0_1=y1_1;y1_1=n1;
-        const Four n2=Four::mulAdd(c2_2*y0_2,c1_2,y1_2);y0_2=y1_2;y1_2=n2;
-        const Four n3=Four::mulAdd(c2_3*y0_3,c1_3,y1_3);y0_3=y1_3;y1_3=n3;
+        const Float4 n0=math::MulAdd(c2_0*y0_0,c1_0,y1_0);y0_0=y1_0;y1_0=n0;
+        const Float4 n1=math::MulAdd(c2_1*y0_1,c1_1,y1_1);y0_1=y1_1;y1_1=n1;
+        const Float4 n2=math::MulAdd(c2_2*y0_2,c1_2,y1_2);y0_2=y1_2;y1_2=n2;
+        const Float4 n3=math::MulAdd(c2_3*y0_3,c1_3,y1_3);y0_3=y1_3;y1_3=n3;
       }
-      y0_0.to(y0Ptr+k);y1_0.to(y1Ptr+k);
-      y0_1.to(y0Ptr+k+4);y1_1.to(y1Ptr+k+4);
-      y0_2.to(y0Ptr+k+8);y1_2.to(y1Ptr+k+8);
-      y0_3.to(y0Ptr+k+12);y1_3.to(y1Ptr+k+12);
+      y0_0.Store(y0Ptr+k);y1_0.Store(y1Ptr+k);
+      y0_1.Store(y0Ptr+k+4);y1_1.Store(y1Ptr+k+4);
+      y0_2.Store(y0Ptr+k+8);y1_2.Store(y1Ptr+k+8);
+      y0_3.Store(y0Ptr+k+12);y1_3.Store(y1Ptr+k+12);
     }
     if(k+8<=kEnd){
-      const Four c1_0=Four::at(a1+k),c2_0=Four::at(a2+k);
-      const Four c1_1=Four::at(a1+k+4),c2_1=Four::at(a2+k+4);
-      Four y0_0=Four::at(y0Ptr+k),y1_0=Four::at(y1Ptr+k);
-      Four y0_1=Four::at(y0Ptr+k+4),y1_1=Four::at(y1Ptr+k+4);
+      const Float4 c1_0=Float4::Load(a1+k),c2_0=Float4::Load(a2+k);
+      const Float4 c1_1=Float4::Load(a1+k+4),c2_1=Float4::Load(a2+k+4);
+      Float4 y0_0=Float4::Load(y0Ptr+k),y1_0=Float4::Load(y1Ptr+k);
+      Float4 y0_1=Float4::Load(y0Ptr+k+4),y1_1=Float4::Load(y1Ptr+k+4);
       int s=0;
       for(;s+1<frames;s+=2){
         acc[s]+=y0_0+y0_1;acc[s+1]+=y1_0+y1_1;
-        y0_0=Four::mulAdd(c2_0*y0_0,c1_0,y1_0);
-        y0_1=Four::mulAdd(c2_1*y0_1,c1_1,y1_1);
-        y1_0=Four::mulAdd(c2_0*y1_0,c1_0,y0_0);
-        y1_1=Four::mulAdd(c2_1*y1_1,c1_1,y0_1);
+        y0_0=math::MulAdd(c2_0*y0_0,c1_0,y1_0);
+        y0_1=math::MulAdd(c2_1*y0_1,c1_1,y1_1);
+        y1_0=math::MulAdd(c2_0*y1_0,c1_0,y0_0);
+        y1_1=math::MulAdd(c2_1*y1_1,c1_1,y0_1);
       }
       if(s<frames){
         acc[s]+=y0_0+y0_1;
-        const Four n0=Four::mulAdd(c2_0*y0_0,c1_0,y1_0);y0_0=y1_0;y1_0=n0;
-        const Four n1=Four::mulAdd(c2_1*y0_1,c1_1,y1_1);y0_1=y1_1;y1_1=n1;
+        const Float4 n0=math::MulAdd(c2_0*y0_0,c1_0,y1_0);y0_0=y1_0;y1_0=n0;
+        const Float4 n1=math::MulAdd(c2_1*y0_1,c1_1,y1_1);y0_1=y1_1;y1_1=n1;
       }
-      y0_0.to(y0Ptr+k);y1_0.to(y1Ptr+k);
-      y0_1.to(y0Ptr+k+4);y1_1.to(y1Ptr+k+4);
+      y0_0.Store(y0Ptr+k);y1_0.Store(y1Ptr+k);
+      y0_1.Store(y0Ptr+k+4);y1_1.Store(y1Ptr+k+4);
       k+=8;
     }
     for(;k+4<=kEnd;k+=4){
-      const Four c1=Four::at(a1+k),c2=Four::at(a2+k);
-      Four y0=Four::at(y0Ptr+k),y1=Four::at(y1Ptr+k);
+      const Float4 c1=Float4::Load(a1+k),c2=Float4::Load(a2+k);
+      Float4 y0=Float4::Load(y0Ptr+k),y1=Float4::Load(y1Ptr+k);
       int s=0;
       for(;s+1<frames;s+=2){
         acc[s]+=y0;acc[s+1]+=y1;
-        y0=Four::mulAdd(c2*y0,c1,y1);y1=Four::mulAdd(c2*y1,c1,y0);
+        y0=math::MulAdd(c2*y0,c1,y1);y1=math::MulAdd(c2*y1,c1,y0);
       }
       if(s<frames){
         acc[s]+=y0;
-        const Four n=Four::mulAdd(c2*y0,c1,y1);y0=y1;y1=n;
+        const Float4 n=math::MulAdd(c2*y0,c1,y1);y0=y1;y1=n;
       }
-      y0.to(y0Ptr+k);y1.to(y1Ptr+k);
+      y0.Store(y0Ptr+k);y1.Store(y1Ptr+k);
     }
     if(k<kEnd){
       float scalarAcc[chunk]{};
@@ -3280,125 +3291,125 @@ struct Piano::Impl {
     [[maybe_unused]] const float* drvPtr=v.drive+offset;
     float* rePtr=motion.re+offset;
     float* imPtr=motion.im+offset;
-    alignas(16) Four acc[chunk];
-    std::fill_n(acc,frames,Four::all(0));
+    alignas(16) Float4 acc[chunk];
+    std::fill_n(acc,frames,Float4::Splat(0));
     int k=kStart;
-    const auto stepVec=[&](Four& re,Four& im,Four tr,Four ti,[[maybe_unused]] Four cr,[[maybe_unused]] Four ci,[[maybe_unused]] Four drv,[[maybe_unused]] Four fv) noexcept {
-      Four nr=Four::mulSub(tr*re,ti,im),ni=Four::mulAdd(tr*im,ti,re);
+    const auto stepVec=[&](Float4& re,Float4& im,Float4 tr,Float4 ti,[[maybe_unused]] Float4 cr,[[maybe_unused]] Float4 ci,[[maybe_unused]] Float4 drv,[[maybe_unused]] Float4 fv) noexcept {
+      Float4 nr=math::MulSub(tr*re,ti,im),ni=math::MulAdd(tr*im,ti,re);
       if constexpr(hasCoupling){
-        nr=nr-Four::mulSub(cr*re,ci,im);
-        ni=ni-Four::mulAdd(cr*im,ci,re);
+        nr=nr-math::MulSub(cr*re,ci,im);
+        ni=ni-math::MulAdd(cr*im,ci,re);
       }
-      if constexpr(forcing)nr=Four::mulAdd(nr,drv,fv);
+      if constexpr(forcing)nr=math::MulAdd(nr,drv,fv);
       re=nr;im=ni;
     };
 #if defined(__aarch64__) || defined(_M_ARM64)
     if constexpr(!hasCoupling&&!forcing){
       for(;k+16<=kEnd;k+=16){
-        const Four tr0=Four::at(trPtr+k),ti0=Four::at(tiPtr+k),br0=Four::at(v.bridge+k);
-        const Four tr1=Four::at(trPtr+k+4),ti1=Four::at(tiPtr+k+4),br1=Four::at(v.bridge+k+4);
-        const Four tr2=Four::at(trPtr+k+8),ti2=Four::at(tiPtr+k+8),br2=Four::at(v.bridge+k+8);
-        const Four tr3=Four::at(trPtr+k+12),ti3=Four::at(tiPtr+k+12),br3=Four::at(v.bridge+k+12);
-        Four re0=Four::at(rePtr+k),im0=Four::at(imPtr+k);
-        Four re1=Four::at(rePtr+k+4),im1=Four::at(imPtr+k+4);
-        Four re2=Four::at(rePtr+k+8),im2=Four::at(imPtr+k+8);
-        Four re3=Four::at(rePtr+k+12),im3=Four::at(imPtr+k+12);
-        const Four zero{};
+        const Float4 tr0=Float4::Load(trPtr+k),ti0=Float4::Load(tiPtr+k),br0=Float4::Load(v.bridge+k);
+        const Float4 tr1=Float4::Load(trPtr+k+4),ti1=Float4::Load(tiPtr+k+4),br1=Float4::Load(v.bridge+k+4);
+        const Float4 tr2=Float4::Load(trPtr+k+8),ti2=Float4::Load(tiPtr+k+8),br2=Float4::Load(v.bridge+k+8);
+        const Float4 tr3=Float4::Load(trPtr+k+12),ti3=Float4::Load(tiPtr+k+12),br3=Float4::Load(v.bridge+k+12);
+        Float4 re0=Float4::Load(rePtr+k),im0=Float4::Load(imPtr+k);
+        Float4 re1=Float4::Load(rePtr+k+4),im1=Float4::Load(imPtr+k+4);
+        Float4 re2=Float4::Load(rePtr+k+8),im2=Float4::Load(imPtr+k+8);
+        Float4 re3=Float4::Load(rePtr+k+12),im3=Float4::Load(imPtr+k+12);
+        const Float4 zero{};
         for(int s=0;s<frames;++s){
-          Four a=acc[s];
-          a=Four::mulAdd(a,br0,im0);
-          a=Four::mulAdd(a,br1,im1);
-          a=Four::mulAdd(a,br2,im2);
-          acc[s]=Four::mulAdd(a,br3,im3);
+          Float4 a=acc[s];
+          a=math::MulAdd(a,br0,im0);
+          a=math::MulAdd(a,br1,im1);
+          a=math::MulAdd(a,br2,im2);
+          acc[s]=math::MulAdd(a,br3,im3);
           stepVec(re0,im0,tr0,ti0,zero,zero,zero,zero);
           stepVec(re1,im1,tr1,ti1,zero,zero,zero,zero);
           stepVec(re2,im2,tr2,ti2,zero,zero,zero,zero);
           stepVec(re3,im3,tr3,ti3,zero,zero,zero,zero);
         }
-        re0.to(rePtr+k);im0.to(imPtr+k);
-        re1.to(rePtr+k+4);im1.to(imPtr+k+4);
-        re2.to(rePtr+k+8);im2.to(imPtr+k+8);
-        re3.to(rePtr+k+12);im3.to(imPtr+k+12);
+        re0.Store(rePtr+k);im0.Store(imPtr+k);
+        re1.Store(rePtr+k+4);im1.Store(imPtr+k+4);
+        re2.Store(rePtr+k+8);im2.Store(imPtr+k+8);
+        re3.Store(rePtr+k+12);im3.Store(imPtr+k+12);
       }
     }else if constexpr(!hasCoupling&&forcing){
       for(;k+12<=kEnd;k+=12){
-        const Four tr0=Four::at(trPtr+k),ti0=Four::at(tiPtr+k),br0=Four::at(v.bridge+k),d0=Four::at(drvPtr+k);
-        const Four tr1=Four::at(trPtr+k+4),ti1=Four::at(tiPtr+k+4),br1=Four::at(v.bridge+k+4),d1=Four::at(drvPtr+k+4);
-        const Four tr2=Four::at(trPtr+k+8),ti2=Four::at(tiPtr+k+8),br2=Four::at(v.bridge+k+8),d2=Four::at(drvPtr+k+8);
-        Four re0=Four::at(rePtr+k),im0=Four::at(imPtr+k);
-        Four re1=Four::at(rePtr+k+4),im1=Four::at(imPtr+k+4);
-        Four re2=Four::at(rePtr+k+8),im2=Four::at(imPtr+k+8);
-        const Four zero{};
+        const Float4 tr0=Float4::Load(trPtr+k),ti0=Float4::Load(tiPtr+k),br0=Float4::Load(v.bridge+k),d0=Float4::Load(drvPtr+k);
+        const Float4 tr1=Float4::Load(trPtr+k+4),ti1=Float4::Load(tiPtr+k+4),br1=Float4::Load(v.bridge+k+4),d1=Float4::Load(drvPtr+k+4);
+        const Float4 tr2=Float4::Load(trPtr+k+8),ti2=Float4::Load(tiPtr+k+8),br2=Float4::Load(v.bridge+k+8),d2=Float4::Load(drvPtr+k+8);
+        Float4 re0=Float4::Load(rePtr+k),im0=Float4::Load(imPtr+k);
+        Float4 re1=Float4::Load(rePtr+k+4),im1=Float4::Load(imPtr+k+4);
+        Float4 re2=Float4::Load(rePtr+k+8),im2=Float4::Load(imPtr+k+8);
+        const Float4 zero{};
         for(int s=0;s<frames;++s){
-          const Four fv=Four::all(forcePtr[s]);
-          acc[s]=Four::mulAdd(Four::mulAdd(Four::mulAdd(acc[s],br0,im0),br1,im1),br2,im2);
+          const Float4 fv=Float4::Splat(forcePtr[s]);
+          acc[s]=math::MulAdd(math::MulAdd(math::MulAdd(acc[s],br0,im0),br1,im1),br2,im2);
           stepVec(re0,im0,tr0,ti0,zero,zero,d0,fv);
           stepVec(re1,im1,tr1,ti1,zero,zero,d1,fv);
           stepVec(re2,im2,tr2,ti2,zero,zero,d2,fv);
         }
-        re0.to(rePtr+k);im0.to(imPtr+k);
-        re1.to(rePtr+k+4);im1.to(imPtr+k+4);
-        re2.to(rePtr+k+8);im2.to(imPtr+k+8);
+        re0.Store(rePtr+k);im0.Store(imPtr+k);
+        re1.Store(rePtr+k+4);im1.Store(imPtr+k+4);
+        re2.Store(rePtr+k+8);im2.Store(imPtr+k+8);
       }
     }else if constexpr(hasCoupling&&!forcing){
       for(;k+12<=kEnd;k+=12){
-        const Four tr0=Four::at(trPtr+k),ti0=Four::at(tiPtr+k),br0=Four::at(v.bridge+k);
-        const Four tr1=Four::at(trPtr+k+4),ti1=Four::at(tiPtr+k+4),br1=Four::at(v.bridge+k+4);
-        const Four tr2=Four::at(trPtr+k+8),ti2=Four::at(tiPtr+k+8),br2=Four::at(v.bridge+k+8);
-        const Four cr0=Four::at(v.couplingRe+k),ci0=Four::at(v.couplingIm+k);
-        const Four cr1=Four::at(v.couplingRe+k+4),ci1=Four::at(v.couplingIm+k+4);
-        const Four cr2=Four::at(v.couplingRe+k+8),ci2=Four::at(v.couplingIm+k+8);
-        Four re0=Four::at(rePtr+k),im0=Four::at(imPtr+k);
-        Four re1=Four::at(rePtr+k+4),im1=Four::at(imPtr+k+4);
-        Four re2=Four::at(rePtr+k+8),im2=Four::at(imPtr+k+8);
-        const Four zero{};
+        const Float4 tr0=Float4::Load(trPtr+k),ti0=Float4::Load(tiPtr+k),br0=Float4::Load(v.bridge+k);
+        const Float4 tr1=Float4::Load(trPtr+k+4),ti1=Float4::Load(tiPtr+k+4),br1=Float4::Load(v.bridge+k+4);
+        const Float4 tr2=Float4::Load(trPtr+k+8),ti2=Float4::Load(tiPtr+k+8),br2=Float4::Load(v.bridge+k+8);
+        const Float4 cr0=Float4::Load(v.couplingRe+k),ci0=Float4::Load(v.couplingIm+k);
+        const Float4 cr1=Float4::Load(v.couplingRe+k+4),ci1=Float4::Load(v.couplingIm+k+4);
+        const Float4 cr2=Float4::Load(v.couplingRe+k+8),ci2=Float4::Load(v.couplingIm+k+8);
+        Float4 re0=Float4::Load(rePtr+k),im0=Float4::Load(imPtr+k);
+        Float4 re1=Float4::Load(rePtr+k+4),im1=Float4::Load(imPtr+k+4);
+        Float4 re2=Float4::Load(rePtr+k+8),im2=Float4::Load(imPtr+k+8);
+        const Float4 zero{};
         for(int s=0;s<frames;++s){
-          acc[s]=Four::mulAdd(Four::mulAdd(Four::mulAdd(acc[s],br0,im0),br1,im1),br2,im2);
+          acc[s]=math::MulAdd(math::MulAdd(math::MulAdd(acc[s],br0,im0),br1,im1),br2,im2);
           stepVec(re0,im0,tr0,ti0,cr0,ci0,zero,zero);
           stepVec(re1,im1,tr1,ti1,cr1,ci1,zero,zero);
           stepVec(re2,im2,tr2,ti2,cr2,ci2,zero,zero);
         }
-        re0.to(rePtr+k);im0.to(imPtr+k);
-        re1.to(rePtr+k+4);im1.to(imPtr+k+4);
-        re2.to(rePtr+k+8);im2.to(imPtr+k+8);
+        re0.Store(rePtr+k);im0.Store(imPtr+k);
+        re1.Store(rePtr+k+4);im1.Store(imPtr+k+4);
+        re2.Store(rePtr+k+8);im2.Store(imPtr+k+8);
       }
     }
 #endif
     {
       for(;k+8<=kEnd;k+=8){
-        const Four tr0=Four::at(trPtr+k),ti0=Four::at(tiPtr+k),br0=Four::at(v.bridge+k);
-        const Four tr1=Four::at(trPtr+k+4),ti1=Four::at(tiPtr+k+4),br1=Four::at(v.bridge+k+4);
-        [[maybe_unused]] Four cr0{},ci0{},cr1{},ci1{};
+        const Float4 tr0=Float4::Load(trPtr+k),ti0=Float4::Load(tiPtr+k),br0=Float4::Load(v.bridge+k);
+        const Float4 tr1=Float4::Load(trPtr+k+4),ti1=Float4::Load(tiPtr+k+4),br1=Float4::Load(v.bridge+k+4);
+        [[maybe_unused]] Float4 cr0{},ci0{},cr1{},ci1{};
         if constexpr(hasCoupling){
-          cr0=Four::at(v.couplingRe+k);ci0=Four::at(v.couplingIm+k);
-          cr1=Four::at(v.couplingRe+k+4);ci1=Four::at(v.couplingIm+k+4);
+          cr0=Float4::Load(v.couplingRe+k);ci0=Float4::Load(v.couplingIm+k);
+          cr1=Float4::Load(v.couplingRe+k+4);ci1=Float4::Load(v.couplingIm+k+4);
         }
-        [[maybe_unused]] Four d0{},d1{};
-        if constexpr(forcing){d0=Four::at(drvPtr+k);d1=Four::at(drvPtr+k+4);}
-        Four re0=Four::at(rePtr+k),im0=Four::at(imPtr+k);
-        Four re1=Four::at(rePtr+k+4),im1=Four::at(imPtr+k+4);
+        [[maybe_unused]] Float4 d0{},d1{};
+        if constexpr(forcing){d0=Float4::Load(drvPtr+k);d1=Float4::Load(drvPtr+k+4);}
+        Float4 re0=Float4::Load(rePtr+k),im0=Float4::Load(imPtr+k);
+        Float4 re1=Float4::Load(rePtr+k+4),im1=Float4::Load(imPtr+k+4);
         for(int s=0;s<frames;++s){
-          [[maybe_unused]] const Four fv=forcing?Four::all(forcePtr[s]):Four::all(0.f);
-          acc[s]=Four::mulAdd(Four::mulAdd(acc[s],br0,im0),br1,im1);
+          [[maybe_unused]] const Float4 fv=forcing?Float4::Splat(forcePtr[s]):Float4::Splat(0.f);
+          acc[s]=math::MulAdd(math::MulAdd(acc[s],br0,im0),br1,im1);
           stepVec(re0,im0,tr0,ti0,cr0,ci0,d0,fv);
           stepVec(re1,im1,tr1,ti1,cr1,ci1,d1,fv);
         }
-        re0.to(rePtr+k);im0.to(imPtr+k);
-        re1.to(rePtr+k+4);im1.to(imPtr+k+4);
+        re0.Store(rePtr+k);im0.Store(imPtr+k);
+        re1.Store(rePtr+k+4);im1.Store(imPtr+k+4);
       }
     }
     for(;k+4<=kEnd;k+=4){
-      const Four tr=Four::at(trPtr+k),ti=Four::at(tiPtr+k),br=Four::at(v.bridge+k);
-      [[maybe_unused]] Four cr{},ci{};
-      if constexpr(hasCoupling){cr=Four::at(v.couplingRe+k);ci=Four::at(v.couplingIm+k);}
-      [[maybe_unused]] const Four d=forcing?Four::at(drvPtr+k):Four::all(0.f);
-      Four re=Four::at(rePtr+k),im=Four::at(imPtr+k);
+      const Float4 tr=Float4::Load(trPtr+k),ti=Float4::Load(tiPtr+k),br=Float4::Load(v.bridge+k);
+      [[maybe_unused]] Float4 cr{},ci{};
+      if constexpr(hasCoupling){cr=Float4::Load(v.couplingRe+k);ci=Float4::Load(v.couplingIm+k);}
+      [[maybe_unused]] const Float4 d=forcing?Float4::Load(drvPtr+k):Float4::Splat(0.f);
+      Float4 re=Float4::Load(rePtr+k),im=Float4::Load(imPtr+k);
       for(int s=0;s<frames;++s){
-        [[maybe_unused]] const Four fv=forcing?Four::all(forcePtr[s]):Four::all(0.f);
-        acc[s]=Four::mulAdd(acc[s],br,im);
+        [[maybe_unused]] const Float4 fv=forcing?Float4::Splat(forcePtr[s]):Float4::Splat(0.f);
+        acc[s]=math::MulAdd(acc[s],br,im);
         stepVec(re,im,tr,ti,cr,ci,d,fv);
       }
-      re.to(rePtr+k);im.to(imPtr+k);
+      re.Store(rePtr+k);im.Store(imPtr+k);
     }
     if(k<kEnd){
       float tailAcc[chunk];
@@ -3430,33 +3441,33 @@ struct Piano::Impl {
   static void runAcrossComplex1(const Voice& v,StringMotion& motion,int kEnd,float* out,int frames) noexcept {
     if(kEnd<=0||frames<=0)return;
     const bool hasAcc=(kEnd>=4);
-    alignas(16) Four acc[strings][chunk];
+    alignas(16) Float4 acc[strings][chunk];
     float tailAcc[strings][chunk];
     const auto runEight=[&](auto firstTag,int kIdx) noexcept {
       constexpr bool firstBlock=decltype(firstTag)::value;
-      const Four br0=Four::at(v.bridge+kIdx),br1=Four::at(v.bridge+kIdx+4);
-      Four re0[strings],im0[strings],tr0[strings],ti0[strings];
-      Four re1[strings],im1[strings],tr1[strings],ti1[strings];
+      const Float4 br0=Float4::Load(v.bridge+kIdx),br1=Float4::Load(v.bridge+kIdx+4);
+      Float4 re0[strings],im0[strings],tr0[strings],ti0[strings];
+      Float4 re1[strings],im1[strings],tr1[strings],ti1[strings];
 #if defined(__clang__)
 #pragma unroll
 #endif
       for(int j=0;j<strings;++j){
         const int at=planeStart[3+j]+kIdx;
-        re0[j]=Four::at(motion.re+at);im0[j]=Four::at(motion.im+at);
-        tr0[j]=Four::at(v.turnRe+at);ti0[j]=Four::at(v.turnIm+at);
-        re1[j]=Four::at(motion.re+at+4);im1[j]=Four::at(motion.im+at+4);
-        tr1[j]=Four::at(v.turnRe+at+4);ti1[j]=Four::at(v.turnIm+at+4);
+        re0[j]=Float4::Load(motion.re+at);im0[j]=Float4::Load(motion.im+at);
+        tr0[j]=Float4::Load(v.turnRe+at);ti0[j]=Float4::Load(v.turnIm+at);
+        re1[j]=Float4::Load(motion.re+at+4);im1[j]=Float4::Load(motion.im+at+4);
+        tr1[j]=Float4::Load(v.turnRe+at+4);ti1[j]=Float4::Load(v.turnIm+at+4);
       }
       for(int s=0;s<frames;++s){
 #if defined(__clang__)
 #pragma unroll
 #endif
         for(int j=0;j<strings;++j){
-          const Four a=firstBlock?(br0*im0[j]):Four::mulAdd(acc[j][s],br0,im0[j]);
-          acc[j][s]=Four::mulAdd(a,br1,im1[j]);
-          const Four nr0=Four::mulSub(tr0[j]*re0[j],ti0[j],im0[j]),ni0=Four::mulAdd(tr0[j]*im0[j],ti0[j],re0[j]);
+          const Float4 a=firstBlock?(br0*im0[j]):math::MulAdd(acc[j][s],br0,im0[j]);
+          acc[j][s]=math::MulAdd(a,br1,im1[j]);
+          const Float4 nr0=math::MulSub(tr0[j]*re0[j],ti0[j],im0[j]),ni0=math::MulAdd(tr0[j]*im0[j],ti0[j],re0[j]);
           re0[j]=nr0;im0[j]=ni0;
-          const Four nr1=Four::mulSub(tr1[j]*re1[j],ti1[j],im1[j]),ni1=Four::mulAdd(tr1[j]*im1[j],ti1[j],re1[j]);
+          const Float4 nr1=math::MulSub(tr1[j]*re1[j],ti1[j],im1[j]),ni1=math::MulAdd(tr1[j]*im1[j],ti1[j],re1[j]);
           re1[j]=nr1;im1[j]=ni1;
         }
       }
@@ -3465,29 +3476,29 @@ struct Piano::Impl {
 #endif
       for(int j=0;j<strings;++j){
         const int at=planeStart[3+j]+kIdx;
-        re0[j].to(motion.re+at);im0[j].to(motion.im+at);
-        re1[j].to(motion.re+at+4);im1[j].to(motion.im+at+4);
+        re0[j].Store(motion.re+at);im0[j].Store(motion.im+at);
+        re1[j].Store(motion.re+at+4);im1[j].Store(motion.im+at+4);
       }
     };
     const auto runFour=[&](auto firstTag,int kIdx) noexcept {
       constexpr bool firstBlock=decltype(firstTag)::value;
-      const Four br=Four::at(v.bridge+kIdx);
-      Four re[strings],im[strings],tr[strings],ti[strings];
+      const Float4 br=Float4::Load(v.bridge+kIdx);
+      Float4 re[strings],im[strings],tr[strings],ti[strings];
       for(int j=0;j<strings;++j){
         const int at=planeStart[3+j]+kIdx;
-        re[j]=Four::at(motion.re+at);im[j]=Four::at(motion.im+at);
-        tr[j]=Four::at(v.turnRe+at);ti[j]=Four::at(v.turnIm+at);
+        re[j]=Float4::Load(motion.re+at);im[j]=Float4::Load(motion.im+at);
+        tr[j]=Float4::Load(v.turnRe+at);ti[j]=Float4::Load(v.turnIm+at);
       }
       for(int s=0;s<frames;++s){
         for(int j=0;j<strings;++j){
-          acc[j][s]=firstBlock?(br*im[j]):Four::mulAdd(acc[j][s],br,im[j]);
-          const Four nr=Four::mulSub(tr[j]*re[j],ti[j],im[j]),ni=Four::mulAdd(tr[j]*im[j],ti[j],re[j]);
+          acc[j][s]=firstBlock?(br*im[j]):math::MulAdd(acc[j][s],br,im[j]);
+          const Float4 nr=math::MulSub(tr[j]*re[j],ti[j],im[j]),ni=math::MulAdd(tr[j]*im[j],ti[j],re[j]);
           re[j]=nr;im[j]=ni;
         }
       }
       for(int j=0;j<strings;++j){
         const int at=planeStart[3+j]+kIdx;
-        re[j].to(motion.re+at);im[j].to(motion.im+at);
+        re[j].Store(motion.re+at);im[j].Store(motion.im+at);
       }
     };
     constexpr bool useEight=
@@ -3549,7 +3560,7 @@ struct Piano::Impl {
     const bool hasTenVec=hasLong&&(longEnd>=4);
     const bool hasLongTail=hasLong&&((longEnd&3)!=0);
     const bool hasTenAcc=hasLong&&(hasLongModes||hasLongTail);
-    alignas(16) Four acc[chunk],tenVec[chunk];
+    alignas(16) Float4 acc[chunk],tenVec[chunk];
     float tailAcc[chunk],tenAcc[chunk];
     if constexpr(hasLong)if(hasLongTail)std::fill_n(tenAcc,frames,0.f);
     struct Empty{};
@@ -3557,44 +3568,44 @@ struct Piano::Impl {
     const auto runFourBlock=[&](auto longModeTag,auto firstTag,int kIdx) noexcept {
       constexpr int longMode=decltype(longModeTag)::value; // 0: none, 1: partial (1..3), 2: full (4)
       constexpr bool firstBlock=decltype(firstTag)::value;
-      Four re[size],im[size],tr[size],ti[size];
+      Float4 re[size],im[size],tr[size],ti[size];
 #if defined(__clang__)
 #pragma unroll
 #endif
       for(int j=0;j<size;++j){
         const int at=planeStart[j]+kIdx;
-        re[j]=Four::at(motion.re+at);im[j]=Four::at(motion.im+at);
-        tr[j]=Four::at(v.turnRe+at);ti[j]=Four::at(v.turnIm+at);
+        re[j]=Float4::Load(motion.re+at);im[j]=Float4::Load(motion.im+at);
+        tr[j]=Float4::Load(v.turnRe+at);ti[j]=Float4::Load(v.turnIm+at);
       }
-      const Four br=Four::at(v.bridge+kIdx);
-      const Four cr=Four::at(v.couplingRe+kIdx),ci=Four::at(v.couplingIm+kIdx);
-      [[maybe_unused]] const Four drv=forcing?Four::at(v.drive+kIdx):Four::all(0.f);
-      [[maybe_unused]] Four bDrv[size];
+      const Float4 br=Float4::Load(v.bridge+kIdx);
+      const Float4 cr=Float4::Load(v.couplingRe+kIdx),ci=Float4::Load(v.couplingIm+kIdx);
+      [[maybe_unused]] const Float4 drv=forcing?Float4::Load(v.drive+kIdx):Float4::Splat(0.f);
+      [[maybe_unused]] Float4 bDrv[size];
       if constexpr(forcing&&bolt&&size>1){
-        for(int j=0;j<size;++j)bDrv[j]=Four::at(v.drive+planeStart[j]+kIdx);
+        for(int j=0;j<size;++j)bDrv[j]=Float4::Load(v.drive+planeStart[j]+kIdx);
       }
-      [[maybe_unused]] Four bCr[size],bCi[size];
+      [[maybe_unused]] Float4 bCr[size],bCi[size];
       if constexpr(bolt&&size>1){
         bCr[0]=cr;bCi[0]=ci;
         for(int j=1;j<size;++j){
-          bCr[j]=Four::at(v.boltCouplingRe[j-1]+kIdx);
-          bCi[j]=Four::at(v.boltCouplingIm[j-1]+kIdx);
+          bCr[j]=Float4::Load(v.boltCouplingRe[j-1]+kIdx);
+          bCi[j]=Float4::Load(v.boltCouplingIm[j-1]+kIdx);
         }
       }
       [[maybe_unused]] const int longLim=longMode==1?(longEnd-kIdx):0;
-      [[maybe_unused]] const Four tenW=(longMode!=0)?Four::at(v.tension+kIdx):Four::all(0);
-      [[maybe_unused]] const Four slpW=(hasLongModes&&longMode!=0)?Four::at(v.slope+kIdx):Four::all(0);
+      [[maybe_unused]] const Float4 tenW=(longMode!=0)?Float4::Load(v.tension+kIdx):Float4::Splat(0);
+      [[maybe_unused]] const Float4 slpW=(hasLongModes&&longMode!=0)?Float4::Load(v.slope+kIdx):Float4::Splat(0);
       for(int s=0;s<frames;++s){
         if constexpr(longMode!=0){
           if constexpr(longMode==2){
-            const Four d=Four::mulSub(re[0]*re[0],im[0],im[0]);
-            tenVec[s]=firstBlock?(tenW*d):Four::mulAdd(tenVec[s],tenW,d);
+            const Float4 d=math::MulSub(re[0]*re[0],im[0],im[0]);
+            tenVec[s]=firstBlock?(tenW*d):math::MulAdd(tenVec[s],tenW,d);
           }else{
-            const Four st=tenW*Four::mulSub(re[0]*re[0],im[0],im[0]);
+            const Float4 st=tenW*math::MulSub(re[0]*re[0],im[0],im[0]);
             for(int l=0;l<longLim;++l)tenAcc[s]+=st[l];
           }
           if constexpr(hasLongModes){
-            const Four sl=slpW*im[0];
+            const Float4 sl=slpW*im[0];
             if constexpr(longMode==2){
               slopeBuf[kIdx][s]=sl[0];slopeBuf[kIdx+1][s]=sl[1];slopeBuf[kIdx+2][s]=sl[2];slopeBuf[kIdx+3][s]=sl[3];
             }else{
@@ -3602,32 +3613,32 @@ struct Piano::Impl {
             }
           }
         }
-        Four sumRe=re[0],sumIm=im[0];
+        Float4 sumRe=re[0],sumIm=im[0];
 #if defined(__clang__)
 #pragma unroll
 #endif
         for(int j=1;j<size;++j){sumRe+=re[j];sumIm+=im[j];}
-        acc[s]=firstBlock?(br*sumIm):Four::mulAdd(acc[s],br,sumIm);
+        acc[s]=firstBlock?(br*sumIm):math::MulAdd(acc[s],br,sumIm);
         if constexpr(bolt&&size>1){
 #if defined(__clang__)
 #pragma unroll
 #endif
           for(int j=0;j<size;++j){
-            const Four bRe=Four::mulSub(bCr[j]*sumRe,bCi[j],sumIm),bIm=Four::mulAdd(bCr[j]*sumIm,bCi[j],sumRe);
-            Four nr=Four::mulSub(tr[j]*re[j],ti[j],im[j])-bRe;
-            if constexpr(forcing)nr=Four::mulAdd(nr,bDrv[j],Four::all(forceIn[j][s]));
-            const Four ni=Four::mulAdd(tr[j]*im[j],ti[j],re[j])-bIm;
+            const Float4 bRe=math::MulSub(bCr[j]*sumRe,bCi[j],sumIm),bIm=math::MulAdd(bCr[j]*sumIm,bCi[j],sumRe);
+            Float4 nr=math::MulSub(tr[j]*re[j],ti[j],im[j])-bRe;
+            if constexpr(forcing)nr=math::MulAdd(nr,bDrv[j],Float4::Splat(forceIn[j][s]));
+            const Float4 ni=math::MulAdd(tr[j]*im[j],ti[j],re[j])-bIm;
             re[j]=nr;im[j]=ni;
           }
         }else{
-          const Four bRe=Four::mulSub(cr*sumRe,ci,sumIm),bIm=Four::mulAdd(cr*sumIm,ci,sumRe);
+          const Float4 bRe=math::MulSub(cr*sumRe,ci,sumIm),bIm=math::MulAdd(cr*sumIm,ci,sumRe);
 #if defined(__clang__)
 #pragma unroll
 #endif
           for(int j=0;j<size;++j){
-            Four nr=Four::mulSub(tr[j]*re[j],ti[j],im[j])-bRe;
-            if constexpr(forcing)nr=Four::mulAdd(nr,drv,Four::all(size==1?forceIn[3][s]:forceIn[j][s]));
-            const Four ni=Four::mulAdd(tr[j]*im[j],ti[j],re[j])-bIm;
+            Float4 nr=math::MulSub(tr[j]*re[j],ti[j],im[j])-bRe;
+            if constexpr(forcing)nr=math::MulAdd(nr,drv,Float4::Splat(size==1?forceIn[3][s]:forceIn[j][s]));
+            const Float4 ni=math::MulAdd(tr[j]*im[j],ti[j],re[j])-bIm;
             re[j]=nr;im[j]=ni;
           }
         }
@@ -3637,7 +3648,7 @@ struct Piano::Impl {
 #endif
       for(int j=0;j<size;++j){
         const int at=planeStart[j]+kIdx;
-        re[j].to(motion.re+at);im[j].to(motion.im+at);
+        re[j].Store(motion.re+at);im[j].Store(motion.im+at);
       }
     };
     const auto runScalarOne=[&](auto hasTenTag,int kIdx) noexcept {
@@ -3694,77 +3705,77 @@ struct Piano::Impl {
       constexpr int longMode=decltype(longModeTag)::value; // 0: none, 2: full (8)
       constexpr bool firstBlock=decltype(firstTag)::value;
       constexpr bool hoistCoeffs=(size==2);
-      Four re0[size],im0[size],tr0[size],ti0[size];
-      Four re1[size],im1[size],tr1[size],ti1[size];
+      Float4 re0[size],im0[size],tr0[size],ti0[size];
+      Float4 re1[size],im1[size],tr1[size],ti1[size];
 #if defined(__clang__)
 #pragma unroll
 #endif
       for(int j=0;j<size;++j){
         const int at=planeStart[j]+kIdx;
-        re0[j]=Four::at(motion.re+at);im0[j]=Four::at(motion.im+at);
-        tr0[j]=Four::at(v.turnRe+at);ti0[j]=Four::at(v.turnIm+at);
-        re1[j]=Four::at(motion.re+at+4);im1[j]=Four::at(motion.im+at+4);
-        tr1[j]=Four::at(v.turnRe+at+4);ti1[j]=Four::at(v.turnIm+at+4);
+        re0[j]=Float4::Load(motion.re+at);im0[j]=Float4::Load(motion.im+at);
+        tr0[j]=Float4::Load(v.turnRe+at);ti0[j]=Float4::Load(v.turnIm+at);
+        re1[j]=Float4::Load(motion.re+at+4);im1[j]=Float4::Load(motion.im+at+4);
+        tr1[j]=Float4::Load(v.turnRe+at+4);ti1[j]=Float4::Load(v.turnIm+at+4);
       }
-      [[maybe_unused]] const Four hBr0=hoistCoeffs?Four::at(v.bridge+kIdx):Four::all(0.f);
-      [[maybe_unused]] const Four hBr1=hoistCoeffs?Four::at(v.bridge+kIdx+4):Four::all(0.f);
-      [[maybe_unused]] const Four hCr0=hoistCoeffs?Four::at(v.couplingRe+kIdx):Four::all(0.f);
-      [[maybe_unused]] const Four hCi0=hoistCoeffs?Four::at(v.couplingIm+kIdx):Four::all(0.f);
-      [[maybe_unused]] const Four hCr1=hoistCoeffs?Four::at(v.couplingRe+kIdx+4):Four::all(0.f);
-      [[maybe_unused]] const Four hCi1=hoistCoeffs?Four::at(v.couplingIm+kIdx+4):Four::all(0.f);
-      [[maybe_unused]] const Four hTen0=(hoistCoeffs&&longMode==2)?Four::at(v.tension+kIdx):Four::all(0.f);
-      [[maybe_unused]] const Four hTen1=(hoistCoeffs&&longMode==2)?Four::at(v.tension+kIdx+4):Four::all(0.f);
-      [[maybe_unused]] const Four hSlp0=(hoistCoeffs&&hasLongModes&&longMode==2)?Four::at(v.slope+kIdx):Four::all(0.f);
-      [[maybe_unused]] const Four hSlp1=(hoistCoeffs&&hasLongModes&&longMode==2)?Four::at(v.slope+kIdx+4):Four::all(0.f);
-      [[maybe_unused]] const Four hDrv0=(hoistCoeffs&&forcing)?Four::at(v.drive+kIdx):Four::all(0.f);
-      [[maybe_unused]] const Four hDrv1=(hoistCoeffs&&forcing)?Four::at(v.drive+kIdx+4):Four::all(0.f);
+      [[maybe_unused]] const Float4 hBr0=hoistCoeffs?Float4::Load(v.bridge+kIdx):Float4::Splat(0.f);
+      [[maybe_unused]] const Float4 hBr1=hoistCoeffs?Float4::Load(v.bridge+kIdx+4):Float4::Splat(0.f);
+      [[maybe_unused]] const Float4 hCr0=hoistCoeffs?Float4::Load(v.couplingRe+kIdx):Float4::Splat(0.f);
+      [[maybe_unused]] const Float4 hCi0=hoistCoeffs?Float4::Load(v.couplingIm+kIdx):Float4::Splat(0.f);
+      [[maybe_unused]] const Float4 hCr1=hoistCoeffs?Float4::Load(v.couplingRe+kIdx+4):Float4::Splat(0.f);
+      [[maybe_unused]] const Float4 hCi1=hoistCoeffs?Float4::Load(v.couplingIm+kIdx+4):Float4::Splat(0.f);
+      [[maybe_unused]] const Float4 hTen0=(hoistCoeffs&&longMode==2)?Float4::Load(v.tension+kIdx):Float4::Splat(0.f);
+      [[maybe_unused]] const Float4 hTen1=(hoistCoeffs&&longMode==2)?Float4::Load(v.tension+kIdx+4):Float4::Splat(0.f);
+      [[maybe_unused]] const Float4 hSlp0=(hoistCoeffs&&hasLongModes&&longMode==2)?Float4::Load(v.slope+kIdx):Float4::Splat(0.f);
+      [[maybe_unused]] const Float4 hSlp1=(hoistCoeffs&&hasLongModes&&longMode==2)?Float4::Load(v.slope+kIdx+4):Float4::Splat(0.f);
+      [[maybe_unused]] const Float4 hDrv0=(hoistCoeffs&&forcing)?Float4::Load(v.drive+kIdx):Float4::Splat(0.f);
+      [[maybe_unused]] const Float4 hDrv1=(hoistCoeffs&&forcing)?Float4::Load(v.drive+kIdx+4):Float4::Splat(0.f);
       for(int s=0;s<frames;++s){
         if constexpr(longMode==2){
-          const Four ten0=hoistCoeffs?hTen0:Four::at(v.tension+kIdx);
-          const Four ten1=hoistCoeffs?hTen1:Four::at(v.tension+kIdx+4);
-          const Four d0=Four::mulSub(re0[0]*re0[0],im0[0],im0[0]);
-          const Four d1=Four::mulSub(re1[0]*re1[0],im1[0],im1[0]);
-          const Four tBase=firstBlock?(ten0*d0):Four::mulAdd(tenVec[s],ten0,d0);
-          tenVec[s]=Four::mulAdd(tBase,ten1,d1);
+          const Float4 ten0=hoistCoeffs?hTen0:Float4::Load(v.tension+kIdx);
+          const Float4 ten1=hoistCoeffs?hTen1:Float4::Load(v.tension+kIdx+4);
+          const Float4 d0=math::MulSub(re0[0]*re0[0],im0[0],im0[0]);
+          const Float4 d1=math::MulSub(re1[0]*re1[0],im1[0],im1[0]);
+          const Float4 tBase=firstBlock?(ten0*d0):math::MulAdd(tenVec[s],ten0,d0);
+          tenVec[s]=math::MulAdd(tBase,ten1,d1);
           if constexpr(hasLongModes){
-            const Four sl0=(hoistCoeffs?hSlp0:Four::at(v.slope+kIdx))*im0[0];
-            const Four sl1=(hoistCoeffs?hSlp1:Four::at(v.slope+kIdx+4))*im1[0];
+            const Float4 sl0=(hoistCoeffs?hSlp0:Float4::Load(v.slope+kIdx))*im0[0];
+            const Float4 sl1=(hoistCoeffs?hSlp1:Float4::Load(v.slope+kIdx+4))*im1[0];
             slopeBuf[kIdx][s]=sl0[0];slopeBuf[kIdx+1][s]=sl0[1];slopeBuf[kIdx+2][s]=sl0[2];slopeBuf[kIdx+3][s]=sl0[3];
             slopeBuf[kIdx+4][s]=sl1[0];slopeBuf[kIdx+5][s]=sl1[1];slopeBuf[kIdx+6][s]=sl1[2];slopeBuf[kIdx+7][s]=sl1[3];
           }
         }
-        Four sumRe0=re0[0],sumIm0=im0[0];
-        Four sumRe1=re1[0],sumIm1=im1[0];
+        Float4 sumRe0=re0[0],sumIm0=im0[0];
+        Float4 sumRe1=re1[0],sumIm1=im1[0];
 #if defined(__clang__)
 #pragma unroll
 #endif
         for(int j=1;j<size;++j){sumRe0+=re0[j];sumIm0+=im0[j];sumRe1+=re1[j];sumIm1+=im1[j];}
-        const Four br0=hoistCoeffs?hBr0:Four::at(v.bridge+kIdx);
-        const Four br1=hoistCoeffs?hBr1:Four::at(v.bridge+kIdx+4);
-        const Four aBase=firstBlock?(br0*sumIm0):Four::mulAdd(acc[s],br0,sumIm0);
-        acc[s]=Four::mulAdd(aBase,br1,sumIm1);
-        const Four cr0=hoistCoeffs?hCr0:Four::at(v.couplingRe+kIdx),ci0=hoistCoeffs?hCi0:Four::at(v.couplingIm+kIdx);
-        const Four bRe0=Four::mulSub(cr0*sumRe0,ci0,sumIm0),bIm0=Four::mulAdd(cr0*sumIm0,ci0,sumRe0);
-        [[maybe_unused]] const Four drv0=forcing?(hoistCoeffs?hDrv0:Four::at(v.drive+kIdx)):Four::all(0.f);
+        const Float4 br0=hoistCoeffs?hBr0:Float4::Load(v.bridge+kIdx);
+        const Float4 br1=hoistCoeffs?hBr1:Float4::Load(v.bridge+kIdx+4);
+        const Float4 aBase=firstBlock?(br0*sumIm0):math::MulAdd(acc[s],br0,sumIm0);
+        acc[s]=math::MulAdd(aBase,br1,sumIm1);
+        const Float4 cr0=hoistCoeffs?hCr0:Float4::Load(v.couplingRe+kIdx),ci0=hoistCoeffs?hCi0:Float4::Load(v.couplingIm+kIdx);
+        const Float4 bRe0=math::MulSub(cr0*sumRe0,ci0,sumIm0),bIm0=math::MulAdd(cr0*sumIm0,ci0,sumRe0);
+        [[maybe_unused]] const Float4 drv0=forcing?(hoistCoeffs?hDrv0:Float4::Load(v.drive+kIdx)):Float4::Splat(0.f);
 #if defined(__clang__)
 #pragma unroll
 #endif
         for(int j=0;j<size;++j){
-          Four nr=Four::mulSub(tr0[j]*re0[j],ti0[j],im0[j])-bRe0;
-          if constexpr(forcing)nr=Four::mulAdd(nr,drv0,Four::all(forceIn[j][s]));
-          const Four ni=Four::mulAdd(tr0[j]*im0[j],ti0[j],re0[j])-bIm0;
+          Float4 nr=math::MulSub(tr0[j]*re0[j],ti0[j],im0[j])-bRe0;
+          if constexpr(forcing)nr=math::MulAdd(nr,drv0,Float4::Splat(forceIn[j][s]));
+          const Float4 ni=math::MulAdd(tr0[j]*im0[j],ti0[j],re0[j])-bIm0;
           re0[j]=nr;im0[j]=ni;
         }
-        const Four cr1=hoistCoeffs?hCr1:Four::at(v.couplingRe+kIdx+4),ci1=hoistCoeffs?hCi1:Four::at(v.couplingIm+kIdx+4);
-        const Four bRe1=Four::mulSub(cr1*sumRe1,ci1,sumIm1),bIm1=Four::mulAdd(cr1*sumIm1,ci1,sumRe1);
-        [[maybe_unused]] const Four drv1=forcing?(hoistCoeffs?hDrv1:Four::at(v.drive+kIdx+4)):Four::all(0.f);
+        const Float4 cr1=hoistCoeffs?hCr1:Float4::Load(v.couplingRe+kIdx+4),ci1=hoistCoeffs?hCi1:Float4::Load(v.couplingIm+kIdx+4);
+        const Float4 bRe1=math::MulSub(cr1*sumRe1,ci1,sumIm1),bIm1=math::MulAdd(cr1*sumIm1,ci1,sumRe1);
+        [[maybe_unused]] const Float4 drv1=forcing?(hoistCoeffs?hDrv1:Float4::Load(v.drive+kIdx+4)):Float4::Splat(0.f);
 #if defined(__clang__)
 #pragma unroll
 #endif
         for(int j=0;j<size;++j){
-          Four nr=Four::mulSub(tr1[j]*re1[j],ti1[j],im1[j])-bRe1;
-          if constexpr(forcing)nr=Four::mulAdd(nr,drv1,Four::all(forceIn[j][s]));
-          const Four ni=Four::mulAdd(tr1[j]*im1[j],ti1[j],re1[j])-bIm1;
+          Float4 nr=math::MulSub(tr1[j]*re1[j],ti1[j],im1[j])-bRe1;
+          if constexpr(forcing)nr=math::MulAdd(nr,drv1,Float4::Splat(forceIn[j][s]));
+          const Float4 ni=math::MulAdd(tr1[j]*im1[j],ti1[j],re1[j])-bIm1;
           re1[j]=nr;im1[j]=ni;
         }
       }
@@ -3773,8 +3784,8 @@ struct Piano::Impl {
 #endif
       for(int j=0;j<size;++j){
         const int at=planeStart[j]+kIdx;
-        re0[j].to(motion.re+at);im0[j].to(motion.im+at);
-        re1[j].to(motion.re+at+4);im1[j].to(motion.im+at+4);
+        re0[j].Store(motion.re+at);im0[j].Store(motion.im+at);
+        re1[j].Store(motion.re+at+4);im1[j].Store(motion.im+at+4);
       }
     };
 #endif
@@ -3798,13 +3809,13 @@ struct Piano::Impl {
         if constexpr(!useEight){
           if(k==0){runFourBlock(std::integral_constant<int,2>{},std::true_type{},k);k+=4;}
         }else if(k==0){
-          std::fill_n(acc,frames,Four::all(0.f));
-          std::fill_n(tenVec,frames,Four::all(0.f));
+          std::fill_n(acc,frames,Float4::Splat(0.f));
+          std::fill_n(tenVec,frames,Float4::Splat(0.f));
         }
         for(;k+4<=longEnd;k+=4)runFourBlock(std::integral_constant<int,2>{},std::false_type{},k);
       }
       if(k+4<=kEnd&&k<longEnd){
-        if(k==0)std::fill_n(acc,frames,Four::all(0.f));
+        if(k==0)std::fill_n(acc,frames,Float4::Splat(0.f));
         runFourBlock(std::integral_constant<int,1>{},std::false_type{},k);k+=4;
       }
     }
@@ -3814,7 +3825,7 @@ struct Piano::Impl {
         if constexpr(!hasLong){
           if(k==0){runEightBlock(std::integral_constant<int,0>{},std::true_type{},k);k+=8;}
         }else if(k==0){
-          std::fill_n(acc,frames,Four::all(0.f));
+          std::fill_n(acc,frames,Float4::Splat(0.f));
         }
         for(;k+8<=kEnd;k+=8)runEightBlock(std::integral_constant<int,0>{},std::false_type{},k);
       }
@@ -3824,7 +3835,7 @@ struct Piano::Impl {
       if constexpr(!hasLong&&!useEight){
         if(k==0){runFourBlock(std::integral_constant<int,0>{},std::true_type{},k);k+=4;}
       }else if(k==0){
-        std::fill_n(acc,frames,Four::all(0.f));
+        std::fill_n(acc,frames,Float4::Splat(0.f));
       }
       for(;k+4<=kEnd;k+=4)runFourBlock(std::integral_constant<int,0>{},std::false_type{},k);
     }
@@ -3847,44 +3858,44 @@ struct Piano::Impl {
         float aBuf[chunk];
         int s=0;
         for(;s+16<=frames;s+=16){
-          Four h0=Four::all(0.f),h1=Four::all(0.f),h2=Four::all(0.f),h3=Four::all(0.f);
+          Float4 h0=Float4::Splat(0.f),h1=Float4::Splat(0.f),h2=Float4::Splat(0.f),h3=Float4::Splat(0.f);
           for(int j=0;j<len;++j){
             const float* pA=slopeBuf[j]+s,*pB=slopeBuf[j+m]+s;
-            h0=Four::mulAdd(h0,Four::at(pA),Four::at(pB));
-            h1=Four::mulAdd(h1,Four::at(pA+4),Four::at(pB+4));
-            h2=Four::mulAdd(h2,Four::at(pA+8),Four::at(pB+8));
-            h3=Four::mulAdd(h3,Four::at(pA+12),Four::at(pB+12));
+            h0=math::MulAdd(h0,Float4::Load(pA),Float4::Load(pB));
+            h1=math::MulAdd(h1,Float4::Load(pA+4),Float4::Load(pB+4));
+            h2=math::MulAdd(h2,Float4::Load(pA+8),Float4::Load(pB+8));
+            h3=math::MulAdd(h3,Float4::Load(pA+12),Float4::Load(pB+12));
           }
           for(int j=jLo;j<m-2-j;++j){
             const float* pA=slopeBuf[j]+s,*pB=slopeBuf[m-2-j]+s;
-            h0=Four::mulAdd(h0,Four::at(pA),Four::at(pB));
-            h1=Four::mulAdd(h1,Four::at(pA+4),Four::at(pB+4));
-            h2=Four::mulAdd(h2,Four::at(pA+8),Four::at(pB+8));
-            h3=Four::mulAdd(h3,Four::at(pA+12),Four::at(pB+12));
+            h0=math::MulAdd(h0,Float4::Load(pA),Float4::Load(pB));
+            h1=math::MulAdd(h1,Float4::Load(pA+4),Float4::Load(pB+4));
+            h2=math::MulAdd(h2,Float4::Load(pA+8),Float4::Load(pB+8));
+            h3=math::MulAdd(h3,Float4::Load(pA+12),Float4::Load(pB+12));
           }
-          const Four half=Four::all(.5f);
-          Four a0=half*h0,a1=half*h1,a2=half*h2,a3=half*h3;
+          const Float4 half=Float4::Splat(.5f);
+          Float4 a0=half*h0,a1=half*h1,a2=half*h2,a3=half*h3;
           if(hasMid){
             const float* pM=slopeBuf[jMid]+s;
-            const Four q=Four::all(.25f);
-            const Four m0=Four::at(pM),m1=Four::at(pM+4),m2=Four::at(pM+8),m3=Four::at(pM+12);
-            a0=Four::mulAdd(a0,q,m0*m0);a1=Four::mulAdd(a1,q,m1*m1);
-            a2=Four::mulAdd(a2,q,m2*m2);a3=Four::mulAdd(a3,q,m3*m3);
+            const Float4 q=Float4::Splat(.25f);
+            const Float4 m0=Float4::Load(pM),m1=Float4::Load(pM+4),m2=Float4::Load(pM+8),m3=Float4::Load(pM+12);
+            a0=math::MulAdd(a0,q,m0*m0);a1=math::MulAdd(a1,q,m1*m1);
+            a2=math::MulAdd(a2,q,m2*m2);a3=math::MulAdd(a3,q,m3*m3);
           }
-          a0.to(aBuf+s);a1.to(aBuf+s+4);a2.to(aBuf+s+8);a3.to(aBuf+s+12);
+          a0.Store(aBuf+s);a1.Store(aBuf+s+4);a2.Store(aBuf+s+8);a3.Store(aBuf+s+12);
         }
         for(;s+4<=frames;s+=4){
-          Four halfSum=Four::all(0.f);
+          Float4 halfSum=Float4::Splat(0.f);
           for(int j=0;j<len;++j)
-            halfSum=Four::mulAdd(halfSum,Four::at(slopeBuf[j]+s),Four::at(slopeBuf[j+m]+s));
+            halfSum=math::MulAdd(halfSum,Float4::Load(slopeBuf[j]+s),Float4::Load(slopeBuf[j+m]+s));
           for(int j=jLo;j<m-2-j;++j)
-            halfSum=Four::mulAdd(halfSum,Four::at(slopeBuf[j]+s),Four::at(slopeBuf[m-2-j]+s));
-          Four a4=Four::all(.5f)*halfSum;
+            halfSum=math::MulAdd(halfSum,Float4::Load(slopeBuf[j]+s),Float4::Load(slopeBuf[m-2-j]+s));
+          Float4 a4=Float4::Splat(.5f)*halfSum;
           if(hasMid){
-            const Four mid=Four::at(slopeBuf[jMid]+s);
-            a4=Four::mulAdd(a4,Four::all(.25f),mid*mid);
+            const Float4 mid=Float4::Load(slopeBuf[jMid]+s);
+            a4=math::MulAdd(a4,Float4::Splat(.25f),mid*mid);
           }
-          a4.to(aBuf+s);
+          a4.Store(aBuf+s);
         }
         for(;s<frames;++s){
           float halfSum=0.f;
@@ -4094,7 +4105,7 @@ struct Piano::Impl {
       math::MemSet(static_cast<void*>(openStates+g.row),0,g.rows*sizeof(OpenState));
       math::MemSet(static_cast<void*>(openCoeffs+g.row),0,g.rows*sizeof(OpenCoeff));
       math::MemSet(static_cast<void*>(openRowEnd+g.row),0,g.rows*sizeof(OpenRowEnd));
-      math::MemSet(static_cast<void*>(openFlushMin+g.row),0,g.rows*sizeof(Four));
+      math::MemSet(static_cast<void*>(openFlushMin+g.row),0,g.rows*sizeof(Float4));
       int maxSpeak=-1;
       for(int lane=0;lane<g.lanes;++lane){
         const int k=g.laneKey[lane];
@@ -4103,12 +4114,12 @@ struct Piano::Impl {
         for(int r=0;r<bankSlots;++r){const int at=k*bankSlots+r;const int rowAt=g.row+r;
           OpenState& st=openStates[rowAt];OpenCoeff& cf=openCoeffs[rowAt];OpenRowEnd& erow=openRowEnd[rowAt];
           const float out=bankOut[at];
-          st.re.set(lane,bankRe[at]*out);st.im.set(lane,bankIm[at]*out);
-          cf.turnRe.set(lane,bankTurnRe[at]);cf.turnIm.set(lane,bankTurnIm[at]);
-          cf.backRatio.set(lane,out!=0.f?bankBack[at]/out:0.f);
-          cf.lagInRe.set(lane,bankLagRe[at]*bankIn[at]*out);cf.lagInIm.set(lane,bankLagIm[at]*bankIn[at]*out);
-          erow.re.set(lane,bankLagRe[at]*bankEnd[at]*out);erow.im.set(lane,bankLagIm[at]*bankEnd[at]*out);
-          openFlushMin[rowAt].set(lane,1e-18f*fastAbsf(out));
+          st.re.v[lane]=bankRe[at]*out;st.im.v[lane]=bankIm[at]*out;
+          cf.turnRe.v[lane]=bankTurnRe[at];cf.turnIm.v[lane]=bankTurnIm[at];
+          cf.backRatio.v[lane]=out!=0.f?bankBack[at]/out:0.f;
+          cf.lagInRe.v[lane]=bankLagRe[at]*bankIn[at]*out;cf.lagInIm.v[lane]=bankLagIm[at]*bankIn[at]*out;
+          erow.re.v[lane]=bankLagRe[at]*bankEnd[at]*out;erow.im.v[lane]=bankLagIm[at]*bankEnd[at]*out;
+          openFlushMin[rowAt].v[lane]=1e-18f*fastAbsf(out);
           if(r<bankSpeaking[k]&&(bankRe[at]!=0.f||bankIm[at]!=0.f))speakNonZero=true;
           if(slotLive(bankRe[at],bankIm[at],bankIn[at],bankEnd[at],out,bankBack[at])){
             if(r<speakCap)maxSpeak=std::max(maxSpeak,r);else g.duplexRows=true;
@@ -4118,12 +4129,12 @@ struct Piano::Impl {
           for(int r=0;r<bankUpperSlots;++r){const int at=k*bankUpperSlots+r;const int rowAt=g.row+bankSlots+r;
             OpenState& st=openStates[rowAt];OpenCoeff& cf=openCoeffs[rowAt];OpenRowEnd& erow=openRowEnd[rowAt];
             const float out=bankUpOut[at];
-            st.re.set(lane,bankUpRe[at]*out);st.im.set(lane,bankUpIm[at]*out);
-            cf.turnRe.set(lane,bankUpTurnRe[at]);cf.turnIm.set(lane,bankUpTurnIm[at]);
-            cf.backRatio.set(lane,out!=0.f?bankUpBack[at]/out:0.f);
-            cf.lagInRe.set(lane,bankUpLagRe[at]*bankUpIn[at]*out);cf.lagInIm.set(lane,bankUpLagIm[at]*bankUpIn[at]*out);
-            erow.re.set(lane,bankUpLagRe[at]*bankUpEnd[at]*out);erow.im.set(lane,bankUpLagIm[at]*bankUpEnd[at]*out);
-            openFlushMin[rowAt].set(lane,1e-18f*fastAbsf(out));
+            st.re.v[lane]=bankUpRe[at]*out;st.im.v[lane]=bankUpIm[at]*out;
+            cf.turnRe.v[lane]=bankUpTurnRe[at];cf.turnIm.v[lane]=bankUpTurnIm[at];
+            cf.backRatio.v[lane]=out!=0.f?bankUpBack[at]/out:0.f;
+            cf.lagInRe.v[lane]=bankUpLagRe[at]*bankUpIn[at]*out;cf.lagInIm.v[lane]=bankUpLagIm[at]*bankUpIn[at]*out;
+            erow.re.v[lane]=bankUpLagRe[at]*bankUpEnd[at]*out;erow.im.v[lane]=bankUpLagIm[at]*bankUpEnd[at]*out;
+            openFlushMin[rowAt].v[lane]=1e-18f*fastAbsf(out);
             if(bankUpRe[at]!=0.f||bankUpIm[at]!=0.f)speakNonZero=true;
             if(slotLive(bankUpRe[at],bankUpIm[at],bankUpIn[at],bankUpEnd[at],out,bankUpBack[at]))
               maxSpeak=std::max(maxSpeak,bankSlots+r);
@@ -4141,16 +4152,16 @@ struct Piano::Impl {
     for(int r=0;r<bankSlots;++r){const int at=i*bankSlots+r;const int rowAt=g.row+r;
       OpenCoeff& cf=openCoeffs[rowAt];OpenRowEnd& erow=openRowEnd[rowAt];
       const float out=bankOut[at];
-      cf.turnRe.set(lane,bankTurnRe[at]);cf.turnIm.set(lane,bankTurnIm[at]);
-      cf.lagInRe.set(lane,bankLagRe[at]*bankIn[at]*out);cf.lagInIm.set(lane,bankLagIm[at]*bankIn[at]*out);
-      erow.re.set(lane,bankLagRe[at]*bankEnd[at]*out);erow.im.set(lane,bankLagIm[at]*bankEnd[at]*out);}
+      cf.turnRe.v[lane]=bankTurnRe[at];cf.turnIm.v[lane]=bankTurnIm[at];
+      cf.lagInRe.v[lane]=bankLagRe[at]*bankIn[at]*out;cf.lagInIm.v[lane]=bankLagIm[at]*bankIn[at]*out;
+      erow.re.v[lane]=bankLagRe[at]*bankEnd[at]*out;erow.im.v[lane]=bankLagIm[at]*bankEnd[at]*out;}
     if(g.upper){
       for(int r=0;r<bankUpperSlots;++r){const int at=i*bankUpperSlots+r;const int rowAt=g.row+bankSlots+r;
         OpenCoeff& cf=openCoeffs[rowAt];OpenRowEnd& erow=openRowEnd[rowAt];
         const float out=bankUpOut[at];
-        cf.turnRe.set(lane,bankUpTurnRe[at]);cf.turnIm.set(lane,bankUpTurnIm[at]);
-        cf.lagInRe.set(lane,bankUpLagRe[at]*bankUpIn[at]*out);cf.lagInIm.set(lane,bankUpLagIm[at]*bankUpIn[at]*out);
-        erow.re.set(lane,bankUpLagRe[at]*bankUpEnd[at]*out);erow.im.set(lane,bankUpLagIm[at]*bankUpEnd[at]*out);}
+        cf.turnRe.v[lane]=bankUpTurnRe[at];cf.turnIm.v[lane]=bankUpTurnIm[at];
+        cf.lagInRe.v[lane]=bankUpLagRe[at]*bankUpIn[at]*out;cf.lagInIm.v[lane]=bankUpLagIm[at]*bankUpIn[at]*out;
+        erow.re.v[lane]=bankUpLagRe[at]*bankUpEnd[at]*out;erow.im.v[lane]=bankUpLagIm[at]*bankUpEnd[at]*out;}
     }
   }
   void syncBankGroupCoeffs(const BankGroup& g) noexcept {
@@ -4160,15 +4171,15 @@ struct Piano::Impl {
       const int rowAt=g.row+r;
       OpenCoeff& cf=openCoeffs[rowAt];OpenRowEnd& erow=openRowEnd[rowAt];
       const float out0=bankOut[a0],out1=bankOut[a1],out2=bankOut[a2],out3=bankOut[a3];
-      cf.turnRe=Four::make(bankTurnRe[a0],bankTurnRe[a1],bankTurnRe[a2],bankTurnRe[a3]);
-      cf.turnIm=Four::make(bankTurnIm[a0],bankTurnIm[a1],bankTurnIm[a2],bankTurnIm[a3]);
-      cf.lagInRe=Four::make(bankLagRe[a0]*bankIn[a0]*out0,bankLagRe[a1]*bankIn[a1]*out1,
+      cf.turnRe=Float4::Of(bankTurnRe[a0],bankTurnRe[a1],bankTurnRe[a2],bankTurnRe[a3]);
+      cf.turnIm=Float4::Of(bankTurnIm[a0],bankTurnIm[a1],bankTurnIm[a2],bankTurnIm[a3]);
+      cf.lagInRe=Float4::Of(bankLagRe[a0]*bankIn[a0]*out0,bankLagRe[a1]*bankIn[a1]*out1,
                             bankLagRe[a2]*bankIn[a2]*out2,bankLagRe[a3]*bankIn[a3]*out3);
-      cf.lagInIm=Four::make(bankLagIm[a0]*bankIn[a0]*out0,bankLagIm[a1]*bankIn[a1]*out1,
+      cf.lagInIm=Float4::Of(bankLagIm[a0]*bankIn[a0]*out0,bankLagIm[a1]*bankIn[a1]*out1,
                             bankLagIm[a2]*bankIn[a2]*out2,bankLagIm[a3]*bankIn[a3]*out3);
-      erow.re=Four::make(bankLagRe[a0]*bankEnd[a0]*out0,bankLagRe[a1]*bankEnd[a1]*out1,
+      erow.re=Float4::Of(bankLagRe[a0]*bankEnd[a0]*out0,bankLagRe[a1]*bankEnd[a1]*out1,
                          bankLagRe[a2]*bankEnd[a2]*out2,bankLagRe[a3]*bankEnd[a3]*out3);
-      erow.im=Four::make(bankLagIm[a0]*bankEnd[a0]*out0,bankLagIm[a1]*bankEnd[a1]*out1,
+      erow.im=Float4::Of(bankLagIm[a0]*bankEnd[a0]*out0,bankLagIm[a1]*bankEnd[a1]*out1,
                          bankLagIm[a2]*bankEnd[a2]*out2,bankLagIm[a3]*bankEnd[a3]*out3);
     }
     if(g.upper){
@@ -4177,15 +4188,15 @@ struct Piano::Impl {
         const int rowAt=g.row+bankSlots+r;
         OpenCoeff& cf=openCoeffs[rowAt];OpenRowEnd& erow=openRowEnd[rowAt];
         const float out0=bankUpOut[a0],out1=bankUpOut[a1],out2=bankUpOut[a2],out3=bankUpOut[a3];
-        cf.turnRe=Four::make(bankUpTurnRe[a0],bankUpTurnRe[a1],bankUpTurnRe[a2],bankUpTurnRe[a3]);
-        cf.turnIm=Four::make(bankUpTurnIm[a0],bankUpTurnIm[a1],bankUpTurnIm[a2],bankUpTurnIm[a3]);
-        cf.lagInRe=Four::make(bankUpLagRe[a0]*bankUpIn[a0]*out0,bankUpLagRe[a1]*bankUpIn[a1]*out1,
+        cf.turnRe=Float4::Of(bankUpTurnRe[a0],bankUpTurnRe[a1],bankUpTurnRe[a2],bankUpTurnRe[a3]);
+        cf.turnIm=Float4::Of(bankUpTurnIm[a0],bankUpTurnIm[a1],bankUpTurnIm[a2],bankUpTurnIm[a3]);
+        cf.lagInRe=Float4::Of(bankUpLagRe[a0]*bankUpIn[a0]*out0,bankUpLagRe[a1]*bankUpIn[a1]*out1,
                               bankUpLagRe[a2]*bankUpIn[a2]*out2,bankUpLagRe[a3]*bankUpIn[a3]*out3);
-        cf.lagInIm=Four::make(bankUpLagIm[a0]*bankUpIn[a0]*out0,bankUpLagIm[a1]*bankUpIn[a1]*out1,
+        cf.lagInIm=Float4::Of(bankUpLagIm[a0]*bankUpIn[a0]*out0,bankUpLagIm[a1]*bankUpIn[a1]*out1,
                               bankUpLagIm[a2]*bankUpIn[a2]*out2,bankUpLagIm[a3]*bankUpIn[a3]*out3);
-        erow.re=Four::make(bankUpLagRe[a0]*bankUpEnd[a0]*out0,bankUpLagRe[a1]*bankUpEnd[a1]*out1,
+        erow.re=Float4::Of(bankUpLagRe[a0]*bankUpEnd[a0]*out0,bankUpLagRe[a1]*bankUpEnd[a1]*out1,
                            bankUpLagRe[a2]*bankUpEnd[a2]*out2,bankUpLagRe[a3]*bankUpEnd[a3]*out3);
-        erow.im=Four::make(bankUpLagIm[a0]*bankUpEnd[a0]*out0,bankUpLagIm[a1]*bankUpEnd[a1]*out1,
+        erow.im=Float4::Of(bankUpLagIm[a0]*bankUpEnd[a0]*out0,bankUpLagIm[a1]*bankUpEnd[a1]*out1,
                            bankUpLagIm[a2]*bankUpEnd[a2]*out2,bankUpLagIm[a3]*bankUpEnd[a3]*out3);
       }
     }
@@ -4193,9 +4204,9 @@ struct Piano::Impl {
   void zeroBankKeyState(int i,int speakEnd,bool clearUpper) noexcept {
     const BankGroup& g=bankGroups[keyBankGroup[i]];
     const int lane=keyBankLane[i];
-    for(int r=0;r<speakEnd;++r){openStates[g.row+r].re.set(lane,0.f);openStates[g.row+r].im.set(lane,0.f);}
+    for(int r=0;r<speakEnd;++r){openStates[g.row+r].re.v[lane]=0.f;openStates[g.row+r].im.v[lane]=0.f;}
     if(clearUpper){
-      for(int r=0;r<bankUpperSlots;++r){openStates[g.row+bankSlots+r].re.set(lane,0.f);openStates[g.row+bankSlots+r].im.set(lane,0.f);}
+      for(int r=0;r<bankUpperSlots;++r){openStates[g.row+bankSlots+r].re.v[lane]=0.f;openStates[g.row+bankSlots+r].im.v[lane]=0.f;}
     }
     if(speakEnd>=bankSpeaking[i]&&(clearUpper||!bankUpperActive[i]))bankSpeakNonZero[i]=false;
   }
@@ -4203,7 +4214,7 @@ struct Piano::Impl {
     math::MemSet(bankRe,0,sizeof(bankRe));math::MemSet(bankIm,0,sizeof(bankIm));
     math::MemSet(bankUpRe,0,sizeof(bankUpRe));math::MemSet(bankUpIm,0,sizeof(bankUpIm));
     math::MemSet(bankSpeakNonZero,0,sizeof(bankSpeakNonZero));
-    for(int r=0;r<bankRowCount;++r){openStates[r].re=Four::all(0);openStates[r].im=Four::all(0);}
+    for(int r=0;r<bankRowCount;++r){openStates[r].re=Float4::Splat(0);openStates[r].im=Float4::Splat(0);}
   }
   void bankComplexAt(int i,int k,float& bre,float& bim) const noexcept {
     bre=bim=0;
@@ -4227,14 +4238,14 @@ struct Piano::Impl {
       const float out=bankOut[at];
       if(out==0)continue;
       OpenState& st=openStates[g.row+k];
-      st.im.set(lane,st.im[lane]+out*pluck*static_cast<float>(math::Sin((k+1)*pi*.115)/((k+1)*(k+1))));
+      st.im.v[lane]=st.im[lane]+out*pluck*static_cast<float>(math::Sin((k+1)*pi*.115)/((k+1)*(k+1)));
       touched=true;}
     if(bankUpperActive[i]){
       for(int u=0;u<bankUpperSlots;++u){const int at=i*bankUpperSlots+u,n=bankSlots+u+1;
         const float out=bankUpOut[at];
         if(out==0)continue;
         OpenState& st=openStates[g.row+bankSlots+u];
-        st.im.set(lane,st.im[lane]+out*pluck*static_cast<float>(math::Sin(n*pi*.115)/(n*n)));
+        st.im.v[lane]=st.im[lane]+out*pluck*static_cast<float>(math::Sin(n*pi*.115)/(n*n));
         touched=true;}
     }
     if(touched)bankSpeakNonZero[i]=true;
@@ -4951,7 +4962,7 @@ struct Piano::Impl {
               // Two-pole state is bridge-scaled; comparing against `still` is safe because prune scales floor2 by bridge[k]^2.
               const auto flushRange=[&](int o,int k0,int k1){
                 int k=k0;
-                for(;k+4<=k1;k+=4){Four::flushTiny(Four::at(v.im+o+k)).to(v.im+o+k);Four::flushTiny(Four::at(v.re+o+k)).to(v.re+o+k);}
+                for(;k+4<=k1;k+=4){math::FlushTiny(Float4::Load(v.im+o+k)).Store(v.im+o+k);math::FlushTiny(Float4::Load(v.re+o+k)).Store(v.re+o+k);}
                 for(;k<k1;++k){if(!(fastAbsf(v.im[o+k])>still))v.im[o+k]=0.f;if(!(fastAbsf(v.re[o+k])>still))v.re[o+k]=0.f;}
               };
               const int s0=twoPoleStart0(v),across=std::min(v.sounding,v.across),sa=twoPoleStartAcross(v,across);
@@ -5075,9 +5086,9 @@ struct Piano::Impl {
     if(++bankFlushPhase>=5){
       bankFlushPhase=0;
       for(int r=0;r<bankRowCount;++r){
-        const Four thr=openFlushMin[r];
-        openStates[r].re=Four::flushBelow(openStates[r].re,thr);
-        openStates[r].im=Four::flushBelow(openStates[r].im,thr);
+        const Float4 thr=openFlushMin[r];
+        openStates[r].re=flushBelow(openStates[r].re,thr);
+        openStates[r].im=flushBelow(openStates[r].im,thr);
       }
     }
     quietChunks=sounding||loud>1e-9f?0:quietChunks+1;loud=0;
@@ -5229,12 +5240,12 @@ struct Piano::Impl {
         }
         int s=0;
         if(frames>=4){
-          const Four invEnv4=Four::all(invEnv),invDrive4=Four::all(invDrive);
-          const Four one4=Four::all(1.f),c65=Four::all(.65f),c165=Four::all(1.65f),gain4=Four::all(gain);
+          const Float4 invEnv4=Float4::Splat(invEnv),invDrive4=Float4::Splat(invDrive);
+          const Float4 one4=Float4::Splat(1.f),c65=Float4::Splat(.65f),c165=Float4::Splat(1.65f),gain4=Float4::Splat(gain);
           for(;s+4<=frames;s+=4){
-            const Four e=Four::at(envBuf+s)*invEnv4,e2=e*e,gate=e2/(one4+e2);
-            const Four xb=Four::at(xbBuf+s),u=xb*invDrive4,u2=u*u,nl=(c65*u2)/(c165+u2);
-            (gain4*gate*xb*nl).to(envBuf+s);
+            const Float4 e=Float4::Load(envBuf+s)*invEnv4,e2=e*e,gate=e2/(one4+e2);
+            const Float4 xb=Float4::Load(xbBuf+s),u=xb*invDrive4,u2=u*u,nl=(c65*u2)/(c165+u2);
+            (gain4*gate*xb*nl).Store(envBuf+s);
           }
         }
         for(;s<frames;++s){
@@ -5397,7 +5408,7 @@ struct Piano::Impl {
         if(ab.env>0.f||fastAbs(bpS.z1[0])+fastAbs(bpS.z2[0])+fastAbs(bpS.z1[1])+fastAbs(bpS.z2[1])>0.){
           ab.rng^=ab.rng<<13;ab.rng^=ab.rng>>17;ab.rng^=ab.rng<<5;
           const double w=(static_cast<double>(ab.rng)*(2./4294967296.)-1.)*ab.env;
-          const Two y=runBiquadTwo(bpC,bpS,Two::all(w));
+          const Double2 y=runBiquadTwo(bpC,bpS,Double2::Splat(w));
           airY=ab.airScale*static_cast<float>(ab.woodGain*y[0]+ab.feltGain*y[1]);
         }
         if(thump!=0.f){
@@ -5480,12 +5491,12 @@ struct Piano::Impl {
         for(int p=0;p<points;p+=2){
           const float* row0=table->frameKernel[p],*row1=table->frameKernel[p+1];
           BiquadStateTwo st=BiquadStateTwo::pack(frameTravel[p],frameTravel[p+1]);
-          Two at=Two::make(frameAt[p],frameAt[p+1]);
+          Double2 at=Double2::Of(frameAt[p],frameAt[p+1]);
           for(int s=0;s<frames;++s){
             double m0=0,m1=0;
             for(int q=0;q<points;++q){const double b=blowAt[q][s];m0+=row0[q]*b;m1+=row1[q]*b;}
-            const Two to=runBiquadTwo(ftC,st,Two::make(frameGive*m0,frameGive*m1));
-            const Two step=to-at;at=to;
+            const Double2 to=runBiquadTwo(ftC,st,Double2::Of(frameGive*m0,frameGive*m1));
+            const Double2 step=to-at;at=to;
             pushedAt[p][s]=static_cast<float>(step[0]);
             pushedAt[p+1][s]=static_cast<float>(step[1]);
           }
@@ -5495,11 +5506,11 @@ struct Piano::Impl {
       }else{
         for(int p=0;p<points;p+=2){
           BiquadStateTwo st=BiquadStateTwo::pack(frameTravel[p],frameTravel[p+1]);
-          Two at=Two::make(frameAt[p],frameAt[p+1]);
-          const Two zero=Two::all(0.);
+          Double2 at=Double2::Of(frameAt[p],frameAt[p+1]);
+          const Double2 zero=Double2::Splat(0.);
           for(int s=0;s<frames;++s){
-            const Two to=runBiquadTwo(ftC,st,zero);
-            const Two step=to-at;at=to;
+            const Double2 to=runBiquadTwo(ftC,st,zero);
+            const Double2 step=to-at;at=to;
             pushedAt[p][s]=static_cast<float>(step[0]);
             pushedAt[p+1][s]=static_cast<float>(step[1]);
           }
@@ -5557,18 +5568,18 @@ struct Piano::Impl {
         if(!open&&!hasDuplex&&!bankAwake[i])continue;
         if(bankDamper[i]!=bankApplied[i]){const float d=bankDamper[i];
           float dCore=0.f,dSpan=0.f;damperEngageTerms(d,dCore,dSpan);
-          const Four vCore=Four::all(dCore),vSpan=Four::all(dSpan);
+          const Float4 vCore=Float4::Splat(dCore),vSpan=Float4::Splat(dSpan);
           for(int k=0;k<8;k+=4){
-            const Four op=Four::at(bankOpen+o+k),dm=Four::at(bankDamped+o+k);
-            const Four gp=Four::mulAdd(op,dm-op,Four::mulAdd(vCore,vSpan,Four::at(bankNap+o+k)));
-            (Four::at(bankCos+o+k)*gp).to(bankTurnRe+o+k);
-            (Four::at(bankSin+o+k)*gp).to(bankTurnIm+o+k);
+            const Float4 op=Float4::Load(bankOpen+o+k),dm=Float4::Load(bankDamped+o+k);
+            const Float4 gp=math::MulAdd(op,dm-op,math::MulAdd(vCore,vSpan,Float4::Load(bankNap+o+k)));
+            (Float4::Load(bankCos+o+k)*gp).Store(bankTurnRe+o+k);
+            (Float4::Load(bankSin+o+k)*gp).Store(bankTurnIm+o+k);
           }
           if(!keyHasDuplex){
-            const Four op=Four::at(bankOpen+o+8),dm=Four::at(bankDamped+o+8);
-            const Four gp=Four::mulAdd(op,dm-op,Four::mulAdd(vCore,vSpan,Four::at(bankNap+o+8)));
-            (Four::at(bankCos+o+8)*gp).to(bankTurnRe+o+8);
-            (Four::at(bankSin+o+8)*gp).to(bankTurnIm+o+8);
+            const Float4 op=Float4::Load(bankOpen+o+8),dm=Float4::Load(bankDamped+o+8);
+            const Float4 gp=math::MulAdd(op,dm-op,math::MulAdd(vCore,vSpan,Float4::Load(bankNap+o+8)));
+            (Float4::Load(bankCos+o+8)*gp).Store(bankTurnRe+o+8);
+            (Float4::Load(bankSin+o+8)*gp).Store(bankTurnIm+o+8);
           }else{
             for(int k=8;k<bankPartials;++k){
               const float gp=bankOpen[o+k]+(bankDamped[o+k]-bankOpen[o+k])*(dCore+dSpan*bankNap[o+k]);
@@ -5580,13 +5591,13 @@ struct Piano::Impl {
             }
           }
           const auto lag2=[](const float* tr,const float* ti,float* lr,float* li) noexcept {
-            const Two r=Two::make(static_cast<double>(tr[0]),static_cast<double>(tr[1]));
-            const Two y=Two::make(static_cast<double>(ti[0]),static_cast<double>(ti[1]));
-            const Two off=Two::all(1.)-r;
-            const Two rawSize=Two::mulAdd(off*off,y,y);
-            const Two size=Two::make(std::max(1e-30,rawSize[0]),std::max(1e-30,rawSize[1]));
-            const Two outRe=Two::mulSub(r*off,y,y)/size;
-            const Two outIm=y/size;
+            const Double2 r=Double2::Of(static_cast<double>(tr[0]),static_cast<double>(tr[1]));
+            const Double2 y=Double2::Of(static_cast<double>(ti[0]),static_cast<double>(ti[1]));
+            const Double2 off=Double2::Splat(1.)-r;
+            const Double2 rawSize=math::MulAdd(off*off,y,y);
+            const Double2 size=Double2::Of(std::max(1e-30,rawSize[0]),std::max(1e-30,rawSize[1]));
+            const Double2 outRe=math::MulSub(r*off,y,y)/size;
+            const Double2 outIm=y/size;
             lr[0]=static_cast<float>(outRe[0]);lr[1]=static_cast<float>(outRe[1]);
             li[0]=static_cast<float>(outIm[0]);li[1]=static_cast<float>(outIm[1]);
           };
@@ -5594,10 +5605,10 @@ struct Piano::Impl {
           for(int k=0;k<lagSlots;k+=2)lag2(bankTurnRe+o+k,bankTurnIm+o+k,bankLagRe+o+k,bankLagIm+o+k);
           if(keyHasUpper){
             for(int u=0;u<bankUpperSlots;u+=4){
-              const Four op=Four::at(bankUpOpen+uo+u),dm=Four::at(bankUpDamped+uo+u);
-              const Four gp=Four::mulAdd(op,dm-op,Four::mulAdd(vCore,vSpan,Four::at(bankUpNap+uo+u)));
-              (Four::at(bankUpCos+uo+u)*gp).to(bankUpTurnRe+uo+u);
-              (Four::at(bankUpSin+uo+u)*gp).to(bankUpTurnIm+uo+u);
+              const Float4 op=Float4::Load(bankUpOpen+uo+u),dm=Float4::Load(bankUpDamped+uo+u);
+              const Float4 gp=math::MulAdd(op,dm-op,math::MulAdd(vCore,vSpan,Float4::Load(bankUpNap+uo+u)));
+              (Float4::Load(bankUpCos+uo+u)*gp).Store(bankUpTurnRe+uo+u);
+              (Float4::Load(bankUpSin+uo+u)*gp).Store(bankUpTurnIm+uo+u);
             }
             for(int u=0;u<bankUpperSlots;u+=2)lag2(bankUpTurnRe+uo+u,bankUpTurnIm+uo+u,bankUpLagRe+uo+u,bankUpLagIm+uo+u);
           }
@@ -5654,7 +5665,7 @@ struct Piano::Impl {
       const double invSr=1./sampleRate,tLeak=travelLeak,cLeak=crossLeak,dLeak=duplexLeak,mob=mobility,cIn=crossIn,cOut=crossOut;
       for(int s=0;s<frames;++s){
         alignas(16) float moved[points],duplexMoved[points];
-        Four sums[points/4];
+        Float4 sums[points/4];
         {float low[points];
         for(int p=0;p<points;++p){
           const double push=(bridged[p][s]+bridgeBack[p])*invSr,before=travel[p],lowBefore=crossTravel[p];
@@ -5665,13 +5676,13 @@ struct Piano::Impl {
           duplexMoved[p]=static_cast<float>(mob*nextD);
           low[p]=static_cast<float>(cIn*(nextC-lowBefore)-cOut*stepT);
         }
-        for(int j=0;j<points/4;++j)sums[j]=Four::at(moved+4*j);
-        for(int q=0;q<points;++q){const Four by=Four::all(low[q]);
+        for(int j=0;j<points/4;++j)sums[j]=Float4::Load(moved+4*j);
+        for(int q=0;q<points;++q){const Float4 by=Float4::Splat(low[q]);
 #if defined(__clang__)
 #pragma unroll
 #endif
-          for(int j=0;j<points/4;++j)sums[j]=Four::mulAdd(sums[j],Four::at(cross[q]+4*j),by);}
-        for(int j=0;j<points/4;++j)sums[j].to(moved+4*j);}
+          for(int j=0;j<points/4;++j)sums[j]=math::MulAdd(sums[j],Float4::Load(cross[q]+4*j),by);}
+        for(int j=0;j<points/4;++j)sums[j].Store(moved+4*j);}
         const double more=2*controls.sympathetic-answering;
         answering=fastAbs(more)<1e-4?2*controls.sympathetic:answering+more*answerStep;
         const float answers=static_cast<float>(answering);
@@ -5685,37 +5696,37 @@ struct Piano::Impl {
           const bool duplexRows=(flags&flagDuplexRows)!=0;
           const bool allDuplex=(flags&flagAllDuplex)!=0;
           const bool anySpeak=(flags&flagAnySpeak)!=0;
-          Four moving{},last{},pushing{};
+          Float4 moving{},last{},pushing{};
           if(fullOpen){
-            const Four ans4=Four::all(answers);
-            const Four a=Four::at(ag.a),b=Four::at(ag.b);
-            const Four m0=Four::make(moved[ag.point[0]],moved[ag.point[1]],moved[ag.point[2]],moved[ag.point[3]]);
-            const Four m1=Four::make(moved[ag.point[0]+1],moved[ag.point[1]+1],moved[ag.point[2]+1],moved[ag.point[3]+1]);
-            Four bridge=Four::mulAdd(b*m1,a,m0);
+            const Float4 ans4=Float4::Splat(answers);
+            const Float4 a=Float4::Load(ag.a),b=Float4::Load(ag.b);
+            const Float4 m0=Float4::Of(moved[ag.point[0]],moved[ag.point[1]],moved[ag.point[2]],moved[ag.point[3]]);
+            const Float4 m1=Float4::Of(moved[ag.point[0]+1],moved[ag.point[1]+1],moved[ag.point[2]+1],moved[ag.point[3]+1]);
+            Float4 bridge=math::MulAdd(b*m1,a,m0);
             if(flags&flagAnyOwn){
               const float* const* ob=activeOwnBridge[n];
-              bridge=bridge-Four::make(ob[0][s],ob[1][s],ob[2][s],ob[3][s]);
+              bridge=bridge-Float4::Of(ob[0][s],ob[1][s],ob[2][s],ob[3][s]);
             }
             moving=ans4*bridge;
             if(duplexRows){
-              const Four dm0=Four::make(duplexMoved[ag.point[0]],duplexMoved[ag.point[1]],duplexMoved[ag.point[2]],duplexMoved[ag.point[3]]);
-              const Four dm1=Four::make(duplexMoved[ag.point[0]+1],duplexMoved[ag.point[1]+1],duplexMoved[ag.point[2]+1],duplexMoved[ag.point[3]+1]);
-              const Four dm=Four::mulAdd(b*dm1,a,dm0);
+              const Float4 dm0=Float4::Of(duplexMoved[ag.point[0]],duplexMoved[ag.point[1]],duplexMoved[ag.point[2]],duplexMoved[ag.point[3]]);
+              const Float4 dm1=Float4::Of(duplexMoved[ag.point[0]+1],duplexMoved[ag.point[1]+1],duplexMoved[ag.point[2]+1],duplexMoved[ag.point[3]+1]);
+              const Float4 dm=math::MulAdd(b*dm1,a,dm0);
               if(allDuplex)last=dm;
               else{
                 float lasts[4];
                 for(int lane=0;lane<4;++lane)lasts[lane]=(ag.duplexMask&(1<<lane))?dm[lane]:moving[lane];
-                last=Four::at(lasts);
+                last=Float4::Load(lasts);
               }
             }
             if constexpr(hasEnds){
               const ActiveGroupEnds& ae=activeEnds[n];
-              const Four p0=Four::make(pushedAt[ae.framePlace[0]][s],pushedAt[ae.framePlace[1]][s],pushedAt[ae.framePlace[2]][s],pushedAt[ae.framePlace[3]][s]);
-              const Four p1=Four::make(pushedAt[ae.framePlace[0]+1][s],pushedAt[ae.framePlace[1]+1][s],pushedAt[ae.framePlace[2]+1][s],pushedAt[ae.framePlace[3]+1][s]);
-              Four pushed=Four::mulAdd(p0,Four::at(ae.frameMix),p1-p0);
+              const Float4 p0=Float4::Of(pushedAt[ae.framePlace[0]][s],pushedAt[ae.framePlace[1]][s],pushedAt[ae.framePlace[2]][s],pushedAt[ae.framePlace[3]][s]);
+              const Float4 p1=Float4::Of(pushedAt[ae.framePlace[0]+1][s],pushedAt[ae.framePlace[1]+1][s],pushedAt[ae.framePlace[2]+1][s],pushedAt[ae.framePlace[3]+1][s]);
+              Float4 pushed=math::MulAdd(p0,Float4::Load(ae.frameMix),p1-p0);
               if(flags&flagAnyOwn){
                 const float* const* on=activeOwnNear[n];
-                pushed=Four::mulSub(pushed,Four::at(ae.frameOwn),Four::make(on[0][s],on[1][s],on[2][s],on[3][s]));
+                pushed=math::MulSub(pushed,Float4::Load(ae.frameOwn),Float4::Of(on[0][s],on[1][s],on[2][s],on[3][s]));
               }
               pushing=ans4*pushed;
             }
@@ -5771,37 +5782,37 @@ struct Piano::Impl {
                 }
               }
             }
-            moving=Four::at(xs);
-            last=Four::at(lasts);
-            if constexpr(hasEnds)pushing=Four::at(ys);
+            moving=Float4::Load(xs);
+            last=Float4::Load(lasts);
+            if constexpr(hasEnds)pushing=Float4::Load(ys);
           }
           OpenState* stRow=openStates+ag.row;
           const OpenCoeff* cfRow=openCoeffs+ag.row;
           const OpenRowEnd* endRow=openRowEnd+ag.row;
-          Four sum[2]{Four::all(0),Four::all(0)},gives[2]{Four::all(0),Four::all(0)};
-          const auto step=[&](int r,Four drive,int strand) noexcept {
+          Float4 sum[2]{Float4::Splat(0),Float4::Splat(0)},gives[2]{Float4::Splat(0),Float4::Splat(0)};
+          const auto step=[&](int r,Float4 drive,int strand) noexcept {
             OpenState& m=stRow[r];
             const OpenCoeff& c=cfRow[r];
-            Four re=Four::mulSub(Four::mulSub(c.turnRe*m.re,c.turnIm,m.im),c.lagInRe,drive);
-            Four im=Four::mulSub(Four::mulAdd(c.turnIm*m.re,c.turnRe,m.im),c.lagInIm,drive);
+            Float4 re=math::MulSub(math::MulSub(c.turnRe*m.re,c.turnIm,m.im),c.lagInRe,drive);
+            Float4 im=math::MulSub(math::MulAdd(c.turnIm*m.re,c.turnRe,m.im),c.lagInIm,drive);
             if constexpr(hasEnds){
               const OpenRowEnd& e=endRow[r];
-              re=Four::mulSub(re,e.re,pushing);im=Four::mulSub(im,e.im,pushing);
+              re=math::MulSub(re,e.re,pushing);im=math::MulSub(im,e.im,pushing);
             }
             m.re=re;m.im=im;
-            sum[strand]+=im;gives[strand]=Four::mulAdd(gives[strand],c.backRatio,im);};
+            sum[strand]+=im;gives[strand]=math::MulAdd(gives[strand],c.backRatio,im);};
           const auto stepCoast=[&](int r,int strand) noexcept {
             OpenState& m=stRow[r];
             const OpenCoeff& c=cfRow[r];
-            const Four re=Four::mulSub(c.turnRe*m.re,c.turnIm,m.im);
-            const Four im=Four::mulAdd(c.turnIm*m.re,c.turnRe,m.im);
+            const Float4 re=math::MulSub(c.turnRe*m.re,c.turnIm,m.im);
+            const Float4 im=math::MulAdd(c.turnIm*m.re,c.turnRe,m.im);
             m.re=re;m.im=im;
-            sum[strand]+=im;gives[strand]=Four::mulAdd(gives[strand],c.backRatio,im);};
+            sum[strand]+=im;gives[strand]=math::MulAdd(gives[strand],c.backRatio,im);};
           const auto stepDuplex=[&](int r,int strand) noexcept {
             OpenState& m=stRow[r];
             const OpenCoeff& c=cfRow[r];
-            const Four re=Four::mulSub(Four::mulSub(c.turnRe*m.re,c.turnIm,m.im),c.lagInRe,last);
-            const Four im=Four::mulAdd(c.turnIm*m.re,c.turnRe,m.im);
+            const Float4 re=math::MulSub(math::MulSub(c.turnRe*m.re,c.turnIm,m.im),c.lagInRe,last);
+            const Float4 im=math::MulAdd(c.turnIm*m.re,c.turnRe,m.im);
             m.re=re;m.im=im;
             sum[strand]+=im;};
           const int speakRows=ag.speakRows;
@@ -5819,13 +5830,13 @@ struct Piano::Impl {
             if(allDuplex){stepDuplex(bankPartials,0);stepDuplex(bankPartials+1,1);}
             else{step(bankPartials,last,0);step(bankPartials+1,last,1);}
           }
-          const Four totalPull=sum[0]+sum[1];
+          const Float4 totalPull=sum[0]+sum[1];
           const bool emitGives=anySpeak||!allDuplex;
           if(ag.activeMask==0xF){
             heard[ag.keyPos[0]][s]=totalPull[0];heard[ag.keyPos[1]][s]=totalPull[1];
             heard[ag.keyPos[2]][s]=totalPull[2];heard[ag.keyPos[3]][s]=totalPull[3];
             if(emitGives){
-              const Four totalGive=gives[0]+gives[1];
+              const Float4 totalGive=gives[0]+gives[1];
               for(int lane=0;lane<4;++lane){
                 const int p=ag.point[lane];
                 const float given=totalGive[lane];
@@ -5833,7 +5844,7 @@ struct Piano::Impl {
               }
             }
           }else{
-            const Four totalGive=emitGives?(gives[0]+gives[1]):Four::all(0.f);
+            const Float4 totalGive=emitGives?(gives[0]+gives[1]):Float4::Splat(0.f);
             for(int lane=0;lane<ag.lanes;++lane){
               if(!(ag.activeMask&(1<<lane)))continue;
               heard[ag.keyPos[lane]][s]=totalPull[lane];
@@ -5846,7 +5857,7 @@ struct Piano::Impl {
           }
         }
         static_assert(points==16,"SIMD returned watchdog assumes 16 points");
-        if(!Four::anyMagBitsExceed(Four::at(returned),Four::at(returned+4),Four::at(returned+8),Four::at(returned+12),maxVoiceForceBits)){
+        if(!math::AnyMagBitsExceed(Float4::Load(returned),Float4::Load(returned+4),Float4::Load(returned+8),Float4::Load(returned+12),maxVoiceForceBits)){
           for(int p=0;p<points;++p)bridgeBack[p]=returned[p];
         }else{
           for(int p=0;p<points;++p){
@@ -5863,25 +5874,25 @@ struct Piano::Impl {
       const float* from=heard[n];const int p=k.point;
       if(frames==chunk){
         static_assert(chunk==32,"heard[n] fast path unrolls 32 samples");
-        const Four f0=Four::at(from),f1=Four::at(from+4),f2=Four::at(from+8),f3=Four::at(from+12);
-        const Four f4=Four::at(from+16),f5=Four::at(from+20),f6=Four::at(from+24),f7=Four::at(from+28);
-        if(Four::anyMagBitsExceed(f0,f1,f2,f3,maxVoiceForceBits)||
-           Four::anyMagBitsExceed(f4,f5,f6,f7,maxVoiceForceBits)){
+        const Float4 f0=Float4::Load(from),f1=Float4::Load(from+4),f2=Float4::Load(from+8),f3=Float4::Load(from+12);
+        const Float4 f4=Float4::Load(from+16),f5=Float4::Load(from+20),f6=Float4::Load(from+24),f7=Float4::Load(from+28);
+        if(math::AnyMagBitsExceed(f0,f1,f2,f3,maxVoiceForceBits)||
+           math::AnyMagBitsExceed(f4,f5,f6,f7,maxVoiceForceBits)){
           zeroBankKeyState(k.key,bankSlots,bankUpperActive[k.key]);
           bankAwake[k.key]=false;bankEnergy[k.key]=0;
           continue;
         }
-        const Four aHf4=Four::all(k.aHf),bHf4=Four::all(k.bHf);
+        const Float4 aHf4=Float4::Splat(k.aHf),bHf4=Float4::Splat(k.bHf);
         float* ap0=answered[p];float* ap1=answered[p+1];
-        const Four fs[8]{f0,f1,f2,f3,f4,f5,f6,f7};
-        Two e=Two::all(0.);
+        const Float4 fs[8]{f0,f1,f2,f3,f4,f5,f6,f7};
+        Double2 e=Double2::Splat(0.);
         for(int i=0;i<8;++i){
-          const Four fi=fs[i];
-          Four::mulAdd(Four::at(ap0+4*i),aHf4,fi).to(ap0+4*i);
-          Four::mulAdd(Four::at(ap1+4*i),bHf4,fi).to(ap1+4*i);
-          const Two p0=Two::make(static_cast<double>(fi[0]),static_cast<double>(fi[1]));
-          const Two p1=Two::make(static_cast<double>(fi[2]),static_cast<double>(fi[3]));
-          e=Two::mulAdd(Two::mulAdd(e,p0,p0),p1,p1);
+          const Float4 fi=fs[i];
+          math::MulAdd(Float4::Load(ap0+4*i),aHf4,fi).Store(ap0+4*i);
+          math::MulAdd(Float4::Load(ap1+4*i),bHf4,fi).Store(ap1+4*i);
+          const Double2 p0=Double2::Of(static_cast<double>(fi[0]),static_cast<double>(fi[1]));
+          const Double2 p1=Double2::Of(static_cast<double>(fi[2]),static_cast<double>(fi[3]));
+          e=math::MulAdd(math::MulAdd(e,p0,p0),p1,p1);
         }
         const double energy=e[0]+e[1];
         if(energy>0.)hasAnswered=true;
@@ -5906,37 +5917,37 @@ struct Piano::Impl {
     const bool runHalo=sympHaloTail>0;
     if(runHalo){
       static_assert(points%4==0,"sympHalo tilt processes 4 points in SIMD");
-      const Four sympC=Four::all(sympApCoeff);
-      const Four c841=Four::all(.841f),c309=Four::all(.309f),tiltG4=Four::all(sympTiltG);
+      const Float4 sympC=Float4::Splat(sympApCoeff);
+      const Float4 c841=Float4::Splat(.841f),c309=Float4::Splat(.309f),tiltG4=Float4::Splat(sympTiltG);
       for(int pBase=0;pBase<points;pBase+=4){
-        Four lp=Four::at(sympTiltState+pBase);
+        Float4 lp=Float4::Load(sympTiltState+pBase);
         float xBuf[4][chunk];
         int s=0;
         for(;s+4<=frames;s+=4){
-          Four a0=Four::at(answered[pBase]+s),a1=Four::at(answered[pBase+1]+s),
-               a2=Four::at(answered[pBase+2]+s),a3=Four::at(answered[pBase+3]+s);
-          (c841*a0).to(answeredHf[pBase]+s);
-          (c841*a1).to(answeredHf[pBase+1]+s);
-          (c841*a2).to(answeredHf[pBase+2]+s);
-          (c841*a3).to(answeredHf[pBase+3]+s);
-          Four::transpose4(a0,a1,a2,a3);
-          lp=Four::mulAdd(lp,tiltG4,a0-lp);a0=Four::mulAdd(c841*a0,c309,lp);
-          lp=Four::mulAdd(lp,tiltG4,a1-lp);a1=Four::mulAdd(c841*a1,c309,lp);
-          lp=Four::mulAdd(lp,tiltG4,a2-lp);a2=Four::mulAdd(c841*a2,c309,lp);
-          lp=Four::mulAdd(lp,tiltG4,a3-lp);a3=Four::mulAdd(c841*a3,c309,lp);
-          Four::transpose4(a0,a1,a2,a3);
-          a0.to(xBuf[0]+s);a1.to(xBuf[1]+s);a2.to(xBuf[2]+s);a3.to(xBuf[3]+s);
+          Float4 a0=Float4::Load(answered[pBase]+s),a1=Float4::Load(answered[pBase+1]+s),
+               a2=Float4::Load(answered[pBase+2]+s),a3=Float4::Load(answered[pBase+3]+s);
+          (c841*a0).Store(answeredHf[pBase]+s);
+          (c841*a1).Store(answeredHf[pBase+1]+s);
+          (c841*a2).Store(answeredHf[pBase+2]+s);
+          (c841*a3).Store(answeredHf[pBase+3]+s);
+          math::Transpose4x4(a0,a1,a2,a3);
+          lp=math::MulAdd(lp,tiltG4,a0-lp);a0=math::MulAdd(c841*a0,c309,lp);
+          lp=math::MulAdd(lp,tiltG4,a1-lp);a1=math::MulAdd(c841*a1,c309,lp);
+          lp=math::MulAdd(lp,tiltG4,a2-lp);a2=math::MulAdd(c841*a2,c309,lp);
+          lp=math::MulAdd(lp,tiltG4,a3-lp);a3=math::MulAdd(c841*a3,c309,lp);
+          math::Transpose4x4(a0,a1,a2,a3);
+          a0.Store(xBuf[0]+s);a1.Store(xBuf[1]+s);a2.Store(xBuf[2]+s);a3.Store(xBuf[3]+s);
         }
         for(;s<frames;++s){
-          const Four a=Four::make(answered[pBase][s],answered[pBase+1][s],answered[pBase+2][s],answered[pBase+3][s]);
-          const Four ah=c841*a;
+          const Float4 a=Float4::Of(answered[pBase][s],answered[pBase+1][s],answered[pBase+2][s],answered[pBase+3][s]);
+          const Float4 ah=c841*a;
           answeredHf[pBase][s]=ah[0];answeredHf[pBase+1][s]=ah[1];
           answeredHf[pBase+2][s]=ah[2];answeredHf[pBase+3][s]=ah[3];
-          lp=Four::mulAdd(lp,tiltG4,a-lp);
-          const Four x=Four::mulAdd(ah,c309,lp);
+          lp=math::MulAdd(lp,tiltG4,a-lp);
+          const Float4 x=math::MulAdd(ah,c309,lp);
           xBuf[0][s]=x[0];xBuf[1][s]=x[1];xBuf[2][s]=x[2];xBuf[3][s]=x[3];
         }
-        lp.to(sympTiltState+pBase);
+        lp.Store(sympTiltState+pBase);
         for(int q=0;q<4;++q){
           const int p=pBase+q;
           for(int st=0;st<sympApStages;++st){
@@ -5950,10 +5961,10 @@ struct Piano::Impl {
                 float* dst=buf+wAt;
                 int si=0;
                 for(;si+4<=frames;si+=4){
-                  const Four x4=Four::at(xBuf[q]+si),d4=Four::at(src+si);
-                  const Four wRaw=Four::mulAdd(x4,sympC,d4);
-                  Four::flushTiny(wRaw).to(dst+si);
-                  Four::mulSub(d4,sympC,wRaw).to(xBuf[q]+si);
+                  const Float4 x4=Float4::Load(xBuf[q]+si),d4=Float4::Load(src+si);
+                  const Float4 wRaw=math::MulAdd(x4,sympC,d4);
+                  math::FlushTiny(wRaw).Store(dst+si);
+                  math::MulSub(d4,sympC,wRaw).Store(xBuf[q]+si);
                 }
                 for(;si<frames;++si){
                   const float d=src[si];
@@ -5968,10 +5979,10 @@ struct Piano::Impl {
                 if(rFirst<frames)std::copy_n(buf,frames-rFirst,dBuf+rFirst);
                 int si=0;
                 for(;si+4<=frames;si+=4){
-                  const Four x4=Four::at(xBuf[q]+si),d4=Four::at(dBuf+si);
-                  const Four wRaw=Four::mulAdd(x4,sympC,d4);
-                  Four::flushTiny(wRaw).to(wBuf+si);
-                  Four::mulSub(d4,sympC,wRaw).to(xBuf[q]+si);
+                  const Float4 x4=Float4::Load(xBuf[q]+si),d4=Float4::Load(dBuf+si);
+                  const Float4 wRaw=math::MulAdd(x4,sympC,d4);
+                  math::FlushTiny(wRaw).Store(wBuf+si);
+                  math::MulSub(d4,sympC,wRaw).Store(xBuf[q]+si);
                 }
                 for(;si<frames;++si){
                   const float d=dBuf[si];
@@ -6036,7 +6047,7 @@ struct Piano::Impl {
       if(stemHeard[m]&&!sameBoard[m])anyDivergedBoard=true;
     }
     bool rimHasIn=false;
-    Four (*saveRim)[2][chunk]=(anyDivergedBoard&&rimmed)?rimModalIn:nullptr;
+    Float4 (*saveRim)[2][chunk]=(anyDivergedBoard&&rimmed)?rimModalIn:nullptr;
     boardPressure(mixRadiation,0,micCount,struck,answered,ansHfRef,rim,rimmed,mixHeard,roomAirPtr,frames,
                   saveRim,saveRim?&rimHasIn:nullptr,nullptr,false);
     for(int m=0;m<micCount;++m){
@@ -6144,17 +6155,17 @@ struct Piano::Impl {
   template<int zone>
   static KEYRA_FORCE_INLINE void runStage1aZone(
       const BiquadCoeffsTwo& hp0,const BiquadCoeffsTwo& hp1,const BiquadCoeffsTwo& hp2,const BiquadCoeffsTwo& bhp,
-      Two lpB0,Two lpTop,BiquadStateTwo& s0Ref,BiquadStateTwo& s1Ref,BiquadStateTwo& s2Ref,BiquadStateTwo& sbRef,Two& lpRef,
+      Double2 lpB0,Double2 lpTop,BiquadStateTwo& s0Ref,BiquadStateTwo& s1Ref,BiquadStateTwo& s2Ref,BiquadStateTwo& sbRef,Double2& lpRef,
       const float* inP,const float* inQ,const float* stP,const float* stQ,const float* ahP,const float* ahQ,
       float* lnP,float* lnQ,float* lbP,float* lbQ,float* lsP,float* lsQ,
       double (&hfZoneSum)[hfZones][chunk],double w0a,double w0b,double w1a,double w1b,double w2a,double w2b,int frames) noexcept {
     BiquadStateTwo s0=s0Ref,s1=s1Ref,s2=s2Ref,sb=sbRef;
-    Two lp=lpRef;
+    Double2 lp=lpRef;
     for(int s=0;s<frames;++s){
       const float st0=stP[s],st1=stQ[s];
-      const Two hfIn=Two::make(static_cast<double>(st0+ahP[s]),static_cast<double>(st1+ahQ[s]));
-      const Two hf=runBiquadTwo(hp2,s2,runBiquadTwo(hp1,s1,runBiquadTwo(hp0,s0,hfIn)));
-      const Two bo=Two::mulAdd(lp,runBiquadTwo(bhp,sb,Two::make(static_cast<double>(inP[s]),static_cast<double>(inQ[s]))),lpB0);
+      const Double2 hfIn=Double2::Of(static_cast<double>(st0+ahP[s]),static_cast<double>(st1+ahQ[s]));
+      const Double2 hf=runBiquadTwo(hp2,s2,runBiquadTwo(hp1,s1,runBiquadTwo(hp0,s0,hfIn)));
+      const Double2 bo=math::MulAdd(lp,runBiquadTwo(bhp,sb,Double2::Of(static_cast<double>(inP[s]),static_cast<double>(inQ[s]))),lpB0);
       lp=bo*lpTop;
       const float ho0=static_cast<float>(hf[0]),ho1=static_cast<float>(hf[1]);
       const float bOut0=static_cast<float>(bo[0]),bOut1=static_cast<float>(bo[1]);
@@ -6238,13 +6249,13 @@ struct Piano::Impl {
   // contiguous for each delayed arrival and each room line.
   static inline void gemmPush(
       const float (*wGroup)[8],const int* idx,const float* const* val,int count,int frames,
-      const Four* base0,const Four* base1,Four* dst0,Four* dst1) noexcept {
+      const Float4* base0,const Float4* base1,Float4* dst0,Float4* dst1) noexcept {
     const bool useBase=base0!=nullptr;
     const int jStart=useBase?0:1;
     int s=0;
 #if (defined(__aarch64__) || defined(_M_ARM64)) && !defined(KEYRA_FORCE_SCALAR)
     for(;s+12<=frames;s+=12){
-      Four a0,a1,a2,a3,a4,a5,a6,a7,a8,a9,a10,a11,b0,b1,b2,b3,b4,b5,b6,b7,b8,b9,b10,b11;
+      Float4 a0,a1,a2,a3,a4,a5,a6,a7,a8,a9,a10,a11,b0,b1,b2,b3,b4,b5,b6,b7,b8,b9,b10,b11;
       if(useBase){
         a0=base0[s];a1=base0[s+1];a2=base0[s+2];a3=base0[s+3];
         a4=base0[s+4];a5=base0[s+5];a6=base0[s+6];a7=base0[s+7];
@@ -6254,41 +6265,41 @@ struct Piano::Impl {
         b8=base1[s+8];b9=base1[s+9];b10=base1[s+10];b11=base1[s+11];
       }else{
         const float* wp=wGroup[idx[0]];
-        const Four w0=Four::at(wp),w1=Four::at(wp+4);
-        const Four v0=Four::at(val[0]+s);
-        a0=w0*Four::all(v0[0]);b0=w1*Four::all(v0[0]);
-        a1=w0*Four::all(v0[1]);b1=w1*Four::all(v0[1]);
-        a2=w0*Four::all(v0[2]);b2=w1*Four::all(v0[2]);
-        a3=w0*Four::all(v0[3]);b3=w1*Four::all(v0[3]);
-        const Four v1=Four::at(val[0]+s+4);
-        a4=w0*Four::all(v1[0]);b4=w1*Four::all(v1[0]);
-        a5=w0*Four::all(v1[1]);b5=w1*Four::all(v1[1]);
-        a6=w0*Four::all(v1[2]);b6=w1*Four::all(v1[2]);
-        a7=w0*Four::all(v1[3]);b7=w1*Four::all(v1[3]);
-        const Four v2=Four::at(val[0]+s+8);
-        a8=w0*Four::all(v2[0]);b8=w1*Four::all(v2[0]);
-        a9=w0*Four::all(v2[1]);b9=w1*Four::all(v2[1]);
-        a10=w0*Four::all(v2[2]);b10=w1*Four::all(v2[2]);
-        a11=w0*Four::all(v2[3]);b11=w1*Four::all(v2[3]);
+        const Float4 w0=Float4::Load(wp),w1=Float4::Load(wp+4);
+        const Float4 v0=Float4::Load(val[0]+s);
+        a0=w0*Float4::Splat(v0[0]);b0=w1*Float4::Splat(v0[0]);
+        a1=w0*Float4::Splat(v0[1]);b1=w1*Float4::Splat(v0[1]);
+        a2=w0*Float4::Splat(v0[2]);b2=w1*Float4::Splat(v0[2]);
+        a3=w0*Float4::Splat(v0[3]);b3=w1*Float4::Splat(v0[3]);
+        const Float4 v1=Float4::Load(val[0]+s+4);
+        a4=w0*Float4::Splat(v1[0]);b4=w1*Float4::Splat(v1[0]);
+        a5=w0*Float4::Splat(v1[1]);b5=w1*Float4::Splat(v1[1]);
+        a6=w0*Float4::Splat(v1[2]);b6=w1*Float4::Splat(v1[2]);
+        a7=w0*Float4::Splat(v1[3]);b7=w1*Float4::Splat(v1[3]);
+        const Float4 v2=Float4::Load(val[0]+s+8);
+        a8=w0*Float4::Splat(v2[0]);b8=w1*Float4::Splat(v2[0]);
+        a9=w0*Float4::Splat(v2[1]);b9=w1*Float4::Splat(v2[1]);
+        a10=w0*Float4::Splat(v2[2]);b10=w1*Float4::Splat(v2[2]);
+        a11=w0*Float4::Splat(v2[3]);b11=w1*Float4::Splat(v2[3]);
       }
       for(int j=jStart;j<count;++j){
         const float* wp=wGroup[idx[j]];
-        const Four w0=Four::at(wp),w1=Four::at(wp+4);
-        const Four v0=Four::at(val[j]+s);
-        a0=Four::mulAdd(a0,w0,Four::all(v0[0]));b0=Four::mulAdd(b0,w1,Four::all(v0[0]));
-        a1=Four::mulAdd(a1,w0,Four::all(v0[1]));b1=Four::mulAdd(b1,w1,Four::all(v0[1]));
-        a2=Four::mulAdd(a2,w0,Four::all(v0[2]));b2=Four::mulAdd(b2,w1,Four::all(v0[2]));
-        a3=Four::mulAdd(a3,w0,Four::all(v0[3]));b3=Four::mulAdd(b3,w1,Four::all(v0[3]));
-        const Four v1=Four::at(val[j]+s+4);
-        a4=Four::mulAdd(a4,w0,Four::all(v1[0]));b4=Four::mulAdd(b4,w1,Four::all(v1[0]));
-        a5=Four::mulAdd(a5,w0,Four::all(v1[1]));b5=Four::mulAdd(b5,w1,Four::all(v1[1]));
-        a6=Four::mulAdd(a6,w0,Four::all(v1[2]));b6=Four::mulAdd(b6,w1,Four::all(v1[2]));
-        a7=Four::mulAdd(a7,w0,Four::all(v1[3]));b7=Four::mulAdd(b7,w1,Four::all(v1[3]));
-        const Four v2=Four::at(val[j]+s+8);
-        a8=Four::mulAdd(a8,w0,Four::all(v2[0]));b8=Four::mulAdd(b8,w1,Four::all(v2[0]));
-        a9=Four::mulAdd(a9,w0,Four::all(v2[1]));b9=Four::mulAdd(b9,w1,Four::all(v2[1]));
-        a10=Four::mulAdd(a10,w0,Four::all(v2[2]));b10=Four::mulAdd(b10,w1,Four::all(v2[2]));
-        a11=Four::mulAdd(a11,w0,Four::all(v2[3]));b11=Four::mulAdd(b11,w1,Four::all(v2[3]));
+        const Float4 w0=Float4::Load(wp),w1=Float4::Load(wp+4);
+        const Float4 v0=Float4::Load(val[j]+s);
+        a0=math::MulAdd(a0,w0,Float4::Splat(v0[0]));b0=math::MulAdd(b0,w1,Float4::Splat(v0[0]));
+        a1=math::MulAdd(a1,w0,Float4::Splat(v0[1]));b1=math::MulAdd(b1,w1,Float4::Splat(v0[1]));
+        a2=math::MulAdd(a2,w0,Float4::Splat(v0[2]));b2=math::MulAdd(b2,w1,Float4::Splat(v0[2]));
+        a3=math::MulAdd(a3,w0,Float4::Splat(v0[3]));b3=math::MulAdd(b3,w1,Float4::Splat(v0[3]));
+        const Float4 v1=Float4::Load(val[j]+s+4);
+        a4=math::MulAdd(a4,w0,Float4::Splat(v1[0]));b4=math::MulAdd(b4,w1,Float4::Splat(v1[0]));
+        a5=math::MulAdd(a5,w0,Float4::Splat(v1[1]));b5=math::MulAdd(b5,w1,Float4::Splat(v1[1]));
+        a6=math::MulAdd(a6,w0,Float4::Splat(v1[2]));b6=math::MulAdd(b6,w1,Float4::Splat(v1[2]));
+        a7=math::MulAdd(a7,w0,Float4::Splat(v1[3]));b7=math::MulAdd(b7,w1,Float4::Splat(v1[3]));
+        const Float4 v2=Float4::Load(val[j]+s+8);
+        a8=math::MulAdd(a8,w0,Float4::Splat(v2[0]));b8=math::MulAdd(b8,w1,Float4::Splat(v2[0]));
+        a9=math::MulAdd(a9,w0,Float4::Splat(v2[1]));b9=math::MulAdd(b9,w1,Float4::Splat(v2[1]));
+        a10=math::MulAdd(a10,w0,Float4::Splat(v2[2]));b10=math::MulAdd(b10,w1,Float4::Splat(v2[2]));
+        a11=math::MulAdd(a11,w0,Float4::Splat(v2[3]));b11=math::MulAdd(b11,w1,Float4::Splat(v2[3]));
       }
       dst0[s]=a0;dst0[s+1]=a1;dst0[s+2]=a2;dst0[s+3]=a3;
       dst0[s+4]=a4;dst0[s+5]=a5;dst0[s+6]=a6;dst0[s+7]=a7;
@@ -6298,7 +6309,7 @@ struct Piano::Impl {
       dst1[s+8]=b8;dst1[s+9]=b9;dst1[s+10]=b10;dst1[s+11]=b11;
     }
     for(;s+8<=frames;s+=8){
-      Four a0,a1,a2,a3,a4,a5,a6,a7,b0,b1,b2,b3,b4,b5,b6,b7;
+      Float4 a0,a1,a2,a3,a4,a5,a6,a7,b0,b1,b2,b3,b4,b5,b6,b7;
       if(useBase){
         a0=base0[s];a1=base0[s+1];a2=base0[s+2];a3=base0[s+3];
         a4=base0[s+4];a5=base0[s+5];a6=base0[s+6];a7=base0[s+7];
@@ -6306,29 +6317,29 @@ struct Piano::Impl {
         b4=base1[s+4];b5=base1[s+5];b6=base1[s+6];b7=base1[s+7];
       }else{
         const float* wp=wGroup[idx[0]];
-        const Four w0=Four::at(wp),w1=Four::at(wp+4);
-        const Four v0=Four::at(val[0]+s),v1=Four::at(val[0]+s+4);
-        a0=w0*Four::all(v0[0]);b0=w1*Four::all(v0[0]);
-        a1=w0*Four::all(v0[1]);b1=w1*Four::all(v0[1]);
-        a2=w0*Four::all(v0[2]);b2=w1*Four::all(v0[2]);
-        a3=w0*Four::all(v0[3]);b3=w1*Four::all(v0[3]);
-        a4=w0*Four::all(v1[0]);b4=w1*Four::all(v1[0]);
-        a5=w0*Four::all(v1[1]);b5=w1*Four::all(v1[1]);
-        a6=w0*Four::all(v1[2]);b6=w1*Four::all(v1[2]);
-        a7=w0*Four::all(v1[3]);b7=w1*Four::all(v1[3]);
+        const Float4 w0=Float4::Load(wp),w1=Float4::Load(wp+4);
+        const Float4 v0=Float4::Load(val[0]+s),v1=Float4::Load(val[0]+s+4);
+        a0=w0*Float4::Splat(v0[0]);b0=w1*Float4::Splat(v0[0]);
+        a1=w0*Float4::Splat(v0[1]);b1=w1*Float4::Splat(v0[1]);
+        a2=w0*Float4::Splat(v0[2]);b2=w1*Float4::Splat(v0[2]);
+        a3=w0*Float4::Splat(v0[3]);b3=w1*Float4::Splat(v0[3]);
+        a4=w0*Float4::Splat(v1[0]);b4=w1*Float4::Splat(v1[0]);
+        a5=w0*Float4::Splat(v1[1]);b5=w1*Float4::Splat(v1[1]);
+        a6=w0*Float4::Splat(v1[2]);b6=w1*Float4::Splat(v1[2]);
+        a7=w0*Float4::Splat(v1[3]);b7=w1*Float4::Splat(v1[3]);
       }
       for(int j=jStart;j<count;++j){
         const float* wp=wGroup[idx[j]];
-        const Four w0=Four::at(wp),w1=Four::at(wp+4);
-        const Four v0=Four::at(val[j]+s),v1=Four::at(val[j]+s+4);
-        a0=Four::mulAdd(a0,w0,Four::all(v0[0]));b0=Four::mulAdd(b0,w1,Four::all(v0[0]));
-        a1=Four::mulAdd(a1,w0,Four::all(v0[1]));b1=Four::mulAdd(b1,w1,Four::all(v0[1]));
-        a2=Four::mulAdd(a2,w0,Four::all(v0[2]));b2=Four::mulAdd(b2,w1,Four::all(v0[2]));
-        a3=Four::mulAdd(a3,w0,Four::all(v0[3]));b3=Four::mulAdd(b3,w1,Four::all(v0[3]));
-        a4=Four::mulAdd(a4,w0,Four::all(v1[0]));b4=Four::mulAdd(b4,w1,Four::all(v1[0]));
-        a5=Four::mulAdd(a5,w0,Four::all(v1[1]));b5=Four::mulAdd(b5,w1,Four::all(v1[1]));
-        a6=Four::mulAdd(a6,w0,Four::all(v1[2]));b6=Four::mulAdd(b6,w1,Four::all(v1[2]));
-        a7=Four::mulAdd(a7,w0,Four::all(v1[3]));b7=Four::mulAdd(b7,w1,Four::all(v1[3]));
+        const Float4 w0=Float4::Load(wp),w1=Float4::Load(wp+4);
+        const Float4 v0=Float4::Load(val[j]+s),v1=Float4::Load(val[j]+s+4);
+        a0=math::MulAdd(a0,w0,Float4::Splat(v0[0]));b0=math::MulAdd(b0,w1,Float4::Splat(v0[0]));
+        a1=math::MulAdd(a1,w0,Float4::Splat(v0[1]));b1=math::MulAdd(b1,w1,Float4::Splat(v0[1]));
+        a2=math::MulAdd(a2,w0,Float4::Splat(v0[2]));b2=math::MulAdd(b2,w1,Float4::Splat(v0[2]));
+        a3=math::MulAdd(a3,w0,Float4::Splat(v0[3]));b3=math::MulAdd(b3,w1,Float4::Splat(v0[3]));
+        a4=math::MulAdd(a4,w0,Float4::Splat(v1[0]));b4=math::MulAdd(b4,w1,Float4::Splat(v1[0]));
+        a5=math::MulAdd(a5,w0,Float4::Splat(v1[1]));b5=math::MulAdd(b5,w1,Float4::Splat(v1[1]));
+        a6=math::MulAdd(a6,w0,Float4::Splat(v1[2]));b6=math::MulAdd(b6,w1,Float4::Splat(v1[2]));
+        a7=math::MulAdd(a7,w0,Float4::Splat(v1[3]));b7=math::MulAdd(b7,w1,Float4::Splat(v1[3]));
       }
       dst0[s]=a0;dst0[s+1]=a1;dst0[s+2]=a2;dst0[s+3]=a3;
       dst0[s+4]=a4;dst0[s+5]=a5;dst0[s+6]=a6;dst0[s+7]=a7;
@@ -6337,57 +6348,57 @@ struct Piano::Impl {
     }
 #endif
     for(;s+4<=frames;s+=4){
-      Four a0,a1,a2,a3,b0,b1,b2,b3;
+      Float4 a0,a1,a2,a3,b0,b1,b2,b3;
       if(useBase){
         a0=base0[s];a1=base0[s+1];a2=base0[s+2];a3=base0[s+3];
         b0=base1[s];b1=base1[s+1];b2=base1[s+2];b3=base1[s+3];
       }else{
         const float* wp=wGroup[idx[0]];
-        const Four w0=Four::at(wp),w1=Four::at(wp+4);
-        const Four v=Four::at(val[0]+s);
-        a0=w0*Four::all(v[0]);b0=w1*Four::all(v[0]);
-        a1=w0*Four::all(v[1]);b1=w1*Four::all(v[1]);
-        a2=w0*Four::all(v[2]);b2=w1*Four::all(v[2]);
-        a3=w0*Four::all(v[3]);b3=w1*Four::all(v[3]);
+        const Float4 w0=Float4::Load(wp),w1=Float4::Load(wp+4);
+        const Float4 v=Float4::Load(val[0]+s);
+        a0=w0*Float4::Splat(v[0]);b0=w1*Float4::Splat(v[0]);
+        a1=w0*Float4::Splat(v[1]);b1=w1*Float4::Splat(v[1]);
+        a2=w0*Float4::Splat(v[2]);b2=w1*Float4::Splat(v[2]);
+        a3=w0*Float4::Splat(v[3]);b3=w1*Float4::Splat(v[3]);
       }
       for(int j=jStart;j<count;++j){
         const float* wp=wGroup[idx[j]];
-        const Four w0=Four::at(wp),w1=Four::at(wp+4);
-        const Four v=Four::at(val[j]+s);
-        a0=Four::mulAdd(a0,w0,Four::all(v[0]));b0=Four::mulAdd(b0,w1,Four::all(v[0]));
-        a1=Four::mulAdd(a1,w0,Four::all(v[1]));b1=Four::mulAdd(b1,w1,Four::all(v[1]));
-        a2=Four::mulAdd(a2,w0,Four::all(v[2]));b2=Four::mulAdd(b2,w1,Four::all(v[2]));
-        a3=Four::mulAdd(a3,w0,Four::all(v[3]));b3=Four::mulAdd(b3,w1,Four::all(v[3]));
+        const Float4 w0=Float4::Load(wp),w1=Float4::Load(wp+4);
+        const Float4 v=Float4::Load(val[j]+s);
+        a0=math::MulAdd(a0,w0,Float4::Splat(v[0]));b0=math::MulAdd(b0,w1,Float4::Splat(v[0]));
+        a1=math::MulAdd(a1,w0,Float4::Splat(v[1]));b1=math::MulAdd(b1,w1,Float4::Splat(v[1]));
+        a2=math::MulAdd(a2,w0,Float4::Splat(v[2]));b2=math::MulAdd(b2,w1,Float4::Splat(v[2]));
+        a3=math::MulAdd(a3,w0,Float4::Splat(v[3]));b3=math::MulAdd(b3,w1,Float4::Splat(v[3]));
       }
       dst0[s]=a0;dst0[s+1]=a1;dst0[s+2]=a2;dst0[s+3]=a3;
       dst1[s]=b0;dst1[s+1]=b1;dst1[s+2]=b2;dst1[s+3]=b3;
     }
     for(;s<frames;++s){
-      Four a,b;
+      Float4 a,b;
       if(useBase){
         a=base0[s];b=base1[s];
       }else{
         const float* wp=wGroup[idx[0]];
-        const Four fv=Four::all(val[0][s]);
-        a=Four::at(wp)*fv;b=Four::at(wp+4)*fv;
+        const Float4 fv=Float4::Splat(val[0][s]);
+        a=Float4::Load(wp)*fv;b=Float4::Load(wp+4)*fv;
       }
       for(int j=jStart;j<count;++j){
         const float* wp=wGroup[idx[j]];
-        const Four fv=Four::all(val[j][s]);
-        a=Four::mulAdd(a,Four::at(wp),fv);b=Four::mulAdd(b,Four::at(wp+4),fv);
+        const Float4 fv=Float4::Splat(val[j][s]);
+        a=math::MulAdd(a,Float4::Load(wp),fv);b=math::MulAdd(b,Float4::Load(wp+4),fv);
       }
       dst0[s]=a;dst1[s]=b;
     }
   }
   static inline void gemmPushAllBridge(
       const float (*wGroup)[8],const float (&pushBuf)[points][chunk],int frames,
-      const Four* base0,const Four* base1,Four* dst0,Four* dst1) noexcept {
+      const Float4* base0,const Float4* base1,Float4* dst0,Float4* dst1) noexcept {
     const bool useBase=base0!=nullptr;
     const int jStart=useBase?0:1;
     int s=0;
 #if (defined(__aarch64__) || defined(_M_ARM64)) && !defined(KEYRA_FORCE_SCALAR)
     for(;s+12<=frames;s+=12){
-      Four a0,a1,a2,a3,a4,a5,a6,a7,a8,a9,a10,a11,b0,b1,b2,b3,b4,b5,b6,b7,b8,b9,b10,b11;
+      Float4 a0,a1,a2,a3,a4,a5,a6,a7,a8,a9,a10,a11,b0,b1,b2,b3,b4,b5,b6,b7,b8,b9,b10,b11;
       if(useBase){
         a0=base0[s];a1=base0[s+1];a2=base0[s+2];a3=base0[s+3];
         a4=base0[s+4];a5=base0[s+5];a6=base0[s+6];a7=base0[s+7];
@@ -6397,44 +6408,44 @@ struct Piano::Impl {
         b8=base1[s+8];b9=base1[s+9];b10=base1[s+10];b11=base1[s+11];
       }else{
         const float* wp=wGroup[0];
-        const Four w0=Four::at(wp),w1=Four::at(wp+4);
-        const Four v0=Four::at(pushBuf[0]+s);
-        a0=w0*Four::all(v0[0]);b0=w1*Four::all(v0[0]);
-        a1=w0*Four::all(v0[1]);b1=w1*Four::all(v0[1]);
-        a2=w0*Four::all(v0[2]);b2=w1*Four::all(v0[2]);
-        a3=w0*Four::all(v0[3]);b3=w1*Four::all(v0[3]);
-        const Four v1=Four::at(pushBuf[0]+s+4);
-        a4=w0*Four::all(v1[0]);b4=w1*Four::all(v1[0]);
-        a5=w0*Four::all(v1[1]);b5=w1*Four::all(v1[1]);
-        a6=w0*Four::all(v1[2]);b6=w1*Four::all(v1[2]);
-        a7=w0*Four::all(v1[3]);b7=w1*Four::all(v1[3]);
-        const Four v2=Four::at(pushBuf[0]+s+8);
-        a8=w0*Four::all(v2[0]);b8=w1*Four::all(v2[0]);
-        a9=w0*Four::all(v2[1]);b9=w1*Four::all(v2[1]);
-        a10=w0*Four::all(v2[2]);b10=w1*Four::all(v2[2]);
-        a11=w0*Four::all(v2[3]);b11=w1*Four::all(v2[3]);
+        const Float4 w0=Float4::Load(wp),w1=Float4::Load(wp+4);
+        const Float4 v0=Float4::Load(pushBuf[0]+s);
+        a0=w0*Float4::Splat(v0[0]);b0=w1*Float4::Splat(v0[0]);
+        a1=w0*Float4::Splat(v0[1]);b1=w1*Float4::Splat(v0[1]);
+        a2=w0*Float4::Splat(v0[2]);b2=w1*Float4::Splat(v0[2]);
+        a3=w0*Float4::Splat(v0[3]);b3=w1*Float4::Splat(v0[3]);
+        const Float4 v1=Float4::Load(pushBuf[0]+s+4);
+        a4=w0*Float4::Splat(v1[0]);b4=w1*Float4::Splat(v1[0]);
+        a5=w0*Float4::Splat(v1[1]);b5=w1*Float4::Splat(v1[1]);
+        a6=w0*Float4::Splat(v1[2]);b6=w1*Float4::Splat(v1[2]);
+        a7=w0*Float4::Splat(v1[3]);b7=w1*Float4::Splat(v1[3]);
+        const Float4 v2=Float4::Load(pushBuf[0]+s+8);
+        a8=w0*Float4::Splat(v2[0]);b8=w1*Float4::Splat(v2[0]);
+        a9=w0*Float4::Splat(v2[1]);b9=w1*Float4::Splat(v2[1]);
+        a10=w0*Float4::Splat(v2[2]);b10=w1*Float4::Splat(v2[2]);
+        a11=w0*Float4::Splat(v2[3]);b11=w1*Float4::Splat(v2[3]);
       }
 #if defined(__clang__)
 #pragma clang loop unroll(disable)
 #endif
       for(int j=jStart;j<points;++j){
         const float* wp=wGroup[j];
-        const Four w0=Four::at(wp),w1=Four::at(wp+4);
-        const Four v0=Four::at(pushBuf[j]+s);
-        a0=Four::mulAdd(a0,w0,Four::all(v0[0]));b0=Four::mulAdd(b0,w1,Four::all(v0[0]));
-        a1=Four::mulAdd(a1,w0,Four::all(v0[1]));b1=Four::mulAdd(b1,w1,Four::all(v0[1]));
-        a2=Four::mulAdd(a2,w0,Four::all(v0[2]));b2=Four::mulAdd(b2,w1,Four::all(v0[2]));
-        a3=Four::mulAdd(a3,w0,Four::all(v0[3]));b3=Four::mulAdd(b3,w1,Four::all(v0[3]));
-        const Four v1=Four::at(pushBuf[j]+s+4);
-        a4=Four::mulAdd(a4,w0,Four::all(v1[0]));b4=Four::mulAdd(b4,w1,Four::all(v1[0]));
-        a5=Four::mulAdd(a5,w0,Four::all(v1[1]));b5=Four::mulAdd(b5,w1,Four::all(v1[1]));
-        a6=Four::mulAdd(a6,w0,Four::all(v1[2]));b6=Four::mulAdd(b6,w1,Four::all(v1[2]));
-        a7=Four::mulAdd(a7,w0,Four::all(v1[3]));b7=Four::mulAdd(b7,w1,Four::all(v1[3]));
-        const Four v2=Four::at(pushBuf[j]+s+8);
-        a8=Four::mulAdd(a8,w0,Four::all(v2[0]));b8=Four::mulAdd(b8,w1,Four::all(v2[0]));
-        a9=Four::mulAdd(a9,w0,Four::all(v2[1]));b9=Four::mulAdd(b9,w1,Four::all(v2[1]));
-        a10=Four::mulAdd(a10,w0,Four::all(v2[2]));b10=Four::mulAdd(b10,w1,Four::all(v2[2]));
-        a11=Four::mulAdd(a11,w0,Four::all(v2[3]));b11=Four::mulAdd(b11,w1,Four::all(v2[3]));
+        const Float4 w0=Float4::Load(wp),w1=Float4::Load(wp+4);
+        const Float4 v0=Float4::Load(pushBuf[j]+s);
+        a0=math::MulAdd(a0,w0,Float4::Splat(v0[0]));b0=math::MulAdd(b0,w1,Float4::Splat(v0[0]));
+        a1=math::MulAdd(a1,w0,Float4::Splat(v0[1]));b1=math::MulAdd(b1,w1,Float4::Splat(v0[1]));
+        a2=math::MulAdd(a2,w0,Float4::Splat(v0[2]));b2=math::MulAdd(b2,w1,Float4::Splat(v0[2]));
+        a3=math::MulAdd(a3,w0,Float4::Splat(v0[3]));b3=math::MulAdd(b3,w1,Float4::Splat(v0[3]));
+        const Float4 v1=Float4::Load(pushBuf[j]+s+4);
+        a4=math::MulAdd(a4,w0,Float4::Splat(v1[0]));b4=math::MulAdd(b4,w1,Float4::Splat(v1[0]));
+        a5=math::MulAdd(a5,w0,Float4::Splat(v1[1]));b5=math::MulAdd(b5,w1,Float4::Splat(v1[1]));
+        a6=math::MulAdd(a6,w0,Float4::Splat(v1[2]));b6=math::MulAdd(b6,w1,Float4::Splat(v1[2]));
+        a7=math::MulAdd(a7,w0,Float4::Splat(v1[3]));b7=math::MulAdd(b7,w1,Float4::Splat(v1[3]));
+        const Float4 v2=Float4::Load(pushBuf[j]+s+8);
+        a8=math::MulAdd(a8,w0,Float4::Splat(v2[0]));b8=math::MulAdd(b8,w1,Float4::Splat(v2[0]));
+        a9=math::MulAdd(a9,w0,Float4::Splat(v2[1]));b9=math::MulAdd(b9,w1,Float4::Splat(v2[1]));
+        a10=math::MulAdd(a10,w0,Float4::Splat(v2[2]));b10=math::MulAdd(b10,w1,Float4::Splat(v2[2]));
+        a11=math::MulAdd(a11,w0,Float4::Splat(v2[3]));b11=math::MulAdd(b11,w1,Float4::Splat(v2[3]));
       }
       dst0[s]=a0;dst0[s+1]=a1;dst0[s+2]=a2;dst0[s+3]=a3;
       dst0[s+4]=a4;dst0[s+5]=a5;dst0[s+6]=a6;dst0[s+7]=a7;
@@ -6444,7 +6455,7 @@ struct Piano::Impl {
       dst1[s+8]=b8;dst1[s+9]=b9;dst1[s+10]=b10;dst1[s+11]=b11;
     }
     for(;s+8<=frames;s+=8){
-      Four a0,a1,a2,a3,a4,a5,a6,a7,b0,b1,b2,b3,b4,b5,b6,b7;
+      Float4 a0,a1,a2,a3,a4,a5,a6,a7,b0,b1,b2,b3,b4,b5,b6,b7;
       if(useBase){
         a0=base0[s];a1=base0[s+1];a2=base0[s+2];a3=base0[s+3];
         a4=base0[s+4];a5=base0[s+5];a6=base0[s+6];a7=base0[s+7];
@@ -6452,32 +6463,32 @@ struct Piano::Impl {
         b4=base1[s+4];b5=base1[s+5];b6=base1[s+6];b7=base1[s+7];
       }else{
         const float* wp=wGroup[0];
-        const Four w0=Four::at(wp),w1=Four::at(wp+4);
-        const Four v0=Four::at(pushBuf[0]+s),v1=Four::at(pushBuf[0]+s+4);
-        a0=w0*Four::all(v0[0]);b0=w1*Four::all(v0[0]);
-        a1=w0*Four::all(v0[1]);b1=w1*Four::all(v0[1]);
-        a2=w0*Four::all(v0[2]);b2=w1*Four::all(v0[2]);
-        a3=w0*Four::all(v0[3]);b3=w1*Four::all(v0[3]);
-        a4=w0*Four::all(v1[0]);b4=w1*Four::all(v1[0]);
-        a5=w0*Four::all(v1[1]);b5=w1*Four::all(v1[1]);
-        a6=w0*Four::all(v1[2]);b6=w1*Four::all(v1[2]);
-        a7=w0*Four::all(v1[3]);b7=w1*Four::all(v1[3]);
+        const Float4 w0=Float4::Load(wp),w1=Float4::Load(wp+4);
+        const Float4 v0=Float4::Load(pushBuf[0]+s),v1=Float4::Load(pushBuf[0]+s+4);
+        a0=w0*Float4::Splat(v0[0]);b0=w1*Float4::Splat(v0[0]);
+        a1=w0*Float4::Splat(v0[1]);b1=w1*Float4::Splat(v0[1]);
+        a2=w0*Float4::Splat(v0[2]);b2=w1*Float4::Splat(v0[2]);
+        a3=w0*Float4::Splat(v0[3]);b3=w1*Float4::Splat(v0[3]);
+        a4=w0*Float4::Splat(v1[0]);b4=w1*Float4::Splat(v1[0]);
+        a5=w0*Float4::Splat(v1[1]);b5=w1*Float4::Splat(v1[1]);
+        a6=w0*Float4::Splat(v1[2]);b6=w1*Float4::Splat(v1[2]);
+        a7=w0*Float4::Splat(v1[3]);b7=w1*Float4::Splat(v1[3]);
       }
 #if defined(__clang__)
 #pragma clang loop unroll(disable)
 #endif
       for(int j=jStart;j<points;++j){
         const float* wp=wGroup[j];
-        const Four w0=Four::at(wp),w1=Four::at(wp+4);
-        const Four v0=Four::at(pushBuf[j]+s),v1=Four::at(pushBuf[j]+s+4);
-        a0=Four::mulAdd(a0,w0,Four::all(v0[0]));b0=Four::mulAdd(b0,w1,Four::all(v0[0]));
-        a1=Four::mulAdd(a1,w0,Four::all(v0[1]));b1=Four::mulAdd(b1,w1,Four::all(v0[1]));
-        a2=Four::mulAdd(a2,w0,Four::all(v0[2]));b2=Four::mulAdd(b2,w1,Four::all(v0[2]));
-        a3=Four::mulAdd(a3,w0,Four::all(v0[3]));b3=Four::mulAdd(b3,w1,Four::all(v0[3]));
-        a4=Four::mulAdd(a4,w0,Four::all(v1[0]));b4=Four::mulAdd(b4,w1,Four::all(v1[0]));
-        a5=Four::mulAdd(a5,w0,Four::all(v1[1]));b5=Four::mulAdd(b5,w1,Four::all(v1[1]));
-        a6=Four::mulAdd(a6,w0,Four::all(v1[2]));b6=Four::mulAdd(b6,w1,Four::all(v1[2]));
-        a7=Four::mulAdd(a7,w0,Four::all(v1[3]));b7=Four::mulAdd(b7,w1,Four::all(v1[3]));
+        const Float4 w0=Float4::Load(wp),w1=Float4::Load(wp+4);
+        const Float4 v0=Float4::Load(pushBuf[j]+s),v1=Float4::Load(pushBuf[j]+s+4);
+        a0=math::MulAdd(a0,w0,Float4::Splat(v0[0]));b0=math::MulAdd(b0,w1,Float4::Splat(v0[0]));
+        a1=math::MulAdd(a1,w0,Float4::Splat(v0[1]));b1=math::MulAdd(b1,w1,Float4::Splat(v0[1]));
+        a2=math::MulAdd(a2,w0,Float4::Splat(v0[2]));b2=math::MulAdd(b2,w1,Float4::Splat(v0[2]));
+        a3=math::MulAdd(a3,w0,Float4::Splat(v0[3]));b3=math::MulAdd(b3,w1,Float4::Splat(v0[3]));
+        a4=math::MulAdd(a4,w0,Float4::Splat(v1[0]));b4=math::MulAdd(b4,w1,Float4::Splat(v1[0]));
+        a5=math::MulAdd(a5,w0,Float4::Splat(v1[1]));b5=math::MulAdd(b5,w1,Float4::Splat(v1[1]));
+        a6=math::MulAdd(a6,w0,Float4::Splat(v1[2]));b6=math::MulAdd(b6,w1,Float4::Splat(v1[2]));
+        a7=math::MulAdd(a7,w0,Float4::Splat(v1[3]));b7=math::MulAdd(b7,w1,Float4::Splat(v1[3]));
       }
       dst0[s]=a0;dst0[s+1]=a1;dst0[s+2]=a2;dst0[s+3]=a3;
       dst0[s+4]=a4;dst0[s+5]=a5;dst0[s+6]=a6;dst0[s+7]=a7;
@@ -6486,44 +6497,44 @@ struct Piano::Impl {
     }
 #endif
     for(;s+4<=frames;s+=4){
-      Four a0,a1,a2,a3,b0,b1,b2,b3;
+      Float4 a0,a1,a2,a3,b0,b1,b2,b3;
       if(useBase){
         a0=base0[s];a1=base0[s+1];a2=base0[s+2];a3=base0[s+3];
         b0=base1[s];b1=base1[s+1];b2=base1[s+2];b3=base1[s+3];
       }else{
         const float* wp=wGroup[0];
-        const Four w0=Four::at(wp),w1=Four::at(wp+4);
-        const Four v=Four::at(pushBuf[0]+s);
-        a0=w0*Four::all(v[0]);b0=w1*Four::all(v[0]);
-        a1=w0*Four::all(v[1]);b1=w1*Four::all(v[1]);
-        a2=w0*Four::all(v[2]);b2=w1*Four::all(v[2]);
-        a3=w0*Four::all(v[3]);b3=w1*Four::all(v[3]);
+        const Float4 w0=Float4::Load(wp),w1=Float4::Load(wp+4);
+        const Float4 v=Float4::Load(pushBuf[0]+s);
+        a0=w0*Float4::Splat(v[0]);b0=w1*Float4::Splat(v[0]);
+        a1=w0*Float4::Splat(v[1]);b1=w1*Float4::Splat(v[1]);
+        a2=w0*Float4::Splat(v[2]);b2=w1*Float4::Splat(v[2]);
+        a3=w0*Float4::Splat(v[3]);b3=w1*Float4::Splat(v[3]);
       }
       for(int j=jStart;j<points;++j){
         const float* wp=wGroup[j];
-        const Four w0=Four::at(wp),w1=Four::at(wp+4);
-        const Four v=Four::at(pushBuf[j]+s);
-        a0=Four::mulAdd(a0,w0,Four::all(v[0]));b0=Four::mulAdd(b0,w1,Four::all(v[0]));
-        a1=Four::mulAdd(a1,w0,Four::all(v[1]));b1=Four::mulAdd(b1,w1,Four::all(v[1]));
-        a2=Four::mulAdd(a2,w0,Four::all(v[2]));b2=Four::mulAdd(b2,w1,Four::all(v[2]));
-        a3=Four::mulAdd(a3,w0,Four::all(v[3]));b3=Four::mulAdd(b3,w1,Four::all(v[3]));
+        const Float4 w0=Float4::Load(wp),w1=Float4::Load(wp+4);
+        const Float4 v=Float4::Load(pushBuf[j]+s);
+        a0=math::MulAdd(a0,w0,Float4::Splat(v[0]));b0=math::MulAdd(b0,w1,Float4::Splat(v[0]));
+        a1=math::MulAdd(a1,w0,Float4::Splat(v[1]));b1=math::MulAdd(b1,w1,Float4::Splat(v[1]));
+        a2=math::MulAdd(a2,w0,Float4::Splat(v[2]));b2=math::MulAdd(b2,w1,Float4::Splat(v[2]));
+        a3=math::MulAdd(a3,w0,Float4::Splat(v[3]));b3=math::MulAdd(b3,w1,Float4::Splat(v[3]));
       }
       dst0[s]=a0;dst0[s+1]=a1;dst0[s+2]=a2;dst0[s+3]=a3;
       dst1[s]=b0;dst1[s+1]=b1;dst1[s+2]=b2;dst1[s+3]=b3;
     }
     for(;s<frames;++s){
-      Four a,b;
+      Float4 a,b;
       if(useBase){
         a=base0[s];b=base1[s];
       }else{
         const float* wp=wGroup[0];
-        const Four fv=Four::all(pushBuf[0][s]);
-        a=Four::at(wp)*fv;b=Four::at(wp+4)*fv;
+        const Float4 fv=Float4::Splat(pushBuf[0][s]);
+        a=Float4::Load(wp)*fv;b=Float4::Load(wp+4)*fv;
       }
       for(int j=jStart;j<points;++j){
         const float* wp=wGroup[j];
-        const Four fv=Four::all(pushBuf[j][s]);
-        a=Four::mulAdd(a,Four::at(wp),fv);b=Four::mulAdd(b,Four::at(wp+4),fv);
+        const Float4 fv=Float4::Splat(pushBuf[j][s]);
+        a=math::MulAdd(a,Float4::Load(wp),fv);b=math::MulAdd(b,Float4::Load(wp+4),fv);
       }
       dst0[s]=a;dst1[s]=b;
     }
@@ -6531,38 +6542,38 @@ struct Piano::Impl {
 #if (defined(__aarch64__) || defined(_M_ARM64)) && !defined(KEYRA_FORCE_SCALAR)
   template<bool first>
   static KEYRA_FORCE_INLINE void runBoardGroup4(
-      Four& re0Ref,Four& im0Ref,Four& re1Ref,Four& im1Ref,
-      Four tr0,Four ti0,Four tr1,Four ti1,const Four* in0Src,const Four* in1Src,bool hasIn,
+      Float4& re0Ref,Float4& im0Ref,Float4& re1Ref,Float4& im1Ref,
+      Float4 tr0,Float4 ti0,Float4 tr1,Float4 ti1,const Float4* in0Src,const Float4* in1Src,bool hasIn,
       const float (&outNow)[outs][2][maxModes],const int (&activeOuts)[outs],int k,
-      Four (&acc)[outs][chunk],int frames) noexcept {
-    Four re0=re0Ref,im0=im0Ref,re1=re1Ref,im1=im1Ref;
+      Float4 (&acc)[outs][chunk],int frames) noexcept {
+    Float4 re0=re0Ref,im0=im0Ref,re1=re1Ref,im1=im1Ref;
     const int o0=activeOuts[0],o1=activeOuts[1],o2=activeOuts[2],o3=activeOuts[3];
-    const Four r0_0=Four::at(outNow[o0][0]+k),i0_0=Four::at(outNow[o0][1]+k),r1_0=Four::at(outNow[o0][0]+k+4),i1_0=Four::at(outNow[o0][1]+k+4);
-    const Four r0_1=Four::at(outNow[o1][0]+k),i0_1=Four::at(outNow[o1][1]+k),r1_1=Four::at(outNow[o1][0]+k+4),i1_1=Four::at(outNow[o1][1]+k+4);
-    const Four r0_2=Four::at(outNow[o2][0]+k),i0_2=Four::at(outNow[o2][1]+k),r1_2=Four::at(outNow[o2][0]+k+4),i1_2=Four::at(outNow[o2][1]+k+4);
-    const Four r0_3=Four::at(outNow[o3][0]+k),i0_3=Four::at(outNow[o3][1]+k),r1_3=Four::at(outNow[o3][0]+k+4),i1_3=Four::at(outNow[o3][1]+k+4);
+    const Float4 r0_0=Float4::Load(outNow[o0][0]+k),i0_0=Float4::Load(outNow[o0][1]+k),r1_0=Float4::Load(outNow[o0][0]+k+4),i1_0=Float4::Load(outNow[o0][1]+k+4);
+    const Float4 r0_1=Float4::Load(outNow[o1][0]+k),i0_1=Float4::Load(outNow[o1][1]+k),r1_1=Float4::Load(outNow[o1][0]+k+4),i1_1=Float4::Load(outNow[o1][1]+k+4);
+    const Float4 r0_2=Float4::Load(outNow[o2][0]+k),i0_2=Float4::Load(outNow[o2][1]+k),r1_2=Float4::Load(outNow[o2][0]+k+4),i1_2=Float4::Load(outNow[o2][1]+k+4);
+    const Float4 r0_3=Float4::Load(outNow[o3][0]+k),i0_3=Float4::Load(outNow[o3][1]+k),r1_3=Float4::Load(outNow[o3][0]+k+4),i1_3=Float4::Load(outNow[o3][1]+k+4);
     const auto project4=[&](int s) noexcept {
-      Four a0=first?(r0_0*re0):Four::mulAdd(acc[0][s],r0_0,re0);
-      Four a1=first?(r0_1*re0):Four::mulAdd(acc[1][s],r0_1,re0);
-      Four a2=first?(r0_2*re0):Four::mulAdd(acc[2][s],r0_2,re0);
-      Four a3=first?(r0_3*re0):Four::mulAdd(acc[3][s],r0_3,re0);
-      a0=Four::mulAdd(a0,i0_0,im0);a1=Four::mulAdd(a1,i0_1,im0);
-      a2=Four::mulAdd(a2,i0_2,im0);a3=Four::mulAdd(a3,i0_3,im0);
-      a0=Four::mulAdd(a0,r1_0,re1);a1=Four::mulAdd(a1,r1_1,re1);
-      a2=Four::mulAdd(a2,r1_2,re1);a3=Four::mulAdd(a3,r1_3,re1);
-      acc[0][s]=Four::mulAdd(a0,i1_0,im1);acc[1][s]=Four::mulAdd(a1,i1_1,im1);
-      acc[2][s]=Four::mulAdd(a2,i1_2,im1);acc[3][s]=Four::mulAdd(a3,i1_3,im1);
+      Float4 a0=first?(r0_0*re0):math::MulAdd(acc[0][s],r0_0,re0);
+      Float4 a1=first?(r0_1*re0):math::MulAdd(acc[1][s],r0_1,re0);
+      Float4 a2=first?(r0_2*re0):math::MulAdd(acc[2][s],r0_2,re0);
+      Float4 a3=first?(r0_3*re0):math::MulAdd(acc[3][s],r0_3,re0);
+      a0=math::MulAdd(a0,i0_0,im0);a1=math::MulAdd(a1,i0_1,im0);
+      a2=math::MulAdd(a2,i0_2,im0);a3=math::MulAdd(a3,i0_3,im0);
+      a0=math::MulAdd(a0,r1_0,re1);a1=math::MulAdd(a1,r1_1,re1);
+      a2=math::MulAdd(a2,r1_2,re1);a3=math::MulAdd(a3,r1_3,re1);
+      acc[0][s]=math::MulAdd(a0,i1_0,im1);acc[1][s]=math::MulAdd(a1,i1_1,im1);
+      acc[2][s]=math::MulAdd(a2,i1_2,im1);acc[3][s]=math::MulAdd(a3,i1_3,im1);
     };
     if(hasIn){
       for(int s=0;s<frames;++s){
-        const Four nRe0=Four::mulSub(Four::mulAdd(in0Src[s],tr0,re0),ti0,im0);im0=Four::mulAdd(tr0*im0,ti0,re0);re0=nRe0;
-        const Four nRe1=Four::mulSub(Four::mulAdd(in1Src[s],tr1,re1),ti1,im1);im1=Four::mulAdd(tr1*im1,ti1,re1);re1=nRe1;
+        const Float4 nRe0=math::MulSub(math::MulAdd(in0Src[s],tr0,re0),ti0,im0);im0=math::MulAdd(tr0*im0,ti0,re0);re0=nRe0;
+        const Float4 nRe1=math::MulSub(math::MulAdd(in1Src[s],tr1,re1),ti1,im1);im1=math::MulAdd(tr1*im1,ti1,re1);re1=nRe1;
         project4(s);
       }
     }else{
       for(int s=0;s<frames;++s){
-        const Four nRe0=Four::mulSub(tr0*re0,ti0,im0);im0=Four::mulAdd(tr0*im0,ti0,re0);re0=nRe0;
-        const Four nRe1=Four::mulSub(tr1*re1,ti1,im1);im1=Four::mulAdd(tr1*im1,ti1,re1);re1=nRe1;
+        const Float4 nRe0=math::MulSub(tr0*re0,ti0,im0);im0=math::MulAdd(tr0*im0,ti0,re0);re0=nRe0;
+        const Float4 nRe1=math::MulSub(tr1*re1,ti1,im1);im1=math::MulAdd(tr1*im1,ti1,re1);re1=nRe1;
         project4(s);
       }
     }
@@ -6570,33 +6581,33 @@ struct Piano::Impl {
   }
   template<bool first>
   static KEYRA_FORCE_INLINE void runBoardGroup3(
-      Four& re0Ref,Four& im0Ref,Four& re1Ref,Four& im1Ref,
-      Four tr0,Four ti0,Four tr1,Four ti1,const Four* in0Src,const Four* in1Src,bool hasIn,
+      Float4& re0Ref,Float4& im0Ref,Float4& re1Ref,Float4& im1Ref,
+      Float4 tr0,Float4 ti0,Float4 tr1,Float4 ti1,const Float4* in0Src,const Float4* in1Src,bool hasIn,
       const float (&outNow)[outs][2][maxModes],const int (&activeOuts)[outs],int k,
-      Four (&acc)[outs][chunk],int frames) noexcept {
-    Four re0=re0Ref,im0=im0Ref,re1=re1Ref,im1=im1Ref;
+      Float4 (&acc)[outs][chunk],int frames) noexcept {
+    Float4 re0=re0Ref,im0=im0Ref,re1=re1Ref,im1=im1Ref;
     const int o0=activeOuts[0],o1=activeOuts[1],o2=activeOuts[2];
-    const Four r0_0=Four::at(outNow[o0][0]+k),i0_0=Four::at(outNow[o0][1]+k),r1_0=Four::at(outNow[o0][0]+k+4),i1_0=Four::at(outNow[o0][1]+k+4);
-    const Four r0_1=Four::at(outNow[o1][0]+k),i0_1=Four::at(outNow[o1][1]+k),r1_1=Four::at(outNow[o1][0]+k+4),i1_1=Four::at(outNow[o1][1]+k+4);
-    const Four r0_2=Four::at(outNow[o2][0]+k),i0_2=Four::at(outNow[o2][1]+k),r1_2=Four::at(outNow[o2][0]+k+4),i1_2=Four::at(outNow[o2][1]+k+4);
+    const Float4 r0_0=Float4::Load(outNow[o0][0]+k),i0_0=Float4::Load(outNow[o0][1]+k),r1_0=Float4::Load(outNow[o0][0]+k+4),i1_0=Float4::Load(outNow[o0][1]+k+4);
+    const Float4 r0_1=Float4::Load(outNow[o1][0]+k),i0_1=Float4::Load(outNow[o1][1]+k),r1_1=Float4::Load(outNow[o1][0]+k+4),i1_1=Float4::Load(outNow[o1][1]+k+4);
+    const Float4 r0_2=Float4::Load(outNow[o2][0]+k),i0_2=Float4::Load(outNow[o2][1]+k),r1_2=Float4::Load(outNow[o2][0]+k+4),i1_2=Float4::Load(outNow[o2][1]+k+4);
     const auto project3=[&](int s) noexcept {
-      Four a0=first?(r0_0*re0):Four::mulAdd(acc[0][s],r0_0,re0);
-      Four a1=first?(r0_1*re0):Four::mulAdd(acc[1][s],r0_1,re0);
-      Four a2=first?(r0_2*re0):Four::mulAdd(acc[2][s],r0_2,re0);
-      a0=Four::mulAdd(a0,i0_0,im0);a1=Four::mulAdd(a1,i0_1,im0);a2=Four::mulAdd(a2,i0_2,im0);
-      a0=Four::mulAdd(a0,r1_0,re1);a1=Four::mulAdd(a1,r1_1,re1);a2=Four::mulAdd(a2,r1_2,re1);
-      acc[0][s]=Four::mulAdd(a0,i1_0,im1);acc[1][s]=Four::mulAdd(a1,i1_1,im1);acc[2][s]=Four::mulAdd(a2,i1_2,im1);
+      Float4 a0=first?(r0_0*re0):math::MulAdd(acc[0][s],r0_0,re0);
+      Float4 a1=first?(r0_1*re0):math::MulAdd(acc[1][s],r0_1,re0);
+      Float4 a2=first?(r0_2*re0):math::MulAdd(acc[2][s],r0_2,re0);
+      a0=math::MulAdd(a0,i0_0,im0);a1=math::MulAdd(a1,i0_1,im0);a2=math::MulAdd(a2,i0_2,im0);
+      a0=math::MulAdd(a0,r1_0,re1);a1=math::MulAdd(a1,r1_1,re1);a2=math::MulAdd(a2,r1_2,re1);
+      acc[0][s]=math::MulAdd(a0,i1_0,im1);acc[1][s]=math::MulAdd(a1,i1_1,im1);acc[2][s]=math::MulAdd(a2,i1_2,im1);
     };
     if(hasIn){
       for(int s=0;s<frames;++s){
-        const Four nRe0=Four::mulSub(Four::mulAdd(in0Src[s],tr0,re0),ti0,im0);im0=Four::mulAdd(tr0*im0,ti0,re0);re0=nRe0;
-        const Four nRe1=Four::mulSub(Four::mulAdd(in1Src[s],tr1,re1),ti1,im1);im1=Four::mulAdd(tr1*im1,ti1,re1);re1=nRe1;
+        const Float4 nRe0=math::MulSub(math::MulAdd(in0Src[s],tr0,re0),ti0,im0);im0=math::MulAdd(tr0*im0,ti0,re0);re0=nRe0;
+        const Float4 nRe1=math::MulSub(math::MulAdd(in1Src[s],tr1,re1),ti1,im1);im1=math::MulAdd(tr1*im1,ti1,re1);re1=nRe1;
         project3(s);
       }
     }else{
       for(int s=0;s<frames;++s){
-        const Four nRe0=Four::mulSub(tr0*re0,ti0,im0);im0=Four::mulAdd(tr0*im0,ti0,re0);re0=nRe0;
-        const Four nRe1=Four::mulSub(tr1*re1,ti1,im1);im1=Four::mulAdd(tr1*im1,ti1,re1);re1=nRe1;
+        const Float4 nRe0=math::MulSub(tr0*re0,ti0,im0);im0=math::MulAdd(tr0*im0,ti0,re0);re0=nRe0;
+        const Float4 nRe1=math::MulSub(tr1*re1,ti1,im1);im1=math::MulAdd(tr1*im1,ti1,re1);re1=nRe1;
         project3(s);
       }
     }
@@ -6605,22 +6616,22 @@ struct Piano::Impl {
 #endif
   template<bool first>
   static KEYRA_FORCE_INLINE void runBoardGroupFallback(
-      Four& re0Ref,Four& im0Ref,Four& re1Ref,Four& im1Ref,
-      Four tr0,Four ti0,Four tr1,Four ti1,const Four* in0Src,const Four* in1Src,bool hasIn,
+      Float4& re0Ref,Float4& im0Ref,Float4& re1Ref,Float4& im1Ref,
+      Float4 tr0,Float4 ti0,Float4 tr1,Float4 ti1,const Float4* in0Src,const Float4* in1Src,bool hasIn,
       const float (&outNow)[outs][2][maxModes],const int (&activeOuts)[outs],int outCount,int k,
-      Four (&acc)[outs][chunk],int frames) noexcept {
-    Four re0=re0Ref,im0=im0Ref,re1=re1Ref,im1=im1Ref;
-    Four re0Buf[chunk],im0Buf[chunk],re1Buf[chunk],im1Buf[chunk];
+      Float4 (&acc)[outs][chunk],int frames) noexcept {
+    Float4 re0=re0Ref,im0=im0Ref,re1=re1Ref,im1=im1Ref;
+    Float4 re0Buf[chunk],im0Buf[chunk],re1Buf[chunk],im1Buf[chunk];
     if(hasIn){
       for(int s=0;s<frames;++s){
-        const Four nRe0=Four::mulSub(Four::mulAdd(in0Src[s],tr0,re0),ti0,im0);im0=Four::mulAdd(tr0*im0,ti0,re0);re0=nRe0;
-        const Four nRe1=Four::mulSub(Four::mulAdd(in1Src[s],tr1,re1),ti1,im1);im1=Four::mulAdd(tr1*im1,ti1,re1);re1=nRe1;
+        const Float4 nRe0=math::MulSub(math::MulAdd(in0Src[s],tr0,re0),ti0,im0);im0=math::MulAdd(tr0*im0,ti0,re0);re0=nRe0;
+        const Float4 nRe1=math::MulSub(math::MulAdd(in1Src[s],tr1,re1),ti1,im1);im1=math::MulAdd(tr1*im1,ti1,re1);re1=nRe1;
         re0Buf[s]=re0;im0Buf[s]=im0;re1Buf[s]=re1;im1Buf[s]=im1;
       }
     }else{
       for(int s=0;s<frames;++s){
-        const Four nRe0=Four::mulSub(tr0*re0,ti0,im0);im0=Four::mulAdd(tr0*im0,ti0,re0);re0=nRe0;
-        const Four nRe1=Four::mulSub(tr1*re1,ti1,im1);im1=Four::mulAdd(tr1*im1,ti1,re1);re1=nRe1;
+        const Float4 nRe0=math::MulSub(tr0*re0,ti0,im0);im0=math::MulAdd(tr0*im0,ti0,re0);re0=nRe0;
+        const Float4 nRe1=math::MulSub(tr1*re1,ti1,im1);im1=math::MulAdd(tr1*im1,ti1,re1);re1=nRe1;
         re0Buf[s]=re0;im0Buf[s]=im0;re1Buf[s]=re1;im1Buf[s]=im1;
       }
     }
@@ -6629,61 +6640,61 @@ struct Piano::Impl {
 #if (defined(__aarch64__) || defined(_M_ARM64)) && !defined(KEYRA_FORCE_SCALAR)
     for(;oi+3<outCount;oi+=4){
       const int o0=activeOuts[oi],o1=activeOuts[oi+1],o2=activeOuts[oi+2],o3=activeOuts[oi+3];
-      const Four oRe0_0=Four::at(outNow[o0][0]+k),oIm0_0=Four::at(outNow[o0][1]+k);
-      const Four oRe1_0=Four::at(outNow[o0][0]+k+4),oIm1_0=Four::at(outNow[o0][1]+k+4);
-      const Four oRe0_1=Four::at(outNow[o1][0]+k),oIm0_1=Four::at(outNow[o1][1]+k);
-      const Four oRe1_1=Four::at(outNow[o1][0]+k+4),oIm1_1=Four::at(outNow[o1][1]+k+4);
-      const Four oRe0_2=Four::at(outNow[o2][0]+k),oIm0_2=Four::at(outNow[o2][1]+k);
-      const Four oRe1_2=Four::at(outNow[o2][0]+k+4),oIm1_2=Four::at(outNow[o2][1]+k+4);
-      const Four oRe0_3=Four::at(outNow[o3][0]+k),oIm0_3=Four::at(outNow[o3][1]+k);
-      const Four oRe1_3=Four::at(outNow[o3][0]+k+4),oIm1_3=Four::at(outNow[o3][1]+k+4);
+      const Float4 oRe0_0=Float4::Load(outNow[o0][0]+k),oIm0_0=Float4::Load(outNow[o0][1]+k);
+      const Float4 oRe1_0=Float4::Load(outNow[o0][0]+k+4),oIm1_0=Float4::Load(outNow[o0][1]+k+4);
+      const Float4 oRe0_1=Float4::Load(outNow[o1][0]+k),oIm0_1=Float4::Load(outNow[o1][1]+k);
+      const Float4 oRe1_1=Float4::Load(outNow[o1][0]+k+4),oIm1_1=Float4::Load(outNow[o1][1]+k+4);
+      const Float4 oRe0_2=Float4::Load(outNow[o2][0]+k),oIm0_2=Float4::Load(outNow[o2][1]+k);
+      const Float4 oRe1_2=Float4::Load(outNow[o2][0]+k+4),oIm1_2=Float4::Load(outNow[o2][1]+k+4);
+      const Float4 oRe0_3=Float4::Load(outNow[o3][0]+k),oIm0_3=Float4::Load(outNow[o3][1]+k);
+      const Float4 oRe1_3=Float4::Load(outNow[o3][0]+k+4),oIm1_3=Float4::Load(outNow[o3][1]+k+4);
       for(int s=0;s<frames;++s){
-        const Four r0=re0Buf[s],i0=im0Buf[s],r1=re1Buf[s],i1=im1Buf[s];
-        Four a0=first?(oRe0_0*r0):Four::mulAdd(acc[oi][s],oRe0_0,r0);
-        Four a1=first?(oRe0_1*r0):Four::mulAdd(acc[oi+1][s],oRe0_1,r0);
-        Four a2=first?(oRe0_2*r0):Four::mulAdd(acc[oi+2][s],oRe0_2,r0);
-        Four a3=first?(oRe0_3*r0):Four::mulAdd(acc[oi+3][s],oRe0_3,r0);
-        a0=Four::mulAdd(a0,oIm0_0,i0);a1=Four::mulAdd(a1,oIm0_1,i0);
-        a2=Four::mulAdd(a2,oIm0_2,i0);a3=Four::mulAdd(a3,oIm0_3,i0);
-        a0=Four::mulAdd(a0,oRe1_0,r1);a1=Four::mulAdd(a1,oRe1_1,r1);
-        a2=Four::mulAdd(a2,oRe1_2,r1);a3=Four::mulAdd(a3,oRe1_3,r1);
-        acc[oi][s]=Four::mulAdd(a0,oIm1_0,i1);acc[oi+1][s]=Four::mulAdd(a1,oIm1_1,i1);
-        acc[oi+2][s]=Four::mulAdd(a2,oIm1_2,i1);acc[oi+3][s]=Four::mulAdd(a3,oIm1_3,i1);
+        const Float4 r0=re0Buf[s],i0=im0Buf[s],r1=re1Buf[s],i1=im1Buf[s];
+        Float4 a0=first?(oRe0_0*r0):math::MulAdd(acc[oi][s],oRe0_0,r0);
+        Float4 a1=first?(oRe0_1*r0):math::MulAdd(acc[oi+1][s],oRe0_1,r0);
+        Float4 a2=first?(oRe0_2*r0):math::MulAdd(acc[oi+2][s],oRe0_2,r0);
+        Float4 a3=first?(oRe0_3*r0):math::MulAdd(acc[oi+3][s],oRe0_3,r0);
+        a0=math::MulAdd(a0,oIm0_0,i0);a1=math::MulAdd(a1,oIm0_1,i0);
+        a2=math::MulAdd(a2,oIm0_2,i0);a3=math::MulAdd(a3,oIm0_3,i0);
+        a0=math::MulAdd(a0,oRe1_0,r1);a1=math::MulAdd(a1,oRe1_1,r1);
+        a2=math::MulAdd(a2,oRe1_2,r1);a3=math::MulAdd(a3,oRe1_3,r1);
+        acc[oi][s]=math::MulAdd(a0,oIm1_0,i1);acc[oi+1][s]=math::MulAdd(a1,oIm1_1,i1);
+        acc[oi+2][s]=math::MulAdd(a2,oIm1_2,i1);acc[oi+3][s]=math::MulAdd(a3,oIm1_3,i1);
       }
     }
 #endif
     for(;oi+1<outCount;oi+=2){
       const int o0=activeOuts[oi],o1=activeOuts[oi+1];
-      const Four oRe0_0=Four::at(outNow[o0][0]+k),oIm0_0=Four::at(outNow[o0][1]+k);
-      const Four oRe1_0=Four::at(outNow[o0][0]+k+4),oIm1_0=Four::at(outNow[o0][1]+k+4);
-      const Four oRe0_1=Four::at(outNow[o1][0]+k),oIm0_1=Four::at(outNow[o1][1]+k);
-      const Four oRe1_1=Four::at(outNow[o1][0]+k+4),oIm1_1=Four::at(outNow[o1][1]+k+4);
+      const Float4 oRe0_0=Float4::Load(outNow[o0][0]+k),oIm0_0=Float4::Load(outNow[o0][1]+k);
+      const Float4 oRe1_0=Float4::Load(outNow[o0][0]+k+4),oIm1_0=Float4::Load(outNow[o0][1]+k+4);
+      const Float4 oRe0_1=Float4::Load(outNow[o1][0]+k),oIm0_1=Float4::Load(outNow[o1][1]+k);
+      const Float4 oRe1_1=Float4::Load(outNow[o1][0]+k+4),oIm1_1=Float4::Load(outNow[o1][1]+k+4);
       for(int s=0;s<frames;++s){
-        const Four r0=re0Buf[s],i0=im0Buf[s],r1=re1Buf[s],i1=im1Buf[s];
-        Four a0=first?(oRe0_0*r0):Four::mulAdd(acc[oi][s],oRe0_0,r0);
-        Four a1=first?(oRe0_1*r0):Four::mulAdd(acc[oi+1][s],oRe0_1,r0);
-        a0=Four::mulAdd(a0,oIm0_0,i0);a1=Four::mulAdd(a1,oIm0_1,i0);
-        a0=Four::mulAdd(a0,oRe1_0,r1);a1=Four::mulAdd(a1,oRe1_1,r1);
-        acc[oi][s]=Four::mulAdd(a0,oIm1_0,i1);acc[oi+1][s]=Four::mulAdd(a1,oIm1_1,i1);
+        const Float4 r0=re0Buf[s],i0=im0Buf[s],r1=re1Buf[s],i1=im1Buf[s];
+        Float4 a0=first?(oRe0_0*r0):math::MulAdd(acc[oi][s],oRe0_0,r0);
+        Float4 a1=first?(oRe0_1*r0):math::MulAdd(acc[oi+1][s],oRe0_1,r0);
+        a0=math::MulAdd(a0,oIm0_0,i0);a1=math::MulAdd(a1,oIm0_1,i0);
+        a0=math::MulAdd(a0,oRe1_0,r1);a1=math::MulAdd(a1,oRe1_1,r1);
+        acc[oi][s]=math::MulAdd(a0,oIm1_0,i1);acc[oi+1][s]=math::MulAdd(a1,oIm1_1,i1);
       }
     }
     if(oi<outCount){
       const int out=activeOuts[oi];
-      const Four oRe0=Four::at(outNow[out][0]+k),oIm0=Four::at(outNow[out][1]+k);
-      const Four oRe1=Four::at(outNow[out][0]+k+4),oIm1=Four::at(outNow[out][1]+k+4);
+      const Float4 oRe0=Float4::Load(outNow[out][0]+k),oIm0=Float4::Load(outNow[out][1]+k);
+      const Float4 oRe1=Float4::Load(outNow[out][0]+k+4),oIm1=Float4::Load(outNow[out][1]+k+4);
       for(int s=0;s<frames;++s){
-        Four a=first?(oRe0*re0Buf[s]):Four::mulAdd(acc[oi][s],oRe0,re0Buf[s]);
-        a=Four::mulAdd(a,oIm0,im0Buf[s]);
-        a=Four::mulAdd(a,oRe1,re1Buf[s]);
-        acc[oi][s]=Four::mulAdd(a,oIm1,im1Buf[s]);
+        Float4 a=first?(oRe0*re0Buf[s]):math::MulAdd(acc[oi][s],oRe0,re0Buf[s]);
+        a=math::MulAdd(a,oIm0,im0Buf[s]);
+        a=math::MulAdd(a,oRe1,re1Buf[s]);
+        acc[oi][s]=math::MulAdd(a,oIm1,im1Buf[s]);
       }
     }
   }
   void boardPressure(Radiation& path,int firstMic,int endMic,const float (&struck)[points][chunk],
                      const float (&answered)[points][chunk],const float (&answeredHf)[points][chunk],
                      const float (&rim)[points+1][chunk],bool rimmed,const bool (&heard)[micCount],const float (*roomAir)[chunk],int frames,
-                     Four (*saveRimIn)[2][chunk]=nullptr,bool* saveRimHasIn=nullptr,
-                     const Four (*baseRimIn)[2][chunk]=nullptr,bool baseRimHasIn=false) noexcept {
+                     Float4 (*saveRimIn)[2][chunk]=nullptr,bool* saveRimHasIn=nullptr,
+                     const Float4 (*baseRimIn)[2][chunk]=nullptr,bool baseRimHasIn=false) noexcept {
     // Stage 1 (per-sample): prepare shadow-padded delay rings, beside continuum,
     // 16-line HF FDN, and compact nonzero rim/bridge force streams across this chunk.
     // Rim forces are fader-independent and can be shared bit-exact across diverged stems
@@ -6726,14 +6737,14 @@ struct Piano::Impl {
       double hfZoneSum[hfZones][chunk]{};
       {
         const BiquadCoeffsTwo hp0(hpCoeffs[0]),hp1(hpCoeffs[1]),hp2(hpCoeffs[2]),bhp(besideHpCoeffs);
-        const Two lpB0=Two::all(besideLpB0),lpTop=Two::all(besideLpTop);
+        const Double2 lpB0=Double2::Splat(besideLpB0),lpTop=Double2::Splat(besideLpTop);
         const float (*zw)[hfZones]=table->hfZoneWeight;
         for(int p=0;p<points;p+=2){
           BiquadStateTwo s0=BiquadStateTwo::pack(path.highpass[p][0],path.highpass[p+1][0]);
           BiquadStateTwo s1=BiquadStateTwo::pack(path.highpass[p][1],path.highpass[p+1][1]);
           BiquadStateTwo s2=BiquadStateTwo::pack(path.highpass[p][2],path.highpass[p+1][2]);
           BiquadStateTwo sb=BiquadStateTwo::pack(path.besideHp[p],path.besideHp[p+1]);
-          Two lp=Two::make(path.besideLp[p],path.besideLp[p+1]);
+          Double2 lp=Double2::Of(path.besideLp[p],path.besideLp[p+1]);
           float* lnP=path.lineRow(p)+lineAt,*lnQ=path.lineRow(p+1)+lineAt;
           float* lbP=path.lineBesideRow(p)+lineAt,*lbQ=path.lineBesideRow(p+1)+lineAt;
           const double w0a=zw[p][0],w0b=zw[p+1][0];
@@ -6767,7 +6778,7 @@ struct Piano::Impl {
           path.besideLp[p]=lp[0];path.besideLp[p+1]=lp[1];
         }
       }
-      Four hfFedBuf[chunk];
+      Float4 hfFedBuf[chunk];
       {
         const BiquadCoeffsTwo hfi0(hpCoeffs[0]),hfi1(hpCoeffs[1]);
         BiquadStateTwo s01_0=BiquadStateTwo::pack(path.hfInputHp[0][0],path.hfInputHp[1][0]);
@@ -6775,9 +6786,9 @@ struct Piano::Impl {
         BiquadStateTwo s23_0=BiquadStateTwo::pack(path.hfInputHp[2][0],path.hfInputHp[3][0]);
         BiquadStateTwo s23_1=BiquadStateTwo::pack(path.hfInputHp[2][1],path.hfInputHp[3][1]);
         for(int s=0;s<frames;++s){
-          const Two f01=runBiquadTwo(hfi1,s01_1,runBiquadTwo(hfi0,s01_0,Two::make(hfZoneSum[0][s],hfZoneSum[1][s])));
-          const Two f23=runBiquadTwo(hfi1,s23_1,runBiquadTwo(hfi0,s23_0,Two::make(hfZoneSum[2][s],hfZoneSum[3][s])));
-          hfFedBuf[s]=Four::make(static_cast<float>(f01[0]),static_cast<float>(f01[1]),
+          const Double2 f01=runBiquadTwo(hfi1,s01_1,runBiquadTwo(hfi0,s01_0,Double2::Of(hfZoneSum[0][s],hfZoneSum[1][s])));
+          const Double2 f23=runBiquadTwo(hfi1,s23_1,runBiquadTwo(hfi0,s23_0,Double2::Of(hfZoneSum[2][s],hfZoneSum[3][s])));
+          hfFedBuf[s]=Float4::Of(static_cast<float>(f01[0]),static_cast<float>(f01[1]),
                                  static_cast<float>(f23[0]),static_cast<float>(f23[1]));
         }
         s01_0.unpack(path.hfInputHp[0][0],path.hfInputHp[1][0]);
@@ -6785,70 +6796,70 @@ struct Piano::Impl {
         s23_0.unpack(path.hfInputHp[2][0],path.hfInputHp[3][0]);
         s23_1.unpack(path.hfInputHp[2][1],path.hfInputHp[3][1]);
       }
-      Four back4Buf[chunk][hfLinesPerZone];
+      Float4 back4Buf[chunk][hfLinesPerZone];
       {
-        const Four hfA1_4=Four::all(hfA1),cHalf=Four::all(.5f),c92=Four::all(.92f),c04=Four::all(.04f);
-        const Four inSign4[hfLinesPerZone]{
-          Four::all(.5f*hfInSign[0]),Four::all(.5f*hfInSign[1]),
-          Four::all(.5f*hfInSign[2]),Four::all(.5f*hfInSign[3])
+        const Float4 hfA1_4=Float4::Splat(hfA1),cHalf=Float4::Splat(.5f),c92=Float4::Splat(.92f),c04=Float4::Splat(.04f);
+        const Float4 inSign4[hfLinesPerZone]{
+          Float4::Splat(.5f*hfInSign[0]),Float4::Splat(.5f*hfInSign[1]),
+          Float4::Splat(.5f*hfInSign[2]),Float4::Splat(.5f*hfInSign[3])
         };
         constexpr int hfMask=hfRingSize-1;
         if(hfMinDelay>=frames){
           for(int k=0;k<hfLinesPerZone;++k){
-            Four hIn=Four::at(path.hfIn[k]),hSt=Four::at(path.hfState[k]);
-            const Four b0=Four::at(hfB0Kz[k]),b1=Four::at(hfB1Kz[k]);
+            Float4 hIn=Float4::Load(path.hfIn[k]),hSt=Float4::Load(path.hfState[k]);
+            const Float4 b0=Float4::Load(hfB0Kz[k]),b1=Float4::Load(hfB1Kz[k]);
             const float* r0=path.hfRing[k][0]+((hfAt-hfDelayKz[k][0])&hfMask);
             const float* r1=path.hfRing[k][1]+((hfAt-hfDelayKz[k][1])&hfMask);
             const float* r2=path.hfRing[k][2]+((hfAt-hfDelayKz[k][2])&hfMask);
             const float* r3=path.hfRing[k][3]+((hfAt-hfDelayKz[k][3])&hfMask);
             int s=0;
             for(;s+4<=frames;s+=4){
-              Four x0=Four::at(r0+s),x1=Four::at(r1+s),x2=Four::at(r2+s),x3=Four::at(r3+s);
-              Four::transpose4(x0,x1,x2,x3);
-              const Four bk0=Four::mulSub(Four::mulAdd(b0*x0,b1,hIn),hfA1_4,hSt);hIn=x0;hSt=bk0;back4Buf[s][k]=bk0;
-              const Four bk1=Four::mulSub(Four::mulAdd(b0*x1,b1,hIn),hfA1_4,hSt);hIn=x1;hSt=bk1;back4Buf[s+1][k]=bk1;
-              const Four bk2=Four::mulSub(Four::mulAdd(b0*x2,b1,hIn),hfA1_4,hSt);hIn=x2;hSt=bk2;back4Buf[s+2][k]=bk2;
-              const Four bk3=Four::mulSub(Four::mulAdd(b0*x3,b1,hIn),hfA1_4,hSt);hIn=x3;hSt=bk3;back4Buf[s+3][k]=bk3;
+              Float4 x0=Float4::Load(r0+s),x1=Float4::Load(r1+s),x2=Float4::Load(r2+s),x3=Float4::Load(r3+s);
+              math::Transpose4x4(x0,x1,x2,x3);
+              const Float4 bk0=math::MulSub(math::MulAdd(b0*x0,b1,hIn),hfA1_4,hSt);hIn=x0;hSt=bk0;back4Buf[s][k]=bk0;
+              const Float4 bk1=math::MulSub(math::MulAdd(b0*x1,b1,hIn),hfA1_4,hSt);hIn=x1;hSt=bk1;back4Buf[s+1][k]=bk1;
+              const Float4 bk2=math::MulSub(math::MulAdd(b0*x2,b1,hIn),hfA1_4,hSt);hIn=x2;hSt=bk2;back4Buf[s+2][k]=bk2;
+              const Float4 bk3=math::MulSub(math::MulAdd(b0*x3,b1,hIn),hfA1_4,hSt);hIn=x3;hSt=bk3;back4Buf[s+3][k]=bk3;
             }
             for(;s<frames;++s){
-              const Four x=Four::make(r0[s],r1[s],r2[s],r3[s]);
-              const Four bk=Four::mulSub(Four::mulAdd(b0*x,b1,hIn),hfA1_4,hSt);
+              const Float4 x=Float4::Of(r0[s],r1[s],r2[s],r3[s]);
+              const Float4 bk=math::MulSub(math::MulAdd(b0*x,b1,hIn),hfA1_4,hSt);
               hIn=x;hSt=bk;back4Buf[s][k]=bk;
             }
-            hIn.to(path.hfIn[k]);hSt.to(path.hfState[k]);
+            hIn.Store(path.hfIn[k]);hSt.Store(path.hfState[k]);
           }
           int s=0;
           for(;s+4<=frames;s+=4){
-            Four wr4[hfLinesPerZone][4];
+            Float4 wr4[hfLinesPerZone][4];
             for(int i=0;i<4;++i){
-              const Four* bk=back4Buf[s+i];
-              const Four hfFed4=hfFedBuf[s+i];
-              const Four a0=bk[0]+bk[1],a1=bk[0]-bk[1],a2=bk[2]+bk[3],a3=bk[2]-bk[3];
-              const Four h[hfLinesPerZone]{(a0+a2)*cHalf,(a1+a3)*cHalf,(a0-a2)*cHalf,(a1-a3)*cHalf};
+              const Float4* bk=back4Buf[s+i];
+              const Float4 hfFed4=hfFedBuf[s+i];
+              const Float4 a0=bk[0]+bk[1],a1=bk[0]-bk[1],a2=bk[2]+bk[3],a3=bk[2]-bk[3];
+              const Float4 h[hfLinesPerZone]{(a0+a2)*cHalf,(a1+a3)*cHalf,(a0-a2)*cHalf,(a1-a3)*cHalf};
               for(int k=0;k<hfLinesPerZone;++k){
-                const Four hk=h[k];
-                const Four prev4=Four::make(hk[0],hk[0],hk[1],hk[2]);
-                const Four next4=Four::make(hk[1],hk[2],hk[3],hk[3]);
-                const Four mixed=Four::mulAdd(Four::mulAdd(hk*c92,c04,prev4),c04,next4);
-                wr4[k][i]=Four::mulAdd(mixed,hfFed4,inSign4[k]);
+                const Float4 hk=h[k];
+                const Float4 prev4=Float4::Of(hk[0],hk[0],hk[1],hk[2]);
+                const Float4 next4=Float4::Of(hk[1],hk[2],hk[3],hk[3]);
+                const Float4 mixed=math::MulAdd(math::MulAdd(hk*c92,c04,prev4),c04,next4);
+                wr4[k][i]=math::MulAdd(mixed,hfFed4,inSign4[k]);
               }
             }
             for(int k=0;k<hfLinesPerZone;++k){
-              Four::transpose4(wr4[k][0],wr4[k][1],wr4[k][2],wr4[k][3]);
-              for(int z=0;z<hfZones;++z)wr4[k][z].to(path.hfRing[k][z]+hfAt+s);
+              math::Transpose4x4(wr4[k][0],wr4[k][1],wr4[k][2],wr4[k][3]);
+              for(int z=0;z<hfZones;++z)wr4[k][z].Store(path.hfRing[k][z]+hfAt+s);
             }
           }
           for(;s<frames;++s){
-            const Four* bk=back4Buf[s];
-            const Four hfFed4=hfFedBuf[s];
-            const Four a0=bk[0]+bk[1],a1=bk[0]-bk[1],a2=bk[2]+bk[3],a3=bk[2]-bk[3];
-            const Four h[hfLinesPerZone]{(a0+a2)*cHalf,(a1+a3)*cHalf,(a0-a2)*cHalf,(a1-a3)*cHalf};
+            const Float4* bk=back4Buf[s];
+            const Float4 hfFed4=hfFedBuf[s];
+            const Float4 a0=bk[0]+bk[1],a1=bk[0]-bk[1],a2=bk[2]+bk[3],a3=bk[2]-bk[3];
+            const Float4 h[hfLinesPerZone]{(a0+a2)*cHalf,(a1+a3)*cHalf,(a0-a2)*cHalf,(a1-a3)*cHalf};
             for(int k=0;k<hfLinesPerZone;++k){
-              const Four hk=h[k];
-              const Four prev4=Four::make(hk[0],hk[0],hk[1],hk[2]);
-              const Four next4=Four::make(hk[1],hk[2],hk[3],hk[3]);
-              const Four mixed=Four::mulAdd(Four::mulAdd(hk*c92,c04,prev4),c04,next4);
-              const Four wr=Four::mulAdd(mixed,hfFed4,inSign4[k]);
+              const Float4 hk=h[k];
+              const Float4 prev4=Float4::Of(hk[0],hk[0],hk[1],hk[2]);
+              const Float4 next4=Float4::Of(hk[1],hk[2],hk[3],hk[3]);
+              const Float4 mixed=math::MulAdd(math::MulAdd(hk*c92,c04,prev4),c04,next4);
+              const Float4 wr=math::MulAdd(mixed,hfFed4,inSign4[k]);
               for(int z=0;z<hfZones;++z)path.hfRing[k][z][hfAt+s]=wr[z];
             }
           }
@@ -6859,49 +6870,49 @@ struct Piano::Impl {
             for(int z=0;z<hfZones;++z)
               syncRingShadow(path.hfRing[k][z],hfAt,frames,hfRingSize);
         }else{
-          Four hfIn4[hfLinesPerZone]{Four::at(path.hfIn[0]),Four::at(path.hfIn[1]),Four::at(path.hfIn[2]),Four::at(path.hfIn[3])};
-          Four hfSt4[hfLinesPerZone]{Four::at(path.hfState[0]),Four::at(path.hfState[1]),Four::at(path.hfState[2]),Four::at(path.hfState[3])};
-          const Four hfB0_4[hfLinesPerZone]{Four::at(hfB0Kz[0]),Four::at(hfB0Kz[1]),Four::at(hfB0Kz[2]),Four::at(hfB0Kz[3])};
-          const Four hfB1_4[hfLinesPerZone]{Four::at(hfB1Kz[0]),Four::at(hfB1Kz[1]),Four::at(hfB1Kz[2]),Four::at(hfB1Kz[3])};
+          Float4 hfIn4[hfLinesPerZone]{Float4::Load(path.hfIn[0]),Float4::Load(path.hfIn[1]),Float4::Load(path.hfIn[2]),Float4::Load(path.hfIn[3])};
+          Float4 hfSt4[hfLinesPerZone]{Float4::Load(path.hfState[0]),Float4::Load(path.hfState[1]),Float4::Load(path.hfState[2]),Float4::Load(path.hfState[3])};
+          const Float4 hfB0_4[hfLinesPerZone]{Float4::Load(hfB0Kz[0]),Float4::Load(hfB0Kz[1]),Float4::Load(hfB0Kz[2]),Float4::Load(hfB0Kz[3])};
+          const Float4 hfB1_4[hfLinesPerZone]{Float4::Load(hfB1Kz[0]),Float4::Load(hfB1Kz[1]),Float4::Load(hfB1Kz[2]),Float4::Load(hfB1Kz[3])};
           const int d00=hfDelayKz[0][0],d01=hfDelayKz[0][1],d02=hfDelayKz[0][2],d03=hfDelayKz[0][3];
           const int d10=hfDelayKz[1][0],d11=hfDelayKz[1][1],d12=hfDelayKz[1][2],d13=hfDelayKz[1][3];
           const int d20=hfDelayKz[2][0],d21=hfDelayKz[2][1],d22=hfDelayKz[2][2],d23=hfDelayKz[2][3];
           const int d30=hfDelayKz[3][0],d31=hfDelayKz[3][1],d32=hfDelayKz[3][2],d33=hfDelayKz[3][3];
           for(int s=0;s<frames;++s){
             const int pos=hfAt+s,wPos=pos&hfMask;
-            Four back4[hfLinesPerZone];
+            Float4 back4[hfLinesPerZone];
             {
-              const Four x0=Four::make(path.hfRing[0][0][(pos-d00)&hfMask],path.hfRing[0][1][(pos-d01)&hfMask],
+              const Float4 x0=Float4::Of(path.hfRing[0][0][(pos-d00)&hfMask],path.hfRing[0][1][(pos-d01)&hfMask],
                                        path.hfRing[0][2][(pos-d02)&hfMask],path.hfRing[0][3][(pos-d03)&hfMask]);
-              back4[0]=Four::mulSub(Four::mulAdd(hfB0_4[0]*x0,hfB1_4[0],hfIn4[0]),hfA1_4,hfSt4[0]);
+              back4[0]=math::MulSub(math::MulAdd(hfB0_4[0]*x0,hfB1_4[0],hfIn4[0]),hfA1_4,hfSt4[0]);
               hfIn4[0]=x0;hfSt4[0]=back4[0];
-              const Four x1=Four::make(path.hfRing[1][0][(pos-d10)&hfMask],path.hfRing[1][1][(pos-d11)&hfMask],
+              const Float4 x1=Float4::Of(path.hfRing[1][0][(pos-d10)&hfMask],path.hfRing[1][1][(pos-d11)&hfMask],
                                        path.hfRing[1][2][(pos-d12)&hfMask],path.hfRing[1][3][(pos-d13)&hfMask]);
-              back4[1]=Four::mulSub(Four::mulAdd(hfB0_4[1]*x1,hfB1_4[1],hfIn4[1]),hfA1_4,hfSt4[1]);
+              back4[1]=math::MulSub(math::MulAdd(hfB0_4[1]*x1,hfB1_4[1],hfIn4[1]),hfA1_4,hfSt4[1]);
               hfIn4[1]=x1;hfSt4[1]=back4[1];
-              const Four x2=Four::make(path.hfRing[2][0][(pos-d20)&hfMask],path.hfRing[2][1][(pos-d21)&hfMask],
+              const Float4 x2=Float4::Of(path.hfRing[2][0][(pos-d20)&hfMask],path.hfRing[2][1][(pos-d21)&hfMask],
                                        path.hfRing[2][2][(pos-d22)&hfMask],path.hfRing[2][3][(pos-d23)&hfMask]);
-              back4[2]=Four::mulSub(Four::mulAdd(hfB0_4[2]*x2,hfB1_4[2],hfIn4[2]),hfA1_4,hfSt4[2]);
+              back4[2]=math::MulSub(math::MulAdd(hfB0_4[2]*x2,hfB1_4[2],hfIn4[2]),hfA1_4,hfSt4[2]);
               hfIn4[2]=x2;hfSt4[2]=back4[2];
-              const Four x3=Four::make(path.hfRing[3][0][(pos-d30)&hfMask],path.hfRing[3][1][(pos-d31)&hfMask],
+              const Float4 x3=Float4::Of(path.hfRing[3][0][(pos-d30)&hfMask],path.hfRing[3][1][(pos-d31)&hfMask],
                                        path.hfRing[3][2][(pos-d32)&hfMask],path.hfRing[3][3][(pos-d33)&hfMask]);
-              back4[3]=Four::mulSub(Four::mulAdd(hfB0_4[3]*x3,hfB1_4[3],hfIn4[3]),hfA1_4,hfSt4[3]);
+              back4[3]=math::MulSub(math::MulAdd(hfB0_4[3]*x3,hfB1_4[3],hfIn4[3]),hfA1_4,hfSt4[3]);
               hfIn4[3]=x3;hfSt4[3]=back4[3];
             }
             back4Buf[s][0]=back4[0];back4Buf[s][1]=back4[1];back4Buf[s][2]=back4[2];back4Buf[s][3]=back4[3];
-            const Four hfFed4=hfFedBuf[s];
-            const Four a0=back4[0]+back4[1],a1=back4[0]-back4[1],a2=back4[2]+back4[3],a3=back4[2]-back4[3];
-            const Four h[hfLinesPerZone]{(a0+a2)*cHalf,(a1+a3)*cHalf,(a0-a2)*cHalf,(a1-a3)*cHalf};
+            const Float4 hfFed4=hfFedBuf[s];
+            const Float4 a0=back4[0]+back4[1],a1=back4[0]-back4[1],a2=back4[2]+back4[3],a3=back4[2]-back4[3];
+            const Float4 h[hfLinesPerZone]{(a0+a2)*cHalf,(a1+a3)*cHalf,(a0-a2)*cHalf,(a1-a3)*cHalf};
             for(int k=0;k<hfLinesPerZone;++k){
-              const Four hk=h[k];
-              const Four prev4=Four::make(hk[0],hk[0],hk[1],hk[2]);
-              const Four next4=Four::make(hk[1],hk[2],hk[3],hk[3]);
-              const Four mixed=Four::mulAdd(Four::mulAdd(hk*c92,c04,prev4),c04,next4);
-              const Four wr=Four::mulAdd(mixed,hfFed4,inSign4[k]);
+              const Float4 hk=h[k];
+              const Float4 prev4=Float4::Of(hk[0],hk[0],hk[1],hk[2]);
+              const Float4 next4=Float4::Of(hk[1],hk[2],hk[3],hk[3]);
+              const Float4 mixed=math::MulAdd(math::MulAdd(hk*c92,c04,prev4),c04,next4);
+              const Float4 wr=math::MulAdd(mixed,hfFed4,inSign4[k]);
               for(int z=0;z<hfZones;++z)path.hfRing[k][z][wPos]=wr[z];
             }
           }
-          for(int k=0;k<hfLinesPerZone;++k){hfIn4[k].to(path.hfIn[k]);hfSt4[k].to(path.hfState[k]);}
+          for(int k=0;k<hfLinesPerZone;++k){hfIn4[k].Store(path.hfIn[k]);hfSt4[k].Store(path.hfState[k]);}
 #if defined(__clang__)
 #pragma clang loop unroll(disable)
 #endif
@@ -6921,13 +6932,13 @@ struct Piano::Impl {
       }
       for(int oi=0;oi<outCount;++oi){
         const int out=activeOuts[oi];
-        const Four w0=Four::at(hfWeightedSignKz[out][0]),w1=Four::at(hfWeightedSignKz[out][1]);
-        const Four w2=Four::at(hfWeightedSignKz[out][2]),w3=Four::at(hfWeightedSignKz[out][3]);
+        const Float4 w0=Float4::Load(hfWeightedSignKz[out][0]),w1=Float4::Load(hfWeightedSignKz[out][1]);
+        const Float4 w2=Float4::Load(hfWeightedSignKz[out][2]),w3=Float4::Load(hfWeightedSignKz[out][3]);
         float* pr=path.pressure[out];
         for(int s=0;s<frames;++s){
-          const Four* b=back4Buf[s];
-          Four tot4=Four::mulAdd(Four::mulAdd(w0*b[0],w1,b[1]),w2,b[2]);
-          tot4=Four::mulAdd(tot4,w3,b[3]);
+          const Float4* b=back4Buf[s];
+          Float4 tot4=math::MulAdd(math::MulAdd(w0*b[0],w1,b[1]),w2,b[2]);
+          tot4=math::MulAdd(tot4,w3,b[3]);
           pr[s]=hfPowerNorm*((tot4[0]+tot4[1])+(tot4[2]+tot4[3]));
         }
       }
@@ -6938,15 +6949,15 @@ struct Piano::Impl {
     const bool useBaseRim=(baseRimIn!=nullptr)&&baseRimHasIn;
     const bool hasRim=useBaseRim||(!baseRimIn&&rimCount>0);
     const bool hasIn=(bridgeCount>0)||hasRim;
-    Four acc[outs][chunk];
+    Float4 acc[outs][chunk];
     const int groups=modesUp8/8;
     for(int g=0;g<groups;++g){
       const int k=8*g;
-      Four in0Buf[chunk],in1Buf[chunk];
-      const Four* in0Src=nullptr,*in1Src=nullptr;
+      Float4 in0Buf[chunk],in1Buf[chunk];
+      const Float4* in0Src=nullptr,*in1Src=nullptr;
       const auto& wGroup=boardPushK[g];
       if(saveRimIn||baseRimIn){
-        const Four* rim0=nullptr,*rim1=nullptr;
+        const Float4* rim0=nullptr,*rim1=nullptr;
         if(saveRimIn){
           if(rimCount>0){
             gemmPush(wGroup,pushIdx,pushVal,rimCount,frames,nullptr,nullptr,saveRimIn[g][0],saveRimIn[g][1]);
@@ -6967,10 +6978,10 @@ struct Piano::Impl {
         else gemmPush(wGroup,pushIdx,pushVal,totalCount,frames,nullptr,nullptr,in0Buf,in1Buf);
         in0Src=in0Buf;in1Src=in1Buf;
       }
-      Four re0=Four::at(path.boardRe+k),im0=Four::at(path.boardIm+k);
-      Four re1=Four::at(path.boardRe+k+4),im1=Four::at(path.boardIm+k+4);
-      const Four tr0=Four::at(boardTurnRe+k),ti0=Four::at(boardTurnIm+k);
-      const Four tr1=Four::at(boardTurnRe+k+4),ti1=Four::at(boardTurnIm+k+4);
+      Float4 re0=Float4::Load(path.boardRe+k),im0=Float4::Load(path.boardIm+k);
+      Float4 re1=Float4::Load(path.boardRe+k+4),im1=Float4::Load(path.boardIm+k+4);
+      const Float4 tr0=Float4::Load(boardTurnRe+k),ti0=Float4::Load(boardTurnIm+k);
+      const Float4 tr1=Float4::Load(boardTurnRe+k+4),ti1=Float4::Load(boardTurnIm+k+4);
 #if (defined(__aarch64__) || defined(_M_ARM64)) && !defined(KEYRA_FORCE_SCALAR)
       if(outCount==4){
         if(g==0)runBoardGroup4<true>(re0,im0,re1,im1,tr0,ti0,tr1,ti1,in0Src,in1Src,hasIn,outNow,activeOuts,k,acc,frames);
@@ -6984,14 +6995,14 @@ struct Piano::Impl {
         if(g==0)runBoardGroupFallback<true>(re0,im0,re1,im1,tr0,ti0,tr1,ti1,in0Src,in1Src,hasIn,outNow,activeOuts,outCount,k,acc,frames);
         else runBoardGroupFallback<false>(re0,im0,re1,im1,tr0,ti0,tr1,ti1,in0Src,in1Src,hasIn,outNow,activeOuts,outCount,k,acc,frames);
       }
-      re0.to(path.boardRe+k);im0.to(path.boardIm+k);
-      re1.to(path.boardRe+k+4);im1.to(path.boardIm+k+4);
+      re0.Store(path.boardRe+k);im0.Store(path.boardIm+k);
+      re1.Store(path.boardRe+k+4);im1.Store(path.boardIm+k+4);
     }
     if(groups>0){
       for(int oi=0;oi<outCount;++oi){
         const int out=activeOuts[oi];
         for(int s=0;s<frames;++s){
-          const Four a=acc[oi][s];
+          const Float4 a=acc[oi][s];
           path.pressure[out][s]+=((a[0]+a[1])+(a[2]+a[3]));
         }
       }
@@ -7017,23 +7028,23 @@ struct Piano::Impl {
       }
     }
   }
-  static KEYRA_FORCE_INLINE void mulAddChunk(Four (&dst)[chunk/4],const float* src,float g) noexcept {
-    const Four gv=Four::all(g);
-    for(int i=0;i<chunk/4;++i)dst[i]=Four::mulAdd(dst[i],gv,Four::at(src+4*i));
+  static KEYRA_FORCE_INLINE void mulAddChunk(Float4 (&dst)[chunk/4],const float* src,float g) noexcept {
+    const Float4 gv=Float4::Splat(g);
+    for(int i=0;i<chunk/4;++i)dst[i]=math::MulAdd(dst[i],gv,Float4::Load(src+4*i));
   }
   void addAirArrivalsTo(float* pressure,int out,int frames) const noexcept {
     const int nTaps=airTapCount[out];
     const AirTap* list=airTaps[out];
     if(frames==chunk){
-      Four acc[chunk/4];
-      for(int i=0;i<chunk/4;++i)acc[i]=Four::at(pressure+4*i);
+      Float4 acc[chunk/4];
+      for(int i=0;i<chunk/4;++i)acc[i]=Float4::Load(pressure+4*i);
       for(int k=0;k<nTaps;++k){
         const AirTap& tap=list[k];
         int read=airAt-tap.delay;
         if(read<0)read+=airSpan;
         mulAddChunk(acc,airRing+tap.pointOffset+read,tap.gain);
       }
-      for(int i=0;i<chunk/4;++i)acc[i].to(pressure+4*i);
+      for(int i=0;i<chunk/4;++i)acc[i].Store(pressure+4*i);
       return;
     }
     for(int k=0;k<nTaps;++k){
@@ -7041,9 +7052,9 @@ struct Piano::Impl {
       int read=airAt-tap.delay;
       if(read<0)read+=airSpan;
       const float* src=airRing+tap.pointOffset+read;
-      const Four gv=Four::all(tap.gain);
+      const Float4 gv=Float4::Splat(tap.gain);
       int s=0;
-      for(;s+4<=frames;s+=4)Four::mulAdd(Four::at(pressure+s),gv,Four::at(src+s)).to(pressure+s);
+      for(;s+4<=frames;s+=4)math::MulAdd(Float4::Load(pressure+s),gv,Float4::Load(src+s)).Store(pressure+s);
       for(;s<frames;++s)pressure[s]+=tap.gain*src[s];
     }
   }
@@ -7058,8 +7069,8 @@ struct Piano::Impl {
     const int besideCount=tapBesideCount[out];
     const Tap* beside=tapsBeside[out];
     if(frames==chunk){
-      Four acc[chunk/4],lfAcc[chunk/4]{};
-      for(int i=0;i<chunk/4;++i)acc[i]=Four::at(pressure+4*i);
+      Float4 acc[chunk/4],lfAcc[chunk/4]{};
+      for(int i=0;i<chunk/4;++i)acc[i]=Float4::Load(pressure+4*i);
       for(int k=0;k<trebleCount;++k){
         const Tap& tap=arrivals[k];
         int read=lineAt-tap.delay;
@@ -7083,14 +7094,14 @@ struct Piano::Impl {
         if(read<0)read+=lineSpan;
         mulAddChunk(acc,path.lineBeside+tap.pointOffset+read,tap.gain);
       }
-      for(int i=0;i<chunk/4;++i)acc[i].to(pressure+4*i);
-      if(anyLf)for(int i=0;i<chunk/4;++i)lfAcc[i].to(lfBuf+4*i);
+      for(int i=0;i<chunk/4;++i)acc[i].Store(pressure+4*i);
+      if(anyLf)for(int i=0;i<chunk/4;++i)lfAcc[i].Store(lfBuf+4*i);
       return;
     }
     const auto mulAddSlice=[frames](float* dst,const float* src,float g) noexcept {
-      const Four gv=Four::all(g);
+      const Float4 gv=Float4::Splat(g);
       int s=0;
-      for(;s+4<=frames;s+=4)Four::mulAdd(Four::at(dst+s),gv,Four::at(src+s)).to(dst+s);
+      for(;s+4<=frames;s+=4)math::MulAdd(Float4::Load(dst+s),gv,Float4::Load(src+s)).Store(dst+s);
       for(;s<frames;++s)dst[s]+=g*src[s];
     };
     for(int k=0;k<trebleCount;++k){
@@ -7144,10 +7155,10 @@ struct Piano::Impl {
       const Tap* a0=taps[out0],*a1=taps[out1];
       const float* lfPt0=lfPointNow[out0],*lfPt1=lfPointNow[out1];
       {
-        Four acc0[chunk/4],acc1[chunk/4];
+        Float4 acc0[chunk/4],acc1[chunk/4];
         for(int i=0;i<chunk/4;++i){
-          acc0[i]=Four::at(p0+4*i);
-          acc1[i]=Four::at(p1+4*i);
+          acc0[i]=Float4::Load(p0+4*i);
+          acc1[i]=Float4::Load(p1+4*i);
         }
         for(int k=0;k<count;++k){
           const Tap& t0=a0[k];
@@ -7155,11 +7166,11 @@ struct Piano::Impl {
           int read=lineAt-t0.delay;
           if(read<0)read+=lineSpan;
           const float* src=path.line+t0.pointOffset+read;
-          const Four g0=Four::all(t0.gain),g1=Four::all(t1.gain);
+          const Float4 g0=Float4::Splat(t0.gain),g1=Float4::Splat(t1.gain);
           for(int i=0;i<chunk/4;++i){
-            const Four v=Four::at(src+4*i);
-            acc0[i]=Four::mulAdd(acc0[i],g0,v);
-            acc1[i]=Four::mulAdd(acc1[i],g1,v);
+            const Float4 v=Float4::Load(src+4*i);
+            acc0[i]=math::MulAdd(acc0[i],g0,v);
+            acc1[i]=math::MulAdd(acc1[i],g1,v);
           }
         }
         for(int k=0;k<tapBesideCount[out0];++k){
@@ -7175,11 +7186,11 @@ struct Piano::Impl {
           mulAddChunk(acc1,path.lineBeside+tap.pointOffset+read,tap.gain);
         }
         for(int i=0;i<chunk/4;++i){
-          acc0[i].to(p0+4*i);
-          acc1[i].to(p1+4*i);
+          acc0[i].Store(p0+4*i);
+          acc1[i].Store(p1+4*i);
         }
       }
-      Four lfAcc0[chunk/4]{},lfAcc1[chunk/4]{};
+      Float4 lfAcc0[chunk/4]{},lfAcc1[chunk/4]{};
       for(int k=trebleCount;k<count;++k){
         const Tap& t0=a0[k];
         const Tap& t1=a1[k];
@@ -7189,11 +7200,11 @@ struct Piano::Impl {
           if(read<0)read+=lineSpan;
           const float* src=path.lineStruck+(t0.pointOffset-ribbed::kTreblePoints*lineStride)+read;
           if(lg0!=0.f&&lg1!=0.f){
-            const Four g0=Four::all(lg0),g1=Four::all(lg1);
+            const Float4 g0=Float4::Splat(lg0),g1=Float4::Splat(lg1);
             for(int i=0;i<chunk/4;++i){
-              const Four v=Four::at(src+4*i);
-              lfAcc0[i]=Four::mulAdd(lfAcc0[i],g0,v);
-              lfAcc1[i]=Four::mulAdd(lfAcc1[i],g1,v);
+              const Float4 v=Float4::Load(src+4*i);
+              lfAcc0[i]=math::MulAdd(lfAcc0[i],g0,v);
+              lfAcc1[i]=math::MulAdd(lfAcc1[i],g1,v);
             }
             anyLf0=true;anyLf1=true;
           }else if(lg0!=0.f){
@@ -7205,8 +7216,8 @@ struct Piano::Impl {
           }
         }
       }
-      if(anyLf0)for(int i=0;i<chunk/4;++i)lfAcc0[i].to(lfBuf0+4*i);
-      if(anyLf1)for(int i=0;i<chunk/4;++i)lfAcc1[i].to(lfBuf1+4*i);
+      if(anyLf0)for(int i=0;i<chunk/4;++i)lfAcc0[i].Store(lfBuf0+4*i);
+      if(anyLf1)for(int i=0;i<chunk/4;++i)lfAcc1[i].Store(lfBuf1+4*i);
     }else
 #endif
     {
@@ -7225,7 +7236,7 @@ struct Piano::Impl {
       BiquadStateTwo sLp=BiquadStateTwo::pack(l0,l1);
       float* p0=path.pressure[out0],*p1=path.pressure[out1];
       for(int s=0;s<frames;++s){
-        const Two lf=runBiquadTwo(lpC,sLp,runBiquadTwo(hpC,sHp,Two::make(static_cast<double>(lfBuf0[s]),static_cast<double>(lfBuf1[s]))));
+        const Double2 lf=runBiquadTwo(lpC,sLp,runBiquadTwo(hpC,sHp,Double2::Of(static_cast<double>(lfBuf0[s]),static_cast<double>(lfBuf1[s]))));
         p0[s]+=static_cast<float>(lf[0]);
         p1[s]+=static_cast<float>(lf[1]);
       }
@@ -7261,49 +7272,49 @@ struct Piano::Impl {
     constexpr int earlyMask=earlySize-1;
     if(frames==chunk&&!filterPass){
       for(int s=0;s<chunk;s+=8){
-        Four acc0=Four::all(0.f),acc1=Four::all(0.f);
+        Float4 acc0=Float4::Splat(0.f),acc1=Float4::Splat(0.f);
         for(int t=0;t<unblended;++t){
           const auto& tp=taps[t];
           const int r1=(earlyAt-tp.wh-1)&earlyMask;
           const float* p0=ehSelf+r1+s;
-          const Four v0a=Four::all(tp.w0a),v0b=Four::all(tp.w0b);
-          acc0=Four::mulAdd(acc0,v0a,Four::at(p0+1));
-          acc0=Four::mulAdd(acc0,v0b,Four::at(p0));
-          acc1=Four::mulAdd(acc1,v0a,Four::at(p0+5));
-          acc1=Four::mulAdd(acc1,v0b,Four::at(p0+4));
+          const Float4 v0a=Float4::Splat(tp.w0a),v0b=Float4::Splat(tp.w0b);
+          acc0=math::MulAdd(acc0,v0a,Float4::Load(p0+1));
+          acc0=math::MulAdd(acc0,v0b,Float4::Load(p0));
+          acc1=math::MulAdd(acc1,v0a,Float4::Load(p0+5));
+          acc1=math::MulAdd(acc1,v0b,Float4::Load(p0+4));
         }
         for(int t=unblended;t<total;++t){
           const auto& tp=taps[t];
           const int r1=(earlyAt-tp.wh-1)&earlyMask;
           const float* p0=ehSelf+r1+s;
           const float* p1=ehOther+r1+s;
-          const Four v0a=Four::all(tp.w0a),v0b=Four::all(tp.w0b);
-          const Four v1a=Four::all(tp.w1a),v1b=Four::all(tp.w1b);
-          acc0=Four::mulAdd(acc0,v0a,Four::at(p0+1));
-          acc0=Four::mulAdd(acc0,v0b,Four::at(p0));
-          acc0=Four::mulAdd(acc0,v1a,Four::at(p1+1));
-          acc0=Four::mulAdd(acc0,v1b,Four::at(p1));
-          acc1=Four::mulAdd(acc1,v0a,Four::at(p0+5));
-          acc1=Four::mulAdd(acc1,v0b,Four::at(p0+4));
-          acc1=Four::mulAdd(acc1,v1a,Four::at(p1+5));
-          acc1=Four::mulAdd(acc1,v1b,Four::at(p1+4));
+          const Float4 v0a=Float4::Splat(tp.w0a),v0b=Float4::Splat(tp.w0b);
+          const Float4 v1a=Float4::Splat(tp.w1a),v1b=Float4::Splat(tp.w1b);
+          acc0=math::MulAdd(acc0,v0a,Float4::Load(p0+1));
+          acc0=math::MulAdd(acc0,v0b,Float4::Load(p0));
+          acc0=math::MulAdd(acc0,v1a,Float4::Load(p1+1));
+          acc0=math::MulAdd(acc0,v1b,Float4::Load(p1));
+          acc1=math::MulAdd(acc1,v0a,Float4::Load(p0+5));
+          acc1=math::MulAdd(acc1,v0b,Float4::Load(p0+4));
+          acc1=math::MulAdd(acc1,v1a,Float4::Load(p1+5));
+          acc1=math::MulAdd(acc1,v1b,Float4::Load(p1+4));
         }
-        acc0.to(sum+s);
-        acc1.to(sum+s+4);
+        acc0.Store(sum+s);
+        acc1.Store(sum+s+4);
       }
       return;
     }
     const bool zeroInit=!filterPass||longPass;
     int s=0;
     for(;s+4<=frames;s+=4){
-      Four acc=zeroInit?Four::all(0.f):Four::at(sum+s);
+      Float4 acc=zeroInit?Float4::Splat(0.f):Float4::Load(sum+s);
       for(int t=0;t<unblended;++t){
         const auto& tp=taps[t];
         if(filterPass&&((tp.wh>=splitWh)!=longPass))continue;
         const int r1=(earlyAt-tp.wh-1)&earlyMask;
         const float* p0=ehSelf+r1+s;
-        acc=Four::mulAdd(acc,Four::all(tp.w0a),Four::at(p0+1));
-        acc=Four::mulAdd(acc,Four::all(tp.w0b),Four::at(p0));
+        acc=math::MulAdd(acc,Float4::Splat(tp.w0a),Float4::Load(p0+1));
+        acc=math::MulAdd(acc,Float4::Splat(tp.w0b),Float4::Load(p0));
       }
       for(int t=unblended;t<total;++t){
         const auto& tp=taps[t];
@@ -7311,12 +7322,12 @@ struct Piano::Impl {
         const int r1=(earlyAt-tp.wh-1)&earlyMask;
         const float* p0=ehSelf+r1+s;
         const float* p1=ehOther+r1+s;
-        acc=Four::mulAdd(acc,Four::all(tp.w0a),Four::at(p0+1));
-        acc=Four::mulAdd(acc,Four::all(tp.w0b),Four::at(p0));
-        acc=Four::mulAdd(acc,Four::all(tp.w1a),Four::at(p1+1));
-        acc=Four::mulAdd(acc,Four::all(tp.w1b),Four::at(p1));
+        acc=math::MulAdd(acc,Float4::Splat(tp.w0a),Float4::Load(p0+1));
+        acc=math::MulAdd(acc,Float4::Splat(tp.w0b),Float4::Load(p0));
+        acc=math::MulAdd(acc,Float4::Splat(tp.w1a),Float4::Load(p1+1));
+        acc=math::MulAdd(acc,Float4::Splat(tp.w1b),Float4::Load(p1));
       }
-      acc.to(sum+s);
+      acc.Store(sum+s);
     }
     for(;s<frames;++s){
       float acc=zeroInit?0.f:sum[s];
@@ -7346,16 +7357,16 @@ struct Piano::Impl {
     constexpr int edMask=earlyDiffSize-1;
     if(delay>=n){
       const int readAt=(edAt-delay)&edMask,wAt=edAt&edMask;
-      const Four g4=Four::all(g);
+      const Float4 g4=Float4::Splat(g);
       if(delay<=earlyDiffSize-n&&readAt+n<=earlyDiffSize&&wAt+n<=earlyDiffSize){
         const float* src=edBuf+readAt;
         float* out=edBuf+wAt;
         int s=0;
         for(;s+4<=n;s+=4){
-          const Four y4=Four::at(yBuf+s),d4=Four::at(src+s);
-          const Four wRaw=Four::mulAdd(y4,g4,d4);
-          Four::flushTiny(wRaw).to(out+s);
-          Four::mulSub(d4,g4,wRaw).to(dst+s);
+          const Float4 y4=Float4::Load(yBuf+s),d4=Float4::Load(src+s);
+          const Float4 wRaw=math::MulAdd(y4,g4,d4);
+          math::FlushTiny(wRaw).Store(out+s);
+          math::MulSub(d4,g4,wRaw).Store(dst+s);
         }
         for(;s<n;++s){
           const float d=src[s],w=yBuf[s]+g*d;
@@ -7369,10 +7380,10 @@ struct Piano::Impl {
         if(rFirst<n)std::copy_n(edBuf,n-rFirst,dBuf+rFirst);
         int s=0;
         for(;s+4<=n;s+=4){
-          const Four y4=Four::at(yBuf+s),d4=Four::at(dBuf+s);
-          const Four wRaw=Four::mulAdd(y4,g4,d4);
-          Four::flushTiny(wRaw).to(wBuf+s);
-          Four::mulSub(d4,g4,wRaw).to(dst+s);
+          const Float4 y4=Float4::Load(yBuf+s),d4=Float4::Load(dBuf+s);
+          const Float4 wRaw=math::MulAdd(y4,g4,d4);
+          math::FlushTiny(wRaw).Store(wBuf+s);
+          math::MulSub(d4,g4,wRaw).Store(dst+s);
         }
         for(;s<n;++s){
           const float d=dBuf[s],w=yBuf[s]+g*d;
