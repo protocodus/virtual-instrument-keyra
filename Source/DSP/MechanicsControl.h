@@ -1,5 +1,6 @@
 #pragma once
-#include <cmath>
+#include "ProtocodusDSP/Math/Builtins.h"
+#include "ProtocodusDSP/Math/FastMath.h"
 
 namespace keyra {
 inline constexpr float defaultMechanicsGain=.175f;
@@ -25,15 +26,15 @@ inline constexpr double exponent() noexcept {
 inline float mechanicsGainFromPosition(float position) noexcept {
   if(!(position>0))return 0;
   if(position>=1)return maximumMechanicsGain;
-  if(std::abs(position-defaultMechanicsPosition)<=0.f)return defaultMechanicsGain;
+  if(protocodus::dsp::math::Abs(position-defaultMechanicsPosition)<=0.f)return defaultMechanicsGain;
   return static_cast<float>(maximumMechanicsGain
-    *std::pow(static_cast<double>(position),mechanicsControlDetail::exponent()));
+    *protocodus::dsp::math::Pow(static_cast<double>(position),mechanicsControlDetail::exponent()));
 }
 inline float mechanicsPositionFromGain(float gain) noexcept {
   if(!(gain>0))return 0;
   if(gain>=maximumMechanicsGain)return 1;
-  if(std::abs(gain-defaultMechanicsGain)<=0.f)return defaultMechanicsPosition;
-  return static_cast<float>(std::pow(static_cast<double>(gain)/maximumMechanicsGain,
+  if(protocodus::dsp::math::Abs(gain-defaultMechanicsGain)<=0.f)return defaultMechanicsPosition;
+  return static_cast<float>(protocodus::dsp::math::Pow(static_cast<double>(gain)/maximumMechanicsGain,
     1/mechanicsControlDetail::exponent()));
 }
 }

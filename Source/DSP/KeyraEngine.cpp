@@ -1,15 +1,16 @@
 #include "KeyraEngine.h"
 #include "ForteOutput.h"
+#include "ProtocodusDSP/Math/Builtins.h"
+#include "ProtocodusDSP/Math/FastMath.h"
 #include <algorithm>
 #include <array>
-#include <cmath>
 #include <cstdint>
 #include <iterator>
 #include <limits>
 
 namespace keyra {
 namespace {
-constexpr double pi=3.14159265358979323846;
+constexpr double pi=protocodus::dsp::math::kPi;
 constexpr int chunk=32;
 
 float bounded(float x,float lo=0,float hi=1) noexcept {
@@ -106,7 +107,7 @@ struct Engine::Impl {
     // spread touchSpreadDb (four uniform draws summed, within 3.5 spreads).
     double draw=0;
     for(int k=0;k<4;++k){touch^=touch<<13;touch^=touch>>17;touch^=touch<<5;draw+=touch*(1./4294967296.)-.5;}
-    const double touchDb=steady?0.:touchSpreadDb*std::sqrt(3.)*draw;
+    const double touchDb=steady?0.:touchSpreadDb*protocodus::dsp::math::Sqrt(3.)*draw;
     piano.holdDamper(key,true);
     piano.triggerKeyDown(key,static_cast<float>(vel),nextChance());
     piano.strike(key,bounded(model::touched(velocity,static_cast<float>(touchDb),set.dynamics),1/127.f,1.f),
@@ -215,8 +216,8 @@ Engine::Engine(double sampleRate):impl(new Impl){prepare(sampleRate);}
 Engine::~Engine()=default;
 void Engine::prepare(double sampleRate){
   auto& p=*impl;p.sampleRate=sampleRate==sampleRate?std::max(8000.,std::min(192000.,sampleRate)):48000.;
-  p.smooth=1-std::exp(-1/(.012*p.sampleRate));
-  p.highpassCoefficient=std::exp(-2*pi*10/p.sampleRate);
+  p.smooth=1-protocodus::dsp::math::Exp(-1/(.012*p.sampleRate));
+  p.highpassCoefficient=protocodus::dsp::math::Exp(-2*pi*10/p.sampleRate);
   p.output.Prepare(p.sampleRate);
   p.piano.prepare(p.sampleRate);p.applyControls();
   reset();
@@ -352,7 +353,7 @@ void Engine::process(float* left,float* right,float* const* mics,int frames) noe
     p.render(left+done,right+done,mics?at:nullptr,n);
     done+=n;
   }
-  if(p.piano.silent()&&p.silentDrain==0&&std::abs(p.highpassL)+std::abs(p.highpassR)<1e-14){
+  if(p.piano.silent()&&p.silentDrain==0&&protocodus::dsp::math::Abs(p.highpassL)+protocodus::dsp::math::Abs(p.highpassR)<1e-14){
     p.sleeping=true;p.silentDrain=0;p.highpassL=p.highpassR=p.previousL=p.previousR=0;
     p.output.Reset();
     for(auto& line:p.micDelay)line.fill(0.f);

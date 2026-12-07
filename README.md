@@ -50,6 +50,10 @@ committed; `Docs/decisions.md` records the verdicts. The
 
 ## Version history
 
+### 3.0.2 — 2026-12-07 — shared `ProtocodusDSP` math, complex, SIMD, and biquad migration
+
+- **Shared `ProtocodusDSP` (`v0.24.0`):** migrated `Source/DSP/` math, complex, SIMD (`Four`/`Two` backed by `Float4`/`Double2`), and biquad design/`BiquadCascade2` filtering onto `ProtocodusDSP`; output differs from `3.0.1` by ULP rounding only (`< 0.006 dB` RMS across all eight demos, with `KeyraLevels --check` passing).
+
 ### 3.0.1 — 2026-12-07 — shared concert hall & microphones, editor controls, hardening, and SIMD performance
 
 Completes the 3.0.x line ahead of release:
