@@ -2016,15 +2016,17 @@ is written independently of it.
   bass hammers have not been fitted again with it in. The lengths behind
   the bridge (the duplex scales) are still ideal strings.
 - **CPU.** On the development machine (`3.0.1`, Apple M1 Max, Release ARM64),
-  the eight curated demos take `5.1%` to `8.9%` of one core (`0.051–0.089` of
-  real time) with heaviest 256-frame blocks at `15.5%` to `36.9%`, and the
-  16-note pedal-held stress phrases take `7.6%` to `9.3%` of one core (`24.9%`
-  to `41.0%` worst 256-frame block). On `Keyra.CpuRouting` (`64`-frame
-  callbacks), `48 kHz` and `96 kHz` run within budget (`mean ~0.123–0.225 ms`, `0`
-  missed deadlines at `48 kHz` and on 6-bus `96 kHz`), while `192 kHz` still sees
-  occasional deadline overruns on dense 6-bus chords (`0.366 ms` p99 vs a
-  `0.333 ms` callback budget). `Keyra.CpuBudget` fails above `0.33` of real
-  time and warns where a 256-frame block exceeds `0.10` (10%); there is no
+  the eight curated demos take `4.7%` to `8.4%` of one core (`0.047–0.084` of
+  real time) with heaviest 256-frame blocks at `14.7%` to `35.8%`, and the
+  16-note pedal-held stress phrases take `7.2%` to `8.8%` of one core (`24.5%`
+  to `39.9%` worst 256-frame block). On `Keyra.CpuRouting` (`64`-frame
+  callbacks), `48 kHz` and `96 kHz` run within budget on calling-thread mean
+  (`~0.112–0.213 ms`, `0` calling-thread misses at `48 kHz` and stereo `96 kHz`,
+  and `0–3/7500` transient blocks on 6-bus `96 kHz` with `~0.38 ms` p99 vs a
+  `0.667 ms` budget), while `192 kHz` (`~0.113–0.221 ms` calling-thread mean)
+  still sees deadline overruns on dense attack chords (`~0.35 ms` clean 6-bus
+  p99 vs a `0.333 ms` callback budget). `Keyra.CpuBudget` fails above `0.33` of
+  real time and warns where a 256-frame block exceeds `0.10` (10%); there is no
   Quality setting to lighten it. CI and Reason/DAW targets have their own
   performance characteristics.
 - **Typical dimensions.** The five pianos are typical of their kinds, not
