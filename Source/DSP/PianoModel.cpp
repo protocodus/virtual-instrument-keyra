@@ -1698,7 +1698,8 @@ struct Piano::Impl {
   BiquadCoeffs hpCoeffs[3]{},besideHpCoeffs{},lfHpCoeffs{},lfLpCoeffs{};
   double besideLpB0=0,besideLpTop=0;
   float boardTurnRe[maxModes]{},boardTurnIm[maxModes]{};
-  float boardIn[points][maxModes]{};
+  // Packed 8-mode-group force->mode couplings: 0..points-1 bridge, points..2*points rim.
+  float boardPushK[maxModes/8][2*points+1][8]{};
   // Each microphone's left and right at full level, then what the room
   // hears (as the distant pair does), left and right.
   static constexpr int outs=2*micCount+2,roomOut=2*micCount;
@@ -1924,13 +1925,13 @@ struct Piano::Impl {
     float boardRe[maxModes]{},boardIm[maxModes]{};
     BiquadState highpass[points][3]{},besideHp[points]{};
     double besideLp[points]{};
-    float line[points][lineSpan]{},lineBeside[points][lineSpan]{},lineStruck[ribbed::kBassPoints][lineSpan]{};
+    float line[points][lineSpan+chunk]{},lineBeside[points][lineSpan+chunk]{},lineStruck[ribbed::kBassPoints][lineSpan+chunk]{};
     float pressure[outs][chunk]{},roomPressure[2*micCount][chunk]{};
     HallTank roomTank{};
     float earlyDiffBuf[2*micCount][earlyDiffSize]{};
     float roomBondState[micCount][3]{},roomTopState[micCount][2]{};
     float earlyShelfIn[2*micCount]{},earlyShelfState[2*micCount]{};
-    float hfRing[hfLines][hfRingSize]{},hfIn[hfLinesPerZone][hfZones]{},hfState[hfLinesPerZone][hfZones]{};
+    float hfRing[hfLinesPerZone][hfRingSize][hfZones]{},hfIn[hfLinesPerZone][hfZones]{},hfState[hfLinesPerZone][hfZones]{};
     BiquadState hfInputHp[hfZones][2]{};
     BiquadState lfHp[outs]{},lfLp[outs]{};
     protocodus::dsp::microphones::Microphone circuit[micCount][2]{};
@@ -1953,22 +1954,37 @@ struct Piano::Impl {
       for(auto& pair:circuit)for(auto& c:pair)c.Clear();
       for(bool& was:computed)was=false;
     }
-    void flushTiny(int modes,float still) noexcept {
+    void flushTiny(int modes,float still,int firstMic,int endMic) noexcept {
       for(int k=0;k<modes;++k)if(fastAbsf(boardRe[k])+fastAbsf(boardIm[k])<still)boardRe[k]=boardIm[k]=0;
       for(auto& point:highpass)for(auto& stage:point){if(fastAbs(stage.z1)<still)stage.z1=0;if(fastAbs(stage.z2)<still)stage.z2=0;}
       for(auto& zone:hfInputHp)for(auto& stage:zone){if(fastAbs(stage.z1)<still)stage.z1=0;if(fastAbs(stage.z2)<still)stage.z2=0;}
       for(auto& stage:besideHp){if(fastAbs(stage.z1)<still)stage.z1=0;if(fastAbs(stage.z2)<still)stage.z2=0;}
       for(double& x:besideLp)if(fastAbs(x)<still)x=0;
-      for(auto& stage:lfHp){if(fastAbs(stage.z1)<still)stage.z1=0;if(fastAbs(stage.z2)<still)stage.z2=0;}
-      for(auto& stage:lfLp){if(fastAbs(stage.z1)<still)stage.z1=0;if(fastAbs(stage.z2)<still)stage.z2=0;}
-      for(auto& bond:roomBondState)for(float& x:bond)if(fastAbsf(x)<still)x=0;
-      for(auto& top:roomTopState)for(float& x:top)if(fastAbsf(x)<still)x=0;
+      for(int m=firstMic;m<endMic;++m){
+        if(!computed[m])continue;
+        for(float& x:roomBondState[m])if(fastAbsf(x)<still)x=0;
+        for(float& x:roomTopState[m])if(fastAbsf(x)<still)x=0;
+        for(int ch=0;ch<2;++ch){
+          const int c=2*m+ch;
+          if(fastAbsf(earlyShelfIn[c])<still)earlyShelfIn[c]=0;
+          if(fastAbsf(earlyShelfState[c])<still)earlyShelfState[c]=0;
+          if(fastAbs(lfHp[c].z1)<still)lfHp[c].z1=0;
+          if(fastAbs(lfHp[c].z2)<still)lfHp[c].z2=0;
+          if(fastAbs(lfLp[c].z1)<still)lfLp[c].z1=0;
+          if(fastAbs(lfLp[c].z2)<still)lfLp[c].z2=0;
+        }
+        circuit[m][0].FlushTiny(still);
+        if(m!=micTube)circuit[m][1].FlushTiny(still);
+      }
+      for(int c=roomOut;c<outs;++c){
+        if(fastAbs(lfHp[c].z1)<still)lfHp[c].z1=0;
+        if(fastAbs(lfHp[c].z2)<still)lfHp[c].z2=0;
+        if(fastAbs(lfLp[c].z1)<still)lfLp[c].z1=0;
+        if(fastAbs(lfLp[c].z2)<still)lfLp[c].z2=0;
+      }
       roomTank.FlushTiny(still);
-      for(float& x:earlyShelfIn)if(fastAbsf(x)<still)x=0;
-      for(float& x:earlyShelfState)if(fastAbsf(x)<still)x=0;
       for(auto& row:hfIn)for(float& x:row)if(fastAbsf(x)<still)x=0;
       for(auto& row:hfState)for(float& x:row)if(fastAbsf(x)<still)x=0;
-      for(auto& pair:circuit)for(auto& c:pair)c.FlushTiny(still);
     }
   };
   // Each direct pair has its own solo-calibrated force, board and room.
@@ -1986,17 +2002,18 @@ struct Piano::Impl {
   int attackFrames=0;
   float spreadLine[roomSpreads][spreadSize]{};
   int spreadDelay[roomSpreads]{};
-  float boardRim[points+1][maxModes]{}; // the edge's places, and last all of them alike
+  Four rimModalIn[maxModes/8][2][chunk]{};
   float casePulse[points+1]{},caseLow[points+1]{},caseLowPole=0;
   int catchIn[keyCount]{},catches=0;  // samples until a key's hammer is caught (-1: none), and how many wait
   float catchPush[keyCount]{};        // newtons for one sample
   double catchAt[keyCount][4]{};      // each catch's push, four-pole smoothed, newtons
   double casePole=0;
   static constexpr int airLineSize=2048,airSpan=airLineSize+chunk;
+  static_assert(lineSpan>=2*chunk&&airSpan>=2*chunk,"shadow rings require non-overlapping wrap and head regions");
   struct AirTap {int point=0,delay=0;float gain=0;};
   AirTap airTaps[outs][points*4]{};
   int airTapCount[outs]{};
-  float airRing[points][airSpan]{};
+  float airRing[points][airSpan+chunk]{};
   int airAt=0,airTail=0;
   bool airActive=false;
   float agraffeLp[points]{};
@@ -4258,8 +4275,7 @@ struct Piano::Impl {
     const Tables& t=*table;modes=t.modes;modesUp8=(modes+7)&~7;
     for(int k=modes;k<modesUp8;++k){
       boardTurnRe[k]=boardTurnIm[k]=0.f;
-      for(int p=0;p<points;++p){boardIn[p][k]=0.f;boardRim[p][k]=0.f;}
-      boardRim[points][k]=0.f;
+      for(int p=0;p<2*points+1;++p)boardPushK[k/8][p][k&7]=0.f;
       for(int out=0;out<outs;++out){outNow[out][0][k]=outNow[out][1][k]=0.f;}
       for(Radiation& path:radiation){path.boardRe[k]=path.boardIm[k]=0.f;}
     }
@@ -4344,11 +4360,12 @@ struct Piano::Impl {
       const double denom=1.-gOrig*gOrig;
       const double energyNorm=denom>1e-12?std::sqrt((1.-g*g)/denom):1.;
       boardTurnRe[k]=static_cast<float>(std::cos(w)*g);boardTurnIm[k]=static_cast<float>(std::sin(w)*g);
-      for(int p=0;p<points;++p){boardIn[p][k]=static_cast<float>(energyNorm*t.modeIn[p][k]/sampleRate);
-        boardRim[p][k]=static_cast<float>(energyNorm*t.modeEdge[p][k]/sampleRate);}
+      const int kg=k/8,kl=k&7;
+      for(int p=0;p<points;++p){boardPushK[kg][p][kl]=static_cast<float>(energyNorm*t.modeIn[p][k]/sampleRate);
+        boardPushK[kg][points+p][kl]=static_cast<float>(energyNorm*t.modeEdge[p][k]/sampleRate);}
       double all=0;
       for(int p=0;p<points;++p)all+=t.modeEdge[p][k];
-      boardRim[points][k]=static_cast<float>(energyNorm*(all/points+rimHeave*t.modeHeave[k])/sampleRate);}
+      boardPushK[kg][2*points][kl]=static_cast<float>(energyNorm*(all/points+rimHeave*t.modeHeave[k])/sampleRate);}
     {
       const double a1=boardHfA1,hfEta=hfLoss*lossScale;
       double g4kSqSum=0;
@@ -4932,8 +4949,8 @@ struct Piano::Impl {
       if(fastAbs(wooshHi.z1)<still)wooshHi.z1=0.;if(fastAbs(wooshHi.z2)<still)wooshHi.z2=0.;
       sounding=sounding||wooshEnv>0.f||wooshTarget>0.f||fastAbsf(pedal-pedalSmooth)>1e-5f;
     }
-    radiation[mainReceiver].flushTiny(modes,still);
-    for(int m=0;m<micCount;++m)if(radiation[m].computed[m])radiation[m].flushTiny(modes,still);
+    radiation[mainReceiver].flushTiny(modes,still,0,micCount);
+    for(int m=0;m<micCount;++m)if(radiation[m].computed[m])radiation[m].flushTiny(modes,still,m,m+1);
     for(int i=0;i<HallC::kModulatedLines;++i){
       const std::size_t is=static_cast<std::size_t>(i);
       const double r2=roomDesign.lfoRe[is]*roomDesign.lfoRe[is]+roomDesign.lfoIm[is]*roomDesign.lfoIm[is];
@@ -5722,17 +5739,16 @@ struct Piano::Impl {
     const bool runAir=(lastAirEmit>=0)||(airTail>0);
     airActive=runAir;
     if(runAir){
-      const int first=std::min(frames,airSpan-airAt);
       if(lastAirEmit>=0){
         for(int p=0;p<points;++p){
-          std::copy_n(airEmit[p],first,airRing[p]+airAt);
-          if(first<frames)std::copy_n(airEmit[p]+first,frames-first,airRing[p]);
+          std::copy_n(airEmit[p],frames,airRing[p]+airAt);
+          syncRingShadow(airRing[p],airAt,frames,airSpan);
         }
         airTail=std::max(0,airSpan-(frames-1-lastAirEmit));
       }else{
         for(int p=0;p<points;++p){
-          std::fill_n(airRing[p]+airAt,first,0.f);
-          if(first<frames)std::fill_n(airRing[p],frames-first,0.f);
+          std::fill_n(airRing[p]+airAt,frames,0.f);
+          syncRingShadow(airRing[p],airAt,frames,airSpan);
         }
         airTail=std::max(0,airTail-frames);
       }
@@ -5745,10 +5761,19 @@ struct Piano::Impl {
       roomAirPtr=roomAir;
     }
     const auto& ansHfRef=runHalo?answeredHf:answered;
-    boardPressure(mixRadiation,0,micCount,struck,answered,ansHfRef,rim,rimmed,mixHeard,roomAirPtr,frames);
+    bool anyDivergedBoard=false;
     for(int m=0;m<micCount;++m){
       sameBoard[m]=sameBoard[m]&&stemHeard[m]&&mixHeard[m]&&!stemDiverged[m];
-      if(stemHeard[m]&&!sameBoard[m])boardPressure(radiation[m],m,m+1,stemStruck[m],answered,ansHfRef,rim,rimmed,stemHeard,roomAirPtr,frames);
+      if(stemHeard[m]&&!sameBoard[m])anyDivergedBoard=true;
+    }
+    bool rimHasIn=false;
+    Four (*saveRim)[2][chunk]=(anyDivergedBoard&&rimmed)?rimModalIn:nullptr;
+    boardPressure(mixRadiation,0,micCount,struck,answered,ansHfRef,rim,rimmed,mixHeard,roomAirPtr,frames,
+                  saveRim,saveRim?&rimHasIn:nullptr,nullptr,false);
+    for(int m=0;m<micCount;++m){
+      if(stemHeard[m]&&!sameBoard[m])
+        boardPressure(radiation[m],m,m+1,stemStruck[m],answered,ansHfRef,rim,rimmed,stemHeard,roomAirPtr,frames,
+                      nullptr,nullptr,saveRim?rimModalIn:nullptr,rimHasIn);
     }
     airActive=airTail>0;
     float spreadKnock[chunk];
@@ -5838,13 +5863,54 @@ struct Piano::Impl {
   // reuse the mix's board and room. Copy only this block's writes so a
   // fader move or new strike can split the receivers on the very next sample.
   // Their microphone circuits and early reflections continue independently.
+  static KEYRA_FORCE_INLINE void syncRingShadow(float* buf,int at,int frames,int span) noexcept {
+    if(at+frames>span){
+      const int over=at+frames-span;
+      for(int i=0;i<over;++i)buf[i]=buf[span+i];
+    }else if(at<chunk){
+      const int end=std::min(chunk,at+frames);
+      for(int i=at;i<end;++i)buf[span+i]=buf[i];
+    }
+  }
+  template<int zone>
+  static KEYRA_FORCE_INLINE void runStage1aZone(
+      const BiquadCoeffsTwo& hp0,const BiquadCoeffsTwo& hp1,const BiquadCoeffsTwo& hp2,const BiquadCoeffsTwo& bhp,
+      Two lpB0,Two lpTop,BiquadStateTwo& s0Ref,BiquadStateTwo& s1Ref,BiquadStateTwo& s2Ref,BiquadStateTwo& sbRef,Two& lpRef,
+      const float* inP,const float* inQ,const float* stP,const float* stQ,const float* ahP,const float* ahQ,
+      float* lnP,float* lnQ,float* lbP,float* lbQ,float* lsP,float* lsQ,
+      double (&hfZoneSum)[hfZones][chunk],double w0a,double w0b,double w1a,double w1b,double w2a,double w2b,int frames) noexcept {
+    BiquadStateTwo s0=s0Ref,s1=s1Ref,s2=s2Ref,sb=sbRef;
+    Two lp=lpRef;
+    for(int s=0;s<frames;++s){
+      const float st0=stP[s],st1=stQ[s];
+      const Two hfIn=Two::make(static_cast<double>(st0+ahP[s]),static_cast<double>(st1+ahQ[s]));
+      const Two hf=runBiquadTwo(hp2,s2,runBiquadTwo(hp1,s1,runBiquadTwo(hp0,s0,hfIn)));
+      const Two bo=Two::mulAdd(lp,runBiquadTwo(bhp,sb,Two::make(static_cast<double>(inP[s]),static_cast<double>(inQ[s]))),lpB0);
+      lp=bo*lpTop;
+      const float ho0=static_cast<float>(hf[0]),ho1=static_cast<float>(hf[1]);
+      const float bOut0=static_cast<float>(bo[0]),bOut1=static_cast<float>(bo[1]);
+      lnP[s]=ho0+bOut0;lnQ[s]=ho1+bOut1;
+      lbP[s]=bOut0;lbQ[s]=bOut1;
+      const double hc0=ho0,hc1=ho1;
+      if constexpr(zone==0){
+        hfZoneSum[0][s]+=w0a*hc0+w0b*hc1;
+        hfZoneSum[1][s]+=w1a*hc0+w1b*hc1;
+      }else if constexpr(zone==1){
+        hfZoneSum[1][s]+=w1a*hc0+w1b*hc1;
+        hfZoneSum[2][s]+=w2a*hc0+w2b*hc1;
+      }else{
+        hfZoneSum[3][s]+=hc0+hc1;
+        lsP[s]=st0;lsQ[s]=st1;
+      }
+    }
+    s0Ref=s0;s1Ref=s1;s2Ref=s2;sbRef=sb;lpRef=lp;
+  }
   void mirrorReceiver(Radiation& dst,const Radiation& src,int mic,int frames) const noexcept {
     std::copy_n(src.boardRe,modes,dst.boardRe);
     std::copy_n(src.boardIm,modes,dst.boardIm);
-    const auto copyRing=[&](float* to,const float* from,int at,int capacity){
-      const int first=std::min(frames,capacity-at);
-      std::copy_n(from+at,first,to+at);
-      if(first<frames)std::copy_n(from,frames-first,to);
+    const auto copyShadowRing=[frames](float* to,const float* from,int at,int span){
+      std::copy_n(from+at,frames,to+at);
+      syncRingShadow(to,at,frames,span);
     };
     const auto copyFilterStates=[](auto& to,const auto& from){
       for(std::size_t k=0;k<std::size(to);++k){
@@ -5855,10 +5921,10 @@ struct Piano::Impl {
       copyFilterStates(dst.highpass[p],src.highpass[p]);
       dst.besideHp[p]=src.besideHp[p];
       dst.besideLp[p]=src.besideLp[p];
-      copyRing(dst.line[p],src.line[p],lineAt,lineSpan);
-      copyRing(dst.lineBeside[p],src.lineBeside[p],lineAt,lineSpan);
+      copyShadowRing(dst.line[p],src.line[p],lineAt,lineSpan);
+      copyShadowRing(dst.lineBeside[p],src.lineBeside[p],lineAt,lineSpan);
       if(p>=ribbed::kTreblePoints)
-        copyRing(dst.lineStruck[p-ribbed::kTreblePoints],src.lineStruck[p-ribbed::kTreblePoints],lineAt,lineSpan);
+        copyShadowRing(dst.lineStruck[p-ribbed::kTreblePoints],src.lineStruck[p-ribbed::kTreblePoints],lineAt,lineSpan);
     }
     const auto copyOutState=[&](int c){
       dst.lfHp[c]=src.lfHp[c];
@@ -5869,8 +5935,11 @@ struct Piano::Impl {
     copyOutState(roomOut);copyOutState(roomOut+1);
     dst.roomTank.CopyBlockFrom(src.roomTank,roomDesign,frames);
     for(int z=0;z<hfZones;++z)copyFilterStates(dst.hfInputHp[z],src.hfInputHp[z]);
-    for(int k=0;k<hfLines;++k)
-      copyRing(dst.hfRing[k],src.hfRing[k],hfAt&(hfRingSize-1),hfRingSize);
+    const int hAt=hfAt&(hfRingSize-1),hFirst=std::min(frames,hfRingSize-hAt),hRem=frames-hFirst;
+    for(int k=0;k<hfLinesPerZone;++k){
+      for(int i=0;i<hFirst;++i)Four::at(src.hfRing[k][hAt+i]).to(dst.hfRing[k][hAt+i]);
+      for(int i=0;i<hRem;++i)Four::at(src.hfRing[k][i]).to(dst.hfRing[k][i]);
+    }
     std::memcpy(dst.hfIn,src.hfIn,sizeof(dst.hfIn));
     std::memcpy(dst.hfState,src.hfState,sizeof(dst.hfState));
     for(int c=2*mic;c<2*mic+2;++c){
@@ -5900,17 +5969,78 @@ struct Piano::Impl {
   // Give each receiver its own calibrated bridge force while sharing the
   // hammer, sympathetic strings and case. The projection samples are then
   // contiguous for each delayed arrival and each room line.
+  static KEYRA_FORCE_INLINE void gemmPush(
+      const float (*wGroup)[8],const int* idx,const float* const* val,int count,int frames,
+      const Four* base0,const Four* base1,Four* dst0,Four* dst1) noexcept {
+    const bool useBase=base0!=nullptr;
+    const int jStart=useBase?0:1;
+    int s=0;
+    for(;s+4<=frames;s+=4){
+      Four a0,a1,a2,a3,b0,b1,b2,b3;
+      if(useBase){
+        a0=base0[s];a1=base0[s+1];a2=base0[s+2];a3=base0[s+3];
+        b0=base1[s];b1=base1[s+1];b2=base1[s+2];b3=base1[s+3];
+      }else{
+        const float* wp=wGroup[idx[0]];
+        const Four w0=Four::at(wp),w1=Four::at(wp+4);
+        const Four v=Four::at(val[0]+s);
+        a0=w0*Four::all(v[0]);b0=w1*Four::all(v[0]);
+        a1=w0*Four::all(v[1]);b1=w1*Four::all(v[1]);
+        a2=w0*Four::all(v[2]);b2=w1*Four::all(v[2]);
+        a3=w0*Four::all(v[3]);b3=w1*Four::all(v[3]);
+      }
+      for(int j=jStart;j<count;++j){
+        const float* wp=wGroup[idx[j]];
+        const Four w0=Four::at(wp),w1=Four::at(wp+4);
+        const Four v=Four::at(val[j]+s);
+        a0=Four::mulAdd(a0,w0,Four::all(v[0]));b0=Four::mulAdd(b0,w1,Four::all(v[0]));
+        a1=Four::mulAdd(a1,w0,Four::all(v[1]));b1=Four::mulAdd(b1,w1,Four::all(v[1]));
+        a2=Four::mulAdd(a2,w0,Four::all(v[2]));b2=Four::mulAdd(b2,w1,Four::all(v[2]));
+        a3=Four::mulAdd(a3,w0,Four::all(v[3]));b3=Four::mulAdd(b3,w1,Four::all(v[3]));
+      }
+      dst0[s]=a0;dst0[s+1]=a1;dst0[s+2]=a2;dst0[s+3]=a3;
+      dst1[s]=b0;dst1[s+1]=b1;dst1[s+2]=b2;dst1[s+3]=b3;
+    }
+    for(;s<frames;++s){
+      Four a,b;
+      if(useBase){
+        a=base0[s];b=base1[s];
+      }else{
+        const float* wp=wGroup[idx[0]];
+        const Four fv=Four::all(val[0][s]);
+        a=Four::at(wp)*fv;b=Four::at(wp+4)*fv;
+      }
+      for(int j=jStart;j<count;++j){
+        const float* wp=wGroup[idx[j]];
+        const Four fv=Four::all(val[j][s]);
+        a=Four::mulAdd(a,Four::at(wp),fv);b=Four::mulAdd(b,Four::at(wp+4),fv);
+      }
+      dst0[s]=a;dst1[s]=b;
+    }
+  }
   void boardPressure(Radiation& path,int firstMic,int endMic,const float (&struck)[points][chunk],
                      const float (&answered)[points][chunk],const float (&answeredHf)[points][chunk],
-                     const float (&rim)[points+1][chunk],bool rimmed,const bool (&heard)[micCount],const float (*roomAir)[chunk],int frames) noexcept {
-    // Stage 1 (per-sample): prepare delay rings, beside continuum, 16-line HF FDN,
-    // and compact nonzero bridge/rim force streams across this chunk. Because bridge
-    // forces are already complete for [0..frames), Stage 2 advances all modes and
-    // projects active outputs mode-outer in SIMD registers.
+                     const float (&rim)[points+1][chunk],bool rimmed,const bool (&heard)[micCount],const float (*roomAir)[chunk],int frames,
+                     Four (*saveRimIn)[2][chunk]=nullptr,bool* saveRimHasIn=nullptr,
+                     const Four (*baseRimIn)[2][chunk]=nullptr,bool baseRimHasIn=false) noexcept {
+    // Stage 1 (per-sample): prepare shadow-padded delay rings, beside continuum,
+    // 16-line HF FDN, and compact nonzero rim/bridge force streams across this chunk.
+    // Rim forces are fader-independent and can be shared bit-exact across diverged stems
+    // before adding each receiver's bridge forces in the exact same float32 order.
     float pushBuf[points][chunk];
-    const float* pushIn[2*points+1]{};
+    int pushIdx[2*points+1]{};
     const float* pushVal[2*points+1]{};
-    int pushCount=0;
+    int rimCount=0,totalCount=0;
+    if(!baseRimIn&&rimmed){
+      for(int p=0;p<=points;++p){
+        bool any=false;
+        for(int s=0;s<frames;++s){
+          if(rim[p][s]!=0.f){any=true;break;}
+        }
+        if(any){pushIdx[totalCount]=points+p;pushVal[totalCount]=rim[p];++totalCount;}
+      }
+      rimCount=totalCount;
+    }
     for(int p=0;p<points;++p){
       bool any=false;
       for(int s=0;s<frames;++s){
@@ -5918,18 +6048,11 @@ struct Piano::Impl {
         pushBuf[p][s]=f;
         if(f!=0.f)any=true;
       }
-      if(any){pushIn[pushCount]=boardIn[p];pushVal[pushCount]=pushBuf[p];++pushCount;}
+      if(any){pushIdx[totalCount]=p;pushVal[totalCount]=pushBuf[p];++totalCount;}
     }
-    if(rimmed){
-      for(int p=0;p<=points;++p){
-        bool any=false;
-        for(int s=0;s<frames;++s){
-          const float f=rim[p][s];
-          if(f!=0.f){any=true;break;}
-        }
-        if(any){pushIn[pushCount]=boardRim[p];pushVal[pushCount]=rim[p];++pushCount;}
-      }
-    }
+    const int bridgeCount=totalCount-rimCount;
+    const int* bridgeIdx=pushIdx+rimCount;
+    const float* const* bridgeVal=pushVal+rimCount;
     int activeOuts[outs]{},outCount=0;
     for(int m=firstMic;m<endMic;++m)if(heard[m]){
       activeOuts[outCount++]=2*m;
@@ -5944,61 +6067,38 @@ struct Piano::Impl {
         const BiquadCoeffsTwo hp0(hpCoeffs[0]),hp1(hpCoeffs[1]),hp2(hpCoeffs[2]),bhp(besideHpCoeffs);
         const Two lpB0=Two::all(besideLpB0),lpTop=Two::all(besideLpTop);
         const float (*zw)[hfZones]=table->hfZoneWeight;
-        const int first=std::min(frames,lineSpan-lineAt);
         for(int p=0;p<points;p+=2){
           BiquadStateTwo s0=BiquadStateTwo::pack(path.highpass[p][0],path.highpass[p+1][0]);
           BiquadStateTwo s1=BiquadStateTwo::pack(path.highpass[p][1],path.highpass[p+1][1]);
           BiquadStateTwo s2=BiquadStateTwo::pack(path.highpass[p][2],path.highpass[p+1][2]);
           BiquadStateTwo sb=BiquadStateTwo::pack(path.besideHp[p],path.besideHp[p+1]);
           Two lp=Two::make(path.besideLp[p],path.besideLp[p+1]);
-          const float* inP=pushBuf[p],*inQ=pushBuf[p+1];
-          const float* stP=struck[p],*stQ=struck[p+1];
-          const float* ahP=answeredHf[p],*ahQ=answeredHf[p+1];
-          float* lnP=path.line[p],*lnQ=path.line[p+1];
-          float* lbP=path.lineBeside[p],*lbQ=path.lineBeside[p+1];
+          float* lnP=path.line[p]+lineAt,*lnQ=path.line[p+1]+lineAt;
+          float* lbP=path.lineBeside[p]+lineAt,*lbQ=path.lineBeside[p+1]+lineAt;
           const double w0a=zw[p][0],w0b=zw[p+1][0];
           const double w1a=zw[p][1],w1b=zw[p+1][1];
           const double w2a=zw[p][2],w2b=zw[p+1][2];
-          const auto runSlice=[&](auto zoneTag,int sStart,int sEnd,int wOff) noexcept {
-            constexpr int zone=decltype(zoneTag)::value; // 0: p<6, 1: 6<=p<12, 2: p>=12
-            for(int s=sStart;s<sEnd;++s){
-              const Two hfIn=Two::make(static_cast<double>(stP[s]+ahP[s]),static_cast<double>(stQ[s]+ahQ[s]));
-              const Two hf=runBiquadTwo(hp2,s2,runBiquadTwo(hp1,s1,runBiquadTwo(hp0,s0,hfIn)));
-              const Two bo=Two::mulAdd(lp,runBiquadTwo(bhp,sb,Two::make(static_cast<double>(inP[s]),static_cast<double>(inQ[s]))),lpB0);
-              lp=bo*lpTop;
-              const float ho0=static_cast<float>(hf[0]),ho1=static_cast<float>(hf[1]);
-              const float bOut0=static_cast<float>(bo[0]),bOut1=static_cast<float>(bo[1]);
-              const int w=s+wOff;
-              lnP[w]=ho0+bOut0;lnQ[w]=ho1+bOut1;
-              lbP[w]=bOut0;lbQ[w]=bOut1;
-              const double hc0=ho0,hc1=ho1;
-              if constexpr(zone==0){
-                hfZoneSum[0][s]+=w0a*hc0+w0b*hc1;
-                hfZoneSum[1][s]+=w1a*hc0+w1b*hc1;
-              }else if constexpr(zone==1){
-                hfZoneSum[1][s]+=w1a*hc0+w1b*hc1;
-                hfZoneSum[2][s]+=w2a*hc0+w2b*hc1;
-              }else{
-                hfZoneSum[3][s]+=hc0+hc1;
-              }
-            }
-          };
           if(p<6){
-            runSlice(std::integral_constant<int,0>{},0,first,lineAt);
-            if(first<frames)runSlice(std::integral_constant<int,0>{},first,frames,-first);
+            runStage1aZone<0>(hp0,hp1,hp2,bhp,lpB0,lpTop,s0,s1,s2,sb,lp,
+                               pushBuf[p],pushBuf[p+1],struck[p],struck[p+1],answeredHf[p],answeredHf[p+1],
+                               lnP,lnQ,lbP,lbQ,nullptr,nullptr,hfZoneSum,w0a,w0b,w1a,w1b,w2a,w2b,frames);
           }else if(p<12){
-            runSlice(std::integral_constant<int,1>{},0,first,lineAt);
-            if(first<frames)runSlice(std::integral_constant<int,1>{},first,frames,-first);
+            runStage1aZone<1>(hp0,hp1,hp2,bhp,lpB0,lpTop,s0,s1,s2,sb,lp,
+                               pushBuf[p],pushBuf[p+1],struck[p],struck[p+1],answeredHf[p],answeredHf[p+1],
+                               lnP,lnQ,lbP,lbQ,nullptr,nullptr,hfZoneSum,w0a,w0b,w1a,w1b,w2a,w2b,frames);
           }else{
-            runSlice(std::integral_constant<int,2>{},0,first,lineAt);
-            if(first<frames)runSlice(std::integral_constant<int,2>{},first,frames,-first);
+            float* lsP=path.lineStruck[p-ribbed::kTreblePoints]+lineAt;
+            float* lsQ=path.lineStruck[p+1-ribbed::kTreblePoints]+lineAt;
+            runStage1aZone<2>(hp0,hp1,hp2,bhp,lpB0,lpTop,s0,s1,s2,sb,lp,
+                               pushBuf[p],pushBuf[p+1],struck[p],struck[p+1],answeredHf[p],answeredHf[p+1],
+                               lnP,lnQ,lbP,lbQ,lsP,lsQ,hfZoneSum,w0a,w0b,w1a,w1b,w2a,w2b,frames);
+            syncRingShadow(path.lineStruck[p-ribbed::kTreblePoints],lineAt,frames,lineSpan);
+            syncRingShadow(path.lineStruck[p+1-ribbed::kTreblePoints],lineAt,frames,lineSpan);
           }
-          if(p>=ribbed::kTreblePoints){
-            std::copy_n(stP,first,path.lineStruck[p-ribbed::kTreblePoints]+lineAt);
-            if(first<frames)std::copy_n(stP+first,frames-first,path.lineStruck[p-ribbed::kTreblePoints]);
-            std::copy_n(stQ,first,path.lineStruck[p+1-ribbed::kTreblePoints]+lineAt);
-            if(first<frames)std::copy_n(stQ+first,frames-first,path.lineStruck[p+1-ribbed::kTreblePoints]);
-          }
+          syncRingShadow(path.line[p],lineAt,frames,lineSpan);
+          syncRingShadow(path.line[p+1],lineAt,frames,lineSpan);
+          syncRingShadow(path.lineBeside[p],lineAt,frames,lineSpan);
+          syncRingShadow(path.lineBeside[p+1],lineAt,frames,lineSpan);
           s0.unpack(path.highpass[p][0],path.highpass[p+1][0]);
           s1.unpack(path.highpass[p][1],path.highpass[p+1][1]);
           s2.unpack(path.highpass[p][2],path.highpass[p+1][2]);
@@ -6040,20 +6140,20 @@ struct Piano::Impl {
           const int pos=hfAt+s,wPos=pos&hfMask;
           Four back4[hfLinesPerZone];
           {
-            const Four x0=Four::make(path.hfRing[0][(pos-d00)&hfMask],path.hfRing[4][(pos-d01)&hfMask],
-                                     path.hfRing[8][(pos-d02)&hfMask],path.hfRing[12][(pos-d03)&hfMask]);
+            const Four x0=Four::make(path.hfRing[0][(pos-d00)&hfMask][0],path.hfRing[0][(pos-d01)&hfMask][1],
+                                     path.hfRing[0][(pos-d02)&hfMask][2],path.hfRing[0][(pos-d03)&hfMask][3]);
             back4[0]=Four::mulSub(Four::mulAdd(hfB0_4[0]*x0,hfB1_4[0],hfIn4[0]),hfA1_4,hfSt4[0]);
             hfIn4[0]=x0;hfSt4[0]=back4[0];
-            const Four x1=Four::make(path.hfRing[1][(pos-d10)&hfMask],path.hfRing[5][(pos-d11)&hfMask],
-                                     path.hfRing[9][(pos-d12)&hfMask],path.hfRing[13][(pos-d13)&hfMask]);
+            const Four x1=Four::make(path.hfRing[1][(pos-d10)&hfMask][0],path.hfRing[1][(pos-d11)&hfMask][1],
+                                     path.hfRing[1][(pos-d12)&hfMask][2],path.hfRing[1][(pos-d13)&hfMask][3]);
             back4[1]=Four::mulSub(Four::mulAdd(hfB0_4[1]*x1,hfB1_4[1],hfIn4[1]),hfA1_4,hfSt4[1]);
             hfIn4[1]=x1;hfSt4[1]=back4[1];
-            const Four x2=Four::make(path.hfRing[2][(pos-d20)&hfMask],path.hfRing[6][(pos-d21)&hfMask],
-                                     path.hfRing[10][(pos-d22)&hfMask],path.hfRing[14][(pos-d23)&hfMask]);
+            const Four x2=Four::make(path.hfRing[2][(pos-d20)&hfMask][0],path.hfRing[2][(pos-d21)&hfMask][1],
+                                     path.hfRing[2][(pos-d22)&hfMask][2],path.hfRing[2][(pos-d23)&hfMask][3]);
             back4[2]=Four::mulSub(Four::mulAdd(hfB0_4[2]*x2,hfB1_4[2],hfIn4[2]),hfA1_4,hfSt4[2]);
             hfIn4[2]=x2;hfSt4[2]=back4[2];
-            const Four x3=Four::make(path.hfRing[3][(pos-d30)&hfMask],path.hfRing[7][(pos-d31)&hfMask],
-                                     path.hfRing[11][(pos-d32)&hfMask],path.hfRing[15][(pos-d33)&hfMask]);
+            const Four x3=Four::make(path.hfRing[3][(pos-d30)&hfMask][0],path.hfRing[3][(pos-d31)&hfMask][1],
+                                     path.hfRing[3][(pos-d32)&hfMask][2],path.hfRing[3][(pos-d33)&hfMask][3]);
             back4[3]=Four::mulSub(Four::mulAdd(hfB0_4[3]*x3,hfB1_4[3],hfIn4[3]),hfA1_4,hfSt4[3]);
             hfIn4[3]=x3;hfSt4[3]=back4[3];
           }
@@ -6067,8 +6167,7 @@ struct Piano::Impl {
             const Four next4=Four::make(hk[1],hk[2],hk[3],hk[3]);
             const Four mixed=Four::mulAdd(Four::mulAdd(hk*c92,c04,prev4),c04,next4);
             const Four wr=Four::mulAdd(mixed,hfFed4,Four::all(.5f*hfInSign[k]));
-            path.hfRing[k][wPos]=wr[0];path.hfRing[4+k][wPos]=wr[1];
-            path.hfRing[8+k][wPos]=wr[2];path.hfRing[12+k][wPos]=wr[3];
+            wr.to(path.hfRing[k][wPos]);
           }
         }
         for(int k=0;k<hfLinesPerZone;++k){hfIn4[k].to(path.hfIn[k]);hfSt4[k].to(path.hfState[k]);}
@@ -6086,79 +6185,42 @@ struct Piano::Impl {
         }
       }
     }
-    // Stage 2 (mode-outer SIMD): pre-accumulate modal excitations per chunk
-    // group so inner mode recurrence has zero branches or pointer chases.
+    // Stage 2 (mode-outer SIMD): 4-sample register-accumulated GEMM into
+    // packed boardPushK[group][source][8] so inner mode recurrence stays branchless.
+    if(saveRimHasIn)*saveRimHasIn=(rimCount>0);
+    const bool useBaseRim=(baseRimIn!=nullptr)&&baseRimHasIn;
+    const bool hasRim=useBaseRim||(saveRimIn!=nullptr&&rimCount>0)||(!saveRimIn&&!baseRimIn&&rimCount>0);
+    const bool hasIn=(bridgeCount>0)||hasRim;
     Four acc[outs][chunk]{};
-    for(int k=0;k<modesUp8;k+=8){
+    const int groups=modesUp8/8;
+    for(int g=0;g<groups;++g){
+      const int k=8*g;
       Four re0=Four::at(path.boardRe+k),im0=Four::at(path.boardIm+k);
       Four re1=Four::at(path.boardRe+k+4),im1=Four::at(path.boardIm+k+4);
       const Four tr0=Four::at(boardTurnRe+k),ti0=Four::at(boardTurnIm+k);
       const Four tr1=Four::at(boardTurnRe+k+4),ti1=Four::at(boardTurnIm+k+4);
       Four in0Buf[chunk],in1Buf[chunk];
-      if(pushCount>0){
-        int j=0;
-        if(pushCount>=4){
-          const Four w0a=Four::at(pushIn[0]+k),w1a=Four::at(pushIn[0]+k+4);
-          const Four w0b=Four::at(pushIn[1]+k),w1b=Four::at(pushIn[1]+k+4);
-          const Four w0c=Four::at(pushIn[2]+k),w1c=Four::at(pushIn[2]+k+4);
-          const Four w0d=Four::at(pushIn[3]+k),w1d=Four::at(pushIn[3]+k+4);
-          const float* va=pushVal[0],*vb=pushVal[1],*vc=pushVal[2],*vd=pushVal[3];
-          for(int s=0;s<frames;++s){
-            const Four fva=Four::all(va[s]),fvb=Four::all(vb[s]),fvc=Four::all(vc[s]),fvd=Four::all(vd[s]);
-            in0Buf[s]=Four::mulAdd(Four::mulAdd(Four::mulAdd(w0a*fva,w0b,fvb),w0c,fvc),w0d,fvd);
-            in1Buf[s]=Four::mulAdd(Four::mulAdd(Four::mulAdd(w1a*fva,w1b,fvb),w1c,fvc),w1d,fvd);
+      const Four* in0Src=nullptr,*in1Src=nullptr;
+      const auto& wGroup=boardPushK[g];
+      if(saveRimIn||baseRimIn){
+        const Four* rim0=nullptr,*rim1=nullptr;
+        if(saveRimIn){
+          if(rimCount>0){
+            gemmPush(wGroup,pushIdx,pushVal,rimCount,frames,nullptr,nullptr,saveRimIn[g][0],saveRimIn[g][1]);
+            rim0=saveRimIn[g][0];rim1=saveRimIn[g][1];
           }
-          j=4;
-        }else if(pushCount>=2){
-          const Four w0a=Four::at(pushIn[0]+k),w1a=Four::at(pushIn[0]+k+4);
-          const Four w0b=Four::at(pushIn[1]+k),w1b=Four::at(pushIn[1]+k+4);
-          const float* va=pushVal[0],*vb=pushVal[1];
-          for(int s=0;s<frames;++s){
-            const Four fva=Four::all(va[s]),fvb=Four::all(vb[s]);
-            in0Buf[s]=Four::mulAdd(w0a*fva,w0b,fvb);
-            in1Buf[s]=Four::mulAdd(w1a*fva,w1b,fvb);
-          }
-          j=2;
+        }else if(useBaseRim){
+          rim0=baseRimIn[g][0];rim1=baseRimIn[g][1];
+        }
+        if(bridgeCount>0){
+          gemmPush(wGroup,bridgeIdx,bridgeVal,bridgeCount,frames,rim0,rim1,in0Buf,in1Buf);
+          in0Src=in0Buf;in1Src=in1Buf;
         }else{
-          const Four w0=Four::at(pushIn[0]+k),w1=Four::at(pushIn[0]+k+4);
-          const float* va=pushVal[0];
-          for(int s=0;s<frames;++s){
-            const Four fva=Four::all(va[s]);
-            in0Buf[s]=w0*fva;in1Buf[s]=w1*fva;
-          }
-          j=1;
+          in0Src=rim0;in1Src=rim1;
         }
-        for(;j+3<pushCount;j+=4){
-          const Four w0a=Four::at(pushIn[j]+k),w1a=Four::at(pushIn[j]+k+4);
-          const Four w0b=Four::at(pushIn[j+1]+k),w1b=Four::at(pushIn[j+1]+k+4);
-          const Four w0c=Four::at(pushIn[j+2]+k),w1c=Four::at(pushIn[j+2]+k+4);
-          const Four w0d=Four::at(pushIn[j+3]+k),w1d=Four::at(pushIn[j+3]+k+4);
-          const float* va=pushVal[j],*vb=pushVal[j+1],*vc=pushVal[j+2],*vd=pushVal[j+3];
-          for(int s=0;s<frames;++s){
-            const Four fva=Four::all(va[s]),fvb=Four::all(vb[s]),fvc=Four::all(vc[s]),fvd=Four::all(vd[s]);
-            in0Buf[s]=Four::mulAdd(Four::mulAdd(Four::mulAdd(Four::mulAdd(in0Buf[s],w0a,fva),w0b,fvb),w0c,fvc),w0d,fvd);
-            in1Buf[s]=Four::mulAdd(Four::mulAdd(Four::mulAdd(Four::mulAdd(in1Buf[s],w1a,fva),w1b,fvb),w1c,fvc),w1d,fvd);
-          }
-        }
-        for(;j+1<pushCount;j+=2){
-          const Four w0a=Four::at(pushIn[j]+k),w1a=Four::at(pushIn[j]+k+4);
-          const Four w0b=Four::at(pushIn[j+1]+k),w1b=Four::at(pushIn[j+1]+k+4);
-          const float* va=pushVal[j],*vb=pushVal[j+1];
-          for(int s=0;s<frames;++s){
-            const Four fva=Four::all(va[s]),fvb=Four::all(vb[s]);
-            in0Buf[s]=Four::mulAdd(Four::mulAdd(in0Buf[s],w0a,fva),w0b,fvb);
-            in1Buf[s]=Four::mulAdd(Four::mulAdd(in1Buf[s],w1a,fva),w1b,fvb);
-          }
-        }
-        if(j<pushCount){
-          const Four w0=Four::at(pushIn[j]+k),w1=Four::at(pushIn[j]+k+4);
-          const float* va=pushVal[j];
-          for(int s=0;s<frames;++s){
-            const Four fva=Four::all(va[s]);
-            in0Buf[s]=Four::mulAdd(in0Buf[s],w0,fva);
-            in1Buf[s]=Four::mulAdd(in1Buf[s],w1,fva);
-          }
-        }
+      }else if(totalCount>0){
+        gemmPush(wGroup,pushIdx,pushVal,totalCount,frames,nullptr,nullptr,in0Buf,in1Buf);
+        in0Src=in0Buf;in1Src=in1Buf;
       }
 #if defined(__aarch64__) || defined(_M_ARM64)
       if(outCount==4){
@@ -6173,10 +6235,10 @@ struct Piano::Impl {
           acc[2][s]=Four::mulAdd(Four::mulAdd(Four::mulAdd(Four::mulAdd(acc[2][s],r0_2,re0),i0_2,im0),r1_2,re1),i1_2,im1);
           acc[3][s]=Four::mulAdd(Four::mulAdd(Four::mulAdd(Four::mulAdd(acc[3][s],r0_3,re0),i0_3,im0),r1_3,re1),i1_3,im1);
         };
-        if(pushCount>0){
+        if(hasIn){
           for(int s=0;s<frames;++s){
-            const Four nRe0=Four::mulSub(Four::mulAdd(in0Buf[s],tr0,re0),ti0,im0);im0=Four::mulAdd(tr0*im0,ti0,re0);re0=nRe0;
-            const Four nRe1=Four::mulSub(Four::mulAdd(in1Buf[s],tr1,re1),ti1,im1);im1=Four::mulAdd(tr1*im1,ti1,re1);re1=nRe1;
+            const Four nRe0=Four::mulSub(Four::mulAdd(in0Src[s],tr0,re0),ti0,im0);im0=Four::mulAdd(tr0*im0,ti0,re0);re0=nRe0;
+            const Four nRe1=Four::mulSub(Four::mulAdd(in1Src[s],tr1,re1),ti1,im1);im1=Four::mulAdd(tr1*im1,ti1,re1);re1=nRe1;
             project4(s);
           }
         }else{
@@ -6196,10 +6258,10 @@ struct Piano::Impl {
           acc[1][s]=Four::mulAdd(Four::mulAdd(Four::mulAdd(Four::mulAdd(acc[1][s],r0_1,re0),i0_1,im0),r1_1,re1),i1_1,im1);
           acc[2][s]=Four::mulAdd(Four::mulAdd(Four::mulAdd(Four::mulAdd(acc[2][s],r0_2,re0),i0_2,im0),r1_2,re1),i1_2,im1);
         };
-        if(pushCount>0){
+        if(hasIn){
           for(int s=0;s<frames;++s){
-            const Four nRe0=Four::mulSub(Four::mulAdd(in0Buf[s],tr0,re0),ti0,im0);im0=Four::mulAdd(tr0*im0,ti0,re0);re0=nRe0;
-            const Four nRe1=Four::mulSub(Four::mulAdd(in1Buf[s],tr1,re1),ti1,im1);im1=Four::mulAdd(tr1*im1,ti1,re1);re1=nRe1;
+            const Four nRe0=Four::mulSub(Four::mulAdd(in0Src[s],tr0,re0),ti0,im0);im0=Four::mulAdd(tr0*im0,ti0,re0);re0=nRe0;
+            const Four nRe1=Four::mulSub(Four::mulAdd(in1Src[s],tr1,re1),ti1,im1);im1=Four::mulAdd(tr1*im1,ti1,re1);re1=nRe1;
             project3(s);
           }
         }else{
@@ -6213,10 +6275,10 @@ struct Piano::Impl {
 #endif
       {
         Four re0Buf[chunk],im0Buf[chunk],re1Buf[chunk],im1Buf[chunk];
-        if(pushCount>0){
+        if(hasIn){
           for(int s=0;s<frames;++s){
-            const Four nRe0=Four::mulSub(Four::mulAdd(in0Buf[s],tr0,re0),ti0,im0);im0=Four::mulAdd(tr0*im0,ti0,re0);re0=nRe0;
-            const Four nRe1=Four::mulSub(Four::mulAdd(in1Buf[s],tr1,re1),ti1,im1);im1=Four::mulAdd(tr1*im1,ti1,re1);re1=nRe1;
+            const Four nRe0=Four::mulSub(Four::mulAdd(in0Src[s],tr0,re0),ti0,im0);im0=Four::mulAdd(tr0*im0,ti0,re0);re0=nRe0;
+            const Four nRe1=Four::mulSub(Four::mulAdd(in1Src[s],tr1,re1),ti1,im1);im1=Four::mulAdd(tr1*im1,ti1,re1);re1=nRe1;
             re0Buf[s]=re0;im0Buf[s]=im0;re1Buf[s]=re1;im1Buf[s]=im1;
           }
         }else{
@@ -6282,16 +6344,19 @@ struct Piano::Impl {
       }
     }
     for(int m=firstMic;m<endMic;++m)if(heard[m]){
-      addArrivals<false>(path,2*m,frames);
-      if(airActive)addAirArrivals(path,2*m,frames);
-      if(m==micTube)std::copy_n(path.pressure[2*m],frames,path.pressure[2*m+1]);
-      else{
-        addArrivals<false>(path,2*m+1,frames);
-        if(airActive)addAirArrivals(path,2*m+1,frames);
+      if(m==micTube){
+        addArrivals(path,2*m,frames);
+        if(airActive)addAirArrivals(path,2*m,frames);
+        std::copy_n(path.pressure[2*m],frames,path.pressure[2*m+1]);
+      }else{
+        addArrivalsPair(path,2*m,2*m+1,frames);
+        if(airActive){
+          addAirArrivals(path,2*m,frames);
+          addAirArrivals(path,2*m+1,frames);
+        }
       }
     }
-    addArrivals<true>(path,roomOut,frames);
-    addArrivals<true>(path,roomOut+1,frames);
+    addArrivalsPair(path,roomOut,roomOut+1,frames);
     if(roomAir){
       for(int s=0;s<frames;++s){
         path.pressure[roomOut][s]+=roomAir[0][s];
@@ -6299,17 +6364,9 @@ struct Piano::Impl {
       }
     }
   }
-  static void mulAddChunk(Four (&dst)[chunk/4],const float* src,float g,int read,int span) noexcept {
+  static KEYRA_FORCE_INLINE void mulAddChunk(Four (&dst)[chunk/4],const float* src,float g) noexcept {
     const Four gv=Four::all(g);
-    const int first=std::min(chunk,span-read);
-    if(first==chunk){
-      for(int i=0;i<chunk/4;++i)dst[i]=Four::mulAdd(dst[i],gv,Four::at(src+read+4*i));
-    }else{
-      float tmp[chunk];
-      std::copy_n(src+read,first,tmp);
-      std::copy_n(src,chunk-first,tmp+first);
-      for(int i=0;i<chunk/4;++i)dst[i]=Four::mulAdd(dst[i],gv,Four::at(tmp+4*i));
-    }
+    for(int i=0;i<chunk/4;++i)dst[i]=Four::mulAdd(dst[i],gv,Four::at(src+4*i));
   }
   void addAirArrivalsTo(float* pressure,int out,int frames) const noexcept {
     const int nTaps=airTapCount[out];
@@ -6321,41 +6378,32 @@ struct Piano::Impl {
         const AirTap& tap=list[k];
         int read=airAt-tap.delay;
         if(read<0)read+=airSpan;
-        mulAddChunk(acc,airRing[tap.point],tap.gain,read,airSpan);
+        mulAddChunk(acc,airRing[tap.point]+read,tap.gain);
       }
       for(int i=0;i<chunk/4;++i)acc[i].to(pressure+4*i);
       return;
     }
-    const auto mulAddSlice=[](float* dst,const float* src,float g,int count) noexcept {
-      const Four gv=Four::all(g);
-      int s=0;
-      for(;s+4<=count;s+=4)Four::mulAdd(Four::at(dst+s),gv,Four::at(src+s)).to(dst+s);
-      for(;s<count;++s)dst[s]+=g*src[s];
-    };
     for(int k=0;k<nTaps;++k){
       const AirTap& tap=list[k];
       int read=airAt-tap.delay;
       if(read<0)read+=airSpan;
-      const float* line=airRing[tap.point];
-      const int first=std::min(frames,airSpan-read);
-      mulAddSlice(pressure,line+read,tap.gain,first);
-      if(first<frames)mulAddSlice(pressure+first,line,tap.gain,frames-first);
+      const float* src=airRing[tap.point]+read;
+      const Four gv=Four::all(tap.gain);
+      int s=0;
+      for(;s+4<=frames;s+=4)Four::mulAdd(Four::at(pressure+s),gv,Four::at(src+s)).to(pressure+s);
+      for(;s<frames;++s)pressure[s]+=tap.gain*src[s];
     }
   }
   void addAirArrivals(Radiation& path,int out,int frames) const noexcept {
     addAirArrivalsTo(path.pressure[out],out,frames);
   }
-  template<bool roomPickup>
-  void addArrivals(Radiation& path,int out,int frames) noexcept {
-    (void)sizeof(roomPickup);
+  KEYRA_FORCE_INLINE void accumArrivalsChannel(Radiation& path,int out,int frames,float (&lfBuf)[chunk],bool& anyLf) const noexcept {
     float* pressure=path.pressure[out];
-    float lfBuf[chunk]{};
     const int count=tapCount[out],trebleCount=tapTrebleCount[out];
     const Tap* arrivals=taps[out];
     const float* lfPt=lfPointNow[out];
     const int besideCount=tapBesideCount[out];
     const Tap* beside=tapsBeside[out];
-    bool anyLf=false;
     if(frames==chunk){
       Four acc[chunk/4],lfAcc[chunk/4]{};
       for(int i=0;i<chunk/4;++i)acc[i]=Four::at(pressure+4*i);
@@ -6363,16 +6411,16 @@ struct Piano::Impl {
         const Tap& tap=arrivals[k];
         int read=lineAt-tap.delay;
         if(read<0)read+=lineSpan;
-        mulAddChunk(acc,path.line[tap.point],tap.gain,read,lineSpan);
+        mulAddChunk(acc,path.line[tap.point]+read,tap.gain);
       }
       for(int k=trebleCount;k<count;++k){
         const Tap& tap=arrivals[k];
         int read=lineAt-tap.delay;
         if(read<0)read+=lineSpan;
         const float g=tap.gain,lg=g*lfPt[tap.point];
-        mulAddChunk(acc,path.line[tap.point],g,read,lineSpan);
+        mulAddChunk(acc,path.line[tap.point]+read,g);
         if(lg!=0.f){
-          mulAddChunk(lfAcc,path.lineStruck[tap.point-ribbed::kTreblePoints],lg,read,lineSpan);
+          mulAddChunk(lfAcc,path.lineStruck[tap.point-ribbed::kTreblePoints]+read,lg);
           anyLf=true;
         }
       }
@@ -6380,61 +6428,80 @@ struct Piano::Impl {
         const Tap& tap=beside[k];
         int read=lineAt-tap.delay;
         if(read<0)read+=lineSpan;
-        mulAddChunk(acc,path.lineBeside[tap.point],tap.gain,read,lineSpan);
+        mulAddChunk(acc,path.lineBeside[tap.point]+read,tap.gain);
       }
       for(int i=0;i<chunk/4;++i)acc[i].to(pressure+4*i);
       if(anyLf)for(int i=0;i<chunk/4;++i)lfAcc[i].to(lfBuf+4*i);
-    }else{
-      const auto mulAddSlice=[](float* dst,const float* src,float g,int n) noexcept {
-        const Four gv=Four::all(g);
-        int s=0;
-        for(;s+4<=n;s+=4)Four::mulAdd(Four::at(dst+s),gv,Four::at(src+s)).to(dst+s);
-        for(;s<n;++s)dst[s]+=g*src[s];
-      };
-      for(int k=0;k<trebleCount;++k){
-        const Tap& tap=arrivals[k];
-        int read=lineAt-tap.delay;
-        if(read<0)read+=lineSpan;
-        const float* line=path.line[tap.point];
-        const int first=std::min(frames,lineSpan-read);
-        mulAddSlice(pressure,line+read,tap.gain,first);
-        if(first<frames)mulAddSlice(pressure+first,line,tap.gain,frames-first);
-      }
-      for(int k=trebleCount;k<count;++k){
-        const Tap& tap=arrivals[k];
-        int read=lineAt-tap.delay;
-        if(read<0)read+=lineSpan;
-        const float* line=path.line[tap.point];
-        const float g=tap.gain,lg=g*lfPt[tap.point];
-        const int first=std::min(frames,lineSpan-read);
-        mulAddSlice(pressure,line+read,g,first);
-        if(first<frames)mulAddSlice(pressure+first,line,g,frames-first);
-        if(lg!=0.f){
-          const float* struckLine=path.lineStruck[tap.point-ribbed::kTreblePoints];
-          mulAddSlice(lfBuf,struckLine+read,lg,first);
-          if(first<frames)mulAddSlice(lfBuf+first,struckLine,lg,frames-first);
-          anyLf=true;
-        }
-      }
-      for(int k=0;k<besideCount;++k){
-        const Tap& tap=beside[k];
-        int read=lineAt-tap.delay;
-        if(read<0)read+=lineSpan;
-        const float* line=path.lineBeside[tap.point];
-        const int first=std::min(frames,lineSpan-read);
-        mulAddSlice(pressure,line+read,tap.gain,first);
-        if(first<frames)mulAddSlice(pressure+first,line,tap.gain,frames-first);
+      return;
+    }
+    const auto mulAddSlice=[frames](float* dst,const float* src,float g) noexcept {
+      const Four gv=Four::all(g);
+      int s=0;
+      for(;s+4<=frames;s+=4)Four::mulAdd(Four::at(dst+s),gv,Four::at(src+s)).to(dst+s);
+      for(;s<frames;++s)dst[s]+=g*src[s];
+    };
+    for(int k=0;k<trebleCount;++k){
+      const Tap& tap=arrivals[k];
+      int read=lineAt-tap.delay;
+      if(read<0)read+=lineSpan;
+      mulAddSlice(pressure,path.line[tap.point]+read,tap.gain);
+    }
+    for(int k=trebleCount;k<count;++k){
+      const Tap& tap=arrivals[k];
+      int read=lineAt-tap.delay;
+      if(read<0)read+=lineSpan;
+      const float g=tap.gain,lg=g*lfPt[tap.point];
+      mulAddSlice(pressure,path.line[tap.point]+read,g);
+      if(lg!=0.f){
+        mulAddSlice(lfBuf,path.lineStruck[tap.point-ribbed::kTreblePoints]+read,lg);
+        anyLf=true;
       }
     }
+    for(int k=0;k<besideCount;++k){
+      const Tap& tap=beside[k];
+      int read=lineAt-tap.delay;
+      if(read<0)read+=lineSpan;
+      mulAddSlice(pressure,path.lineBeside[tap.point]+read,tap.gain);
+    }
+  }
+  void addArrivals(Radiation& path,int out,int frames) noexcept {
+    float lfBuf[chunk]{};
+    bool anyLf=false;
+    accumArrivalsChannel(path,out,frames,lfBuf,anyLf);
     BiquadState& lHp=path.lfHp[out],&lLp=path.lfLp[out];
     bool hasLf=(lHp.z1!=0||lHp.z2!=0||lLp.z1!=0||lLp.z2!=0);
     if(!hasLf&&anyLf)for(int s=0;s<frames;++s)if(lfBuf[s]!=0.f){hasLf=true;break;}
     if(hasLf){
       const BiquadCoeffs hpC=lfHpCoeffs,lpC=lfLpCoeffs;
+      float* pressure=path.pressure[out];
       for(int s=0;s<frames;++s){
         const float lf=static_cast<float>(runBiquad(lpC,lLp,runBiquad(hpC,lHp,lfBuf[s])));
         pressure[s]+=lf;
       }
+    }
+  }
+  void addArrivalsPair(Radiation& path,int out0,int out1,int frames) noexcept {
+    float lfBuf0[chunk]{},lfBuf1[chunk]{};
+    bool anyLf0=false,anyLf1=false;
+    accumArrivalsChannel(path,out0,frames,lfBuf0,anyLf0);
+    accumArrivalsChannel(path,out1,frames,lfBuf1,anyLf1);
+    BiquadState& h0=path.lfHp[out0],&l0=path.lfLp[out0];
+    BiquadState& h1=path.lfHp[out1],&l1=path.lfLp[out1];
+    bool hasLf=(h0.z1!=0||h0.z2!=0||l0.z1!=0||l0.z2!=0||
+                h1.z1!=0||h1.z2!=0||l1.z1!=0||l1.z2!=0);
+    if(!hasLf&&anyLf0)for(int s=0;s<frames;++s)if(lfBuf0[s]!=0.f){hasLf=true;break;}
+    if(!hasLf&&anyLf1)for(int s=0;s<frames;++s)if(lfBuf1[s]!=0.f){hasLf=true;break;}
+    if(hasLf){
+      const BiquadCoeffsTwo hpC(lfHpCoeffs),lpC(lfLpCoeffs);
+      BiquadStateTwo sHp=BiquadStateTwo::pack(h0,h1);
+      BiquadStateTwo sLp=BiquadStateTwo::pack(l0,l1);
+      float* p0=path.pressure[out0],*p1=path.pressure[out1];
+      for(int s=0;s<frames;++s){
+        const Two lf=runBiquadTwo(lpC,sLp,runBiquadTwo(hpC,sHp,Two::make(static_cast<double>(lfBuf0[s]),static_cast<double>(lfBuf1[s]))));
+        p0[s]+=static_cast<float>(lf[0]);
+        p1[s]+=static_cast<float>(lf[1]);
+      }
+      sHp.unpack(h0,h1);sLp.unpack(l0,l1);
     }
   }
   void diffuseBlock(Radiation& path,int firstMic,int endMic,const bool (&heard)[micCount],const float (&spreadKnock)[chunk],int frames) noexcept {

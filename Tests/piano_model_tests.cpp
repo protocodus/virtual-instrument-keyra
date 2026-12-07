@@ -248,6 +248,134 @@ int main(){
     check(tailMag>1e-5f,"EarlyHistory wrap and reconnect witness fell silent");
   }
   {
+    // Commit 24 invariants: shadow-padded line/lineBeside/lineStruck/airRing wraps
+    // (emit + zero-drain), transposed hfRing wraps, diverged stems sharing mixModalIn,
+    // bass LF biquad pairs, mirrorReceiver wrap before divergence, and muted main faders.
+    const auto renderMultiWrap=[&](int blockSize){
+      constexpr int totalSamples=6600;
+      std::array<std::vector<float>,2+2*keyra::model::micCount> channels;
+      for(auto& ch:channels)ch.resize(totalSamples);
+      Controls controls;
+      controls.mic[keyra::model::micClose]=1.f;
+      controls.mic[keyra::model::micXY]=.5f;
+      controls.mic[keyra::model::micLive]=.5f;
+      controls.mic[keyra::model::micDistant]=.5f;
+      controls.mic[keyra::model::micTube]=.5f;
+      controls.room=.6f;
+      controls.mechanics=1.f;
+      b.start(controls);
+      for(int midi:{33,36,55,72}){
+        piano.holdDamper(keyOf(midi),true);
+        piano.triggerKeyDown(keyOf(midi),.8f,0u);
+        piano.strike(keyOf(midi),.8f);
+      }
+      int pos=0;
+      const int phases[]{2200,4500,5200,totalSamples};
+      for(int ph=0;ph<4;++ph){
+        if(ph==1)for(int midi:{33,36,55,72})piano.holdDamper(keyOf(midi),false);
+        if(ph==3){
+          // Second strike after airRing has drained past 2080 samples across wrap.
+          piano.holdDamper(keyOf(36),true);
+          piano.triggerKeyDown(keyOf(36),.75f,0u);
+          piano.strike(keyOf(36),.75f);
+        }
+        while(pos<phases[ph]){
+          const int frames=std::min(blockSize,phases[ph]-pos);
+          float* stems[2*keyra::model::micCount]{};
+          for(int c=0;c<2*keyra::model::micCount;++c)stems[c]=channels[2+c].data()+pos;
+          piano.process(channels[0].data()+pos,channels[1].data()+pos,stems,frames);
+          pos+=frames;
+        }
+      }
+      return channels;
+    };
+    const auto mw64=renderMultiWrap(64);
+    check(mw64==renderMultiWrap(17),"Commit 24 diverged multi-mic ring wraps depend on host block size (17 vs 64)");
+    check(mw64==renderMultiWrap(7),"Commit 24 diverged multi-mic ring wraps depend on host block size (7 vs 31)");
+    check(mw64==renderMultiWrap(31),"Commit 24 diverged multi-mic ring wraps depend on host block size (31)");
+    float mwMag=0.f;
+    for(int c=0;c<2+2*keyra::model::micCount;++c)
+      for(int i=5200;i<6600;++i){
+        check(std::isfinite(mw64[c][i]),"non-finite sample in diverged multi-mic wrap re-strike");
+        mwMag=std::max(mwMag,std::abs(mw64[c][i]));
+      }
+    check(mwMag>1e-5f,"diverged multi-mic wrap re-strike fell silent");
+
+    const auto renderMirrorWrap=[&](int blockSize){
+      constexpr int totalSamples=3600;
+      std::array<std::vector<float>,2+2*keyra::model::micCount> channels;
+      for(auto& ch:channels)ch.resize(totalSamples);
+      Controls controls;
+      std::fill_n(controls.mic,keyra::model::micCount,0.f);
+      controls.mic[keyra::model::micClose]=1.f;
+      controls.room=.6f;
+      b.start(controls);
+      piano.holdDamper(keyOf(57),true);piano.strike(keyOf(57),.75f);
+      int pos=0;
+      for(int ph=0;ph<2;++ph){
+        const int end=ph==0?2400:totalSamples;
+        if(ph==1){
+          // Cross 2048 (hfRingSize) and 2080 (lineSpan) while mirroring Close, then diverge with bass strike.
+          controls.mic[keyra::model::micDistant]=.8f;
+          piano.setControls(controls);
+          piano.holdDamper(keyOf(40),true);piano.strike(keyOf(40),.8f);
+        }
+        while(pos<end){
+          const int frames=std::min(blockSize,end-pos);
+          float* stems[2*keyra::model::micCount]{};
+          for(int c=0;c<2*keyra::model::micCount;++c)stems[c]=channels[2+c].data()+pos;
+          piano.process(channels[0].data()+pos,channels[1].data()+pos,stems,frames);
+          pos+=frames;
+        }
+      }
+      return channels;
+    };
+    const auto mr64=renderMirrorWrap(64);
+    check(mr64==renderMirrorWrap(17),"mirrorReceiver wrap before divergence depends on host block size");
+    for(int i=0;i<2400;++i){
+      const int c0=2+2*keyra::model::micClose;
+      check(mr64[0][i]==mr64[c0][i]&&mr64[1][i]==mr64[c0+1][i],
+        "sameBoard Close stem diverged from solo main mix across 2048/2080 wraps");
+    }
+
+    const auto renderMutedMain=[&](int blockSize){
+      constexpr int totalSamples=4800;
+      std::array<std::vector<float>,2+2*keyra::model::micCount> channels;
+      for(auto& ch:channels)ch.resize(totalSamples);
+      Controls controls;
+      std::fill_n(controls.mic,keyra::model::micCount,0.f);
+      controls.mechanics=0.f;
+      b.start(controls);
+      piano.holdDamper(keyOf(36),true);piano.strike(keyOf(36),.7f);
+      piano.holdDamper(keyOf(69),true);piano.strike(keyOf(69),.7f);
+      int pos=0;
+      const int phases[]{1600,3200,totalSamples};
+      for(int ph=0;ph<3;++ph){
+        if(ph==1){piano.holdDamper(keyOf(36),false);piano.holdDamper(keyOf(69),false);}
+        if(ph==2){piano.holdDamper(keyOf(41),true);piano.strike(keyOf(41),.8f);piano.holdDamper(keyOf(76),true);piano.strike(keyOf(76),.7f);}
+        while(pos<phases[ph]){
+          const int frames=std::min(blockSize,phases[ph]-pos);
+          float* stems[2*keyra::model::micCount]{};
+          for(int c=0;c<2*keyra::model::micCount;++c)stems[c]=channels[2+c].data()+pos;
+          piano.process(channels[0].data()+pos,channels[1].data()+pos,stems,frames);
+          pos+=frames;
+        }
+      }
+      return channels;
+    };
+    const auto mm64=renderMutedMain(64);
+    check(mm64==renderMutedMain(17),"muted-main stem rendering depends on host block size");
+    float mainMag=0.f,stemMag=0.f;
+    for(int i=0;i<4800;++i){
+      mainMag=std::max(mainMag,std::max(std::abs(mm64[0][i]),std::abs(mm64[1][i])));
+      for(int c=2;c<2+2*keyra::model::micCount;++c){
+        check(std::isfinite(mm64[c][i]),"non-finite sample with muted main faders");
+        stemMag=std::max(stemMag,std::abs(mm64[c][i]));
+      }
+    }
+    check(mainMag==0.f&&stemMag>1e-4f,"muted-main stem outputs unexpected main signal or silent stems");
+  }
+  {
     // A dedicated recording uses its own pair's voicing before voices sum
     // and the room rings. A close-only correction formerly made the baby
     // grand's distant G4 over twenty dB louder than its neighbour.
