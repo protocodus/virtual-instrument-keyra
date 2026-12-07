@@ -198,6 +198,56 @@ int main(){
     check(regular==take(true),"all microphone histories agree across host buffers during room automation and cable changes");
   }
   {
+    // Long EarlyHistory ring wrap (>32768 samples) + sameBoard stem sharing + mid-tail split/disconnect
+    // must remain bit-invariant across host block sizes and keep solo-stem == main-mix bit-exact.
+    constexpr int totalSamples=35000;
+    const auto renderLong=[&](int blockSize){
+      std::array<std::vector<float>,2+2*keyra::model::micCount> channels;
+      for(auto& ch:channels)ch.resize(totalSamples);
+      Controls controls;
+      std::fill_n(controls.mic,keyra::model::micCount,0.f);
+      controls.mic[keyra::model::micClose]=1.f;
+      controls.room=.8f;
+      b.start(controls);
+      piano.holdDamper(keyOf(52),true);piano.strike(keyOf(52),.75f);
+      piano.holdDamper(keyOf(76),true);piano.strike(keyOf(76),.65f);
+      const int phases[]{33000,33600,34200,totalSamples};
+      int pos=0;
+      for(int ph=0;ph<4;++ph){
+        if(ph==2){
+          controls.mic[keyra::model::micDistant]=.85f;
+          piano.setControls(controls);
+          piano.holdDamper(keyOf(64),true);piano.strike(keyOf(64),.7f);
+        }
+        while(pos<phases[ph]){
+          const int frames=std::min(blockSize,phases[ph]-pos);
+          float* stems[2*keyra::model::micCount]{};
+          // Disconnect all stem cables in [33000..33600), testing shared stem with mics==nullptr,
+          // then reconnect before diverging via multi-mic voicing + strike at 33600.
+          if(ph!=1)
+            for(int c=0;c<2*keyra::model::micCount;++c)stems[c]=channels[2+c].data()+pos;
+          piano.process(channels[0].data()+pos,channels[1].data()+pos,stems,frames);
+          pos+=frames;
+        }
+      }
+      return channels;
+    };
+    const auto b64=renderLong(64);
+    check(b64==renderLong(17),"long EarlyHistory ring wrap and sameBoard stem sharing depend on host block size");
+    for(int i=0;i<33000;++i){
+      const int c0=2+2*keyra::model::micClose;
+      check(b64[0][i]==b64[c0][i]&&b64[1][i]==b64[c0+1][i],
+        "sameBoard shared Close stem diverged from solo main mix across EarlyHistory wrap");
+    }
+    float tailMag=0.f;
+    for(int c=0;c<2+2*keyra::model::micCount;++c)
+      for(int i=33600;i<totalSamples;++i){
+        check(std::isfinite(b64[c][i]),"non-finite sample across EarlyHistory wrap");
+        tailMag=std::max(tailMag,std::abs(b64[c][i]));
+      }
+    check(tailMag>1e-5f,"EarlyHistory wrap and reconnect witness fell silent");
+  }
+  {
     // A dedicated recording uses its own pair's voicing before voices sum
     // and the room rings. A close-only correction formerly made the baby
     // grand's distant G4 over twenty dB louder than its neighbour.

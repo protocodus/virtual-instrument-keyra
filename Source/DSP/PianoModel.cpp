@@ -1763,8 +1763,12 @@ struct Piano::Impl {
   static_assert(earlySize==HallC::kEarlyCapacity48k*4);
   double earlyDelay[2*micCount][earlyWalls]{},earlyStep[2*micCount][earlyWalls]{},earlyGain[2*micCount][earlyWalls]{};
   double earlyTarget[2*micCount][earlyWalls]{},earlyGainStep[2*micCount][earlyWalls]{},earlyGainTarget[2*micCount][earlyWalls]{};
-  int earlyWholeCache[2*micCount][earlyWalls]{};
-  float earlyPartCache[2*micCount][earlyWalls]{},earlyGainCache[2*micCount][earlyWalls]{};
+  struct EarlyWallTap {
+    int wh;
+    float w0a,w0b,w1a,w1b;
+  };
+  EarlyWallTap earlyTaps[2*micCount][earlyWalls]{};
+  int earlyUnblendedCount[2*micCount]{},earlyTapCount[2*micCount]{},earlyMaxWhole[2*micCount]{};
   bool earlyCacheDirty=true;
   static constexpr int earlyDiffSize=1024;
   static_assert(earlyDiffSize==HallC::kEarlyDiffCapacity48k*4);
@@ -1898,7 +1902,7 @@ struct Piano::Impl {
   // Each receiver path needs its own history: piano voicing precedes the
   // board, its radiation and reflections, and each microphone's nonlinear
   // circuit. The hammer, strings, sympathetic bank and case are shared.
-  using EarlyHistory=float[2*micCount][earlySize];
+  using EarlyHistory=float[2*micCount][earlySize+chunk+1];
   EarlyHistory mixEarly{},stemEarly{};
   struct Radiation {
     float boardRe[maxModes]{},boardIm[maxModes]{};
@@ -4551,16 +4555,31 @@ struct Piano::Impl {
   void updateEarlyCache() noexcept {
     if(!table)return;
     const float ceilingShade=table->design.upright?1.f:static_cast<float>(mix(.35,1.,clamp(controls.lid,0.,1.)));
+    const float eCross=static_cast<float>(roomDesign.earlyCrossNow);
     for(int c=0;c<2*micCount;++c){
-      for(int w=0;w<earlyWalls;++w){
-        const float at=static_cast<float>(earlyDelay[c][w]);
-        const int wh=static_cast<int>(at);
-        earlyWholeCache[c][w]=wh;
-        earlyPartCache[c][w]=at-wh;
-        const bool isRoof=(w==4||w==5||w==8||w==9||w==12);
-        const float g=static_cast<float>(earlyGain[c][w]);
-        earlyGainCache[c][w]=isRoof?g*ceilingShade:g;
+      const int m=c/2;
+      const bool blendSides=m!=micTube&&m!=micXY;
+      int count=0,maxWh=0;
+      for(int pass=0;pass<2;++pass){
+        for(int w=0;w<earlyWalls;++w){
+          const bool isRoof=(w==4||w==5||w==8||w==9||w==12);
+          const float g=static_cast<float>(earlyGain[c][w]);
+          const float wg=isRoof?g*ceilingShade:g;
+          if(wg==0.f)continue;
+          const float cross=(blendSides&&(w==2||w==3||(w>=6&&w<=11)))?(w>=6?static_cast<float>(invPhi2):eCross):0.f;
+          if((cross!=0.f)!=(pass==1))continue;
+          const float at=static_cast<float>(earlyDelay[c][w]);
+          const int wh=static_cast<int>(at);
+          const float pt=at-wh;
+          const float wgSelf=cross!=0.f?wg*(1.f-cross):wg;
+          const float wgOther=cross!=0.f?wg*cross:0.f;
+          earlyTaps[c][count++]={wh,wgSelf*(1.f-pt),wgSelf*pt,wgOther*(1.f-pt),wgOther*pt};
+          maxWh=std::max(maxWh,wh);
+        }
+        if(pass==0)earlyUnblendedCount[c]=count;
       }
+      earlyTapCount[c]=count;
+      earlyMaxWhole[c]=maxWh;
     }
     earlyCacheDirty=false;
   }
@@ -5677,10 +5696,11 @@ struct Piano::Impl {
         if(topGliding&&--roomTopGliding==0)settleRoomTop();
       }
     }else{
-      radiateBlock(mixRadiation,mixEarly,0,micCount,mixHeard,left,right,nullptr,frames);
+      stemExceeded|=radiateBlock(mixRadiation,mixEarly,0,micCount,mixHeard,left,right,mics,sameBoard,frames);
       for(int j=0;j<stemCount;++j){
         const int m=activeStems[j];
-        stemExceeded|=radiateBlock(radiation[m],stemEarly,m,m+1,stemHeard,nullptr,nullptr,mics,frames);
+        if(sameBoard[m])mirrorMicPost(radiation[m],mixRadiation,stemEarly,mixEarly,m,frames);
+        else stemExceeded|=radiateBlock(radiation[m],stemEarly,m,m+1,stemHeard,nullptr,nullptr,mics,nullptr,frames);
       }
       roomDesign.AdvanceBlock(frames);
     }
@@ -5744,6 +5764,25 @@ struct Piano::Impl {
       std::copy_n(src.pressure[c],frames,dst.pressure[c]);
       std::copy_n(src.roomPressure[c],frames,dst.roomPressure[c]);
     }
+  }
+  void mirrorMicPost(Radiation& dst,const Radiation& src,EarlyHistory& dstEarly,const EarlyHistory& srcEarly,
+                     int m,int frames) const noexcept {
+    const int c0=2*m,chs=m==micTube?1:2;
+    const int e0=roomDesign.earlyAt&(earlySize-1),eFirst=std::min(frames,earlySize-e0);
+    const int ed0=roomDesign.earlyDiffAt&(earlyDiffSize-1),edFirst=std::min(frames,earlyDiffSize-ed0);
+    for(int ch=0;ch<chs;++ch){
+      const int c=c0+ch;
+      std::copy_n(srcEarly[c]+e0,eFirst,dstEarly[c]+e0);
+      if(eFirst<frames)std::copy_n(srcEarly[c],frames-eFirst,dstEarly[c]);
+      if(e0<chunk+1||eFirst<frames)std::copy_n(dstEarly[c],chunk+1,dstEarly[c]+earlySize);
+      std::copy_n(src.earlyDiffBuf[c]+ed0,edFirst,dst.earlyDiffBuf[c]+ed0);
+      if(edFirst<frames)std::copy_n(src.earlyDiffBuf[c],frames-edFirst,dst.earlyDiffBuf[c]);
+      dst.earlyShelfIn[c]=src.earlyShelfIn[c];
+      dst.earlyShelfState[c]=src.earlyShelfState[c];
+      dst.circuit[m][ch]=src.circuit[m][ch];
+    }
+    std::copy_n(src.roomBondState[m],3,dst.roomBondState[m]);
+    std::copy_n(src.roomTopState[m],2,dst.roomTopState[m]);
   }
   // Give each receiver its own calibrated bridge force while sharing the
   // hammer, sympathetic strings and case. The projection samples are then
@@ -6294,26 +6333,125 @@ struct Piano::Impl {
     }
     path.roomTank.ProcessChunk(roomDesign,path.pressure[roomOut],path.pressure[roomOut+1],spreadKnock,taps,tapCount,frames);
   }
+  static void writeEarlyRing(float* eh,int e0,int frames,const float* src) noexcept {
+    const int eFirst=std::min(frames,earlySize-e0);
+    std::copy_n(src,eFirst,eh+e0);
+    if(eFirst<frames)std::copy_n(src+eFirst,frames-eFirst,eh);
+    if(e0<chunk+1||eFirst<frames)std::copy_n(eh,chunk+1,eh+earlySize);
+  }
+  static void zeroEarlyRing(float* eh,int e0,int frames) noexcept {
+    const int eFirst=std::min(frames,earlySize-e0);
+    std::fill_n(eh+e0,eFirst,0.f);
+    if(eFirst<frames)std::fill_n(eh,frames-eFirst,0.f);
+    if(e0<chunk+1||eFirst<frames)std::copy_n(eh,chunk+1,eh+earlySize);
+  }
+  void accumEarlyChannel(float (&sum)[chunk],const float* ehSelf,const float* ehOther,
+                         int cIdx,int frames,int earlyAt,bool filterPass,bool longPass) const noexcept {
+    const auto* taps=earlyTaps[cIdx];
+    const int unblended=earlyUnblendedCount[cIdx],total=earlyTapCount[cIdx];
+    const int splitWh=earlySize-frames;
+    constexpr int earlyMask=earlySize-1;
+    if(frames==chunk&&!filterPass){
+      for(int s=0;s<chunk;s+=8){
+        Four acc0=Four::all(0.f),acc1=Four::all(0.f);
+        for(int t=0;t<unblended;++t){
+          const auto& tp=taps[t];
+          const int r1=(earlyAt-tp.wh-1)&earlyMask;
+          const float* p0=ehSelf+r1+s;
+          const Four v0a=Four::all(tp.w0a),v0b=Four::all(tp.w0b);
+          acc0=Four::mulAdd(acc0,v0a,Four::at(p0+1));
+          acc0=Four::mulAdd(acc0,v0b,Four::at(p0));
+          acc1=Four::mulAdd(acc1,v0a,Four::at(p0+5));
+          acc1=Four::mulAdd(acc1,v0b,Four::at(p0+4));
+        }
+        for(int t=unblended;t<total;++t){
+          const auto& tp=taps[t];
+          const int r1=(earlyAt-tp.wh-1)&earlyMask;
+          const float* p0=ehSelf+r1+s;
+          const float* p1=ehOther+r1+s;
+          const Four v0a=Four::all(tp.w0a),v0b=Four::all(tp.w0b);
+          const Four v1a=Four::all(tp.w1a),v1b=Four::all(tp.w1b);
+          acc0=Four::mulAdd(acc0,v0a,Four::at(p0+1));
+          acc0=Four::mulAdd(acc0,v0b,Four::at(p0));
+          acc0=Four::mulAdd(acc0,v1a,Four::at(p1+1));
+          acc0=Four::mulAdd(acc0,v1b,Four::at(p1));
+          acc1=Four::mulAdd(acc1,v0a,Four::at(p0+5));
+          acc1=Four::mulAdd(acc1,v0b,Four::at(p0+4));
+          acc1=Four::mulAdd(acc1,v1a,Four::at(p1+5));
+          acc1=Four::mulAdd(acc1,v1b,Four::at(p1+4));
+        }
+        acc0.to(sum+s);
+        acc1.to(sum+s+4);
+      }
+      return;
+    }
+    const bool zeroInit=!filterPass||longPass;
+    int s=0;
+    for(;s+4<=frames;s+=4){
+      Four acc=zeroInit?Four::all(0.f):Four::at(sum+s);
+      for(int t=0;t<unblended;++t){
+        const auto& tp=taps[t];
+        if(filterPass&&((tp.wh>=splitWh)!=longPass))continue;
+        const int r1=(earlyAt-tp.wh-1)&earlyMask;
+        const float* p0=ehSelf+r1+s;
+        acc=Four::mulAdd(acc,Four::all(tp.w0a),Four::at(p0+1));
+        acc=Four::mulAdd(acc,Four::all(tp.w0b),Four::at(p0));
+      }
+      for(int t=unblended;t<total;++t){
+        const auto& tp=taps[t];
+        if(filterPass&&((tp.wh>=splitWh)!=longPass))continue;
+        const int r1=(earlyAt-tp.wh-1)&earlyMask;
+        const float* p0=ehSelf+r1+s;
+        const float* p1=ehOther+r1+s;
+        acc=Four::mulAdd(acc,Four::all(tp.w0a),Four::at(p0+1));
+        acc=Four::mulAdd(acc,Four::all(tp.w0b),Four::at(p0));
+        acc=Four::mulAdd(acc,Four::all(tp.w1a),Four::at(p1+1));
+        acc=Four::mulAdd(acc,Four::all(tp.w1b),Four::at(p1));
+      }
+      acc.to(sum+s);
+    }
+    for(;s<frames;++s){
+      float acc=zeroInit?0.f:sum[s];
+      for(int t=0;t<unblended;++t){
+        const auto& tp=taps[t];
+        if(filterPass&&((tp.wh>=splitWh)!=longPass))continue;
+        const int r1=(earlyAt-tp.wh-1)&earlyMask;
+        const float* p0=ehSelf+r1+s;
+        acc=acc+tp.w0a*p0[1];
+        acc=acc+tp.w0b*p0[0];
+      }
+      for(int t=unblended;t<total;++t){
+        const auto& tp=taps[t];
+        if(filterPass&&((tp.wh>=splitWh)!=longPass))continue;
+        const int r1=(earlyAt-tp.wh-1)&earlyMask;
+        const float* p0=ehSelf+r1+s;
+        const float* p1=ehOther+r1+s;
+        acc=acc+tp.w0a*p0[1];
+        acc=acc+tp.w0b*p0[0];
+        acc=acc+tp.w1a*p1[1];
+        acc=acc+tp.w1b*p1[0];
+      }
+      sum[s]=acc;
+    }
+  }
   bool radiateBlock(Radiation& path,EarlyHistory& earlyHistory,int firstMic,int endMic,const bool (&heard)[micCount],
-                    float* left,float* right,float* const* mics,int frames) noexcept {
+                    float* left,float* right,float* const* mics,const bool* sharedStems,int frames) noexcept {
     const auto& o=path.pressure;
     const int earlyMask=earlySize-1;
     const bool doEarly=controls.roomHeard;
     if(doEarly&&earlyCacheDirty){updateEarlyCache();earlyCacheDirty=false;}
-    const int e0=roomDesign.earlyAt&earlyMask,eFirst=std::min(frames,earlySize-e0);
+    const int e0=roomDesign.earlyAt&earlyMask;
     double sumL[chunk]{},sumR[chunk]{};
     float localLoud=loud;
     bool stemExceeded=false;
     for(int m=firstMic;m<endMic;++m){
       const int c0Idx=2*m,c1Idx=2*m+1;
       if(!heard[m]){
-        std::fill_n(earlyHistory[c0Idx]+e0,eFirst,0.f);
-        if(eFirst<frames)std::fill_n(earlyHistory[c0Idx],frames-eFirst,0.f);
-        std::fill_n(earlyHistory[c1Idx]+e0,eFirst,0.f);
-        if(eFirst<frames)std::fill_n(earlyHistory[c1Idx],frames-eFirst,0.f);
+        zeroEarlyRing(earlyHistory[c0Idx],e0,frames);
+        if(m!=micTube)zeroEarlyRing(earlyHistory[c1Idx],e0,frames);
         if(!doEarly){
           path.earlyShelfIn[c0Idx]=path.earlyShelfState[c0Idx]=0;
-          path.earlyShelfIn[c1Idx]=path.earlyShelfState[c1Idx]=0;
+          if(m!=micTube)path.earlyShelfIn[c1Idx]=path.earlyShelfState[c1Idx]=0;
         }
         if(!left&&mics){
           if(mics[c0Idx])std::fill_n(mics[c0Idx],frames,0.f);
@@ -6326,132 +6464,57 @@ struct Piano::Impl {
         const float* rp0=path.roomPressure[c0Idx];
         const float* rp1=path.roomPressure[c1Idx];
         const float rLvl=roomLevel;
-        const float rcCross=roomCross[m],rcOwn=roomOwn[m],gb=roomBond[m],gt=static_cast<float>(roomTop[m]);
-        float bz0=path.roomBondState[m][0],bz1=path.roomBondState[m][1],bz2=path.roomBondState[m][2];
-        float tz0=path.roomTopState[m][0],tz1=path.roomTopState[m][1];
-        for(int s=0;s<frames;++s){
-          float l=rp0[s]*rLvl,r=rp1[s]*rLvl;
-          if(m==micTube)l=(l+r)*.70710678f;
-          if(rcCross!=0){const float x=l,y=r;l=rcOwn*x+rcCross*y;r=rcCross*x+rcOwn*y;}
-          if(gb!=0){
-            bz0+=gb*(l-bz0);bz1+=gb*(r-bz1);bz2+=gb*((l+r)*.70710678f-bz2);
-            l+=bz2-bz0;r+=bz2-bz1;
+        if(m==micTube){
+          const float gt=static_cast<float>(roomTop[m]);
+          float tz0=path.roomTopState[m][0];
+          for(int s=0;s<frames;++s){
+            const float l0=rp0[s]*rLvl,r0=rp1[s]*rLvl;
+            float l=(l0+r0)*.70710678f;
+            if(gt!=0){tz0+=gt*(l-tz0);l=tz0;}
+            roomL[s]=l;
           }
-          if(gt!=0){tz0+=gt*(l-tz0);tz1+=gt*(r-tz1);l=tz0;r=tz1;}
-          roomL[s]=l;roomR[s]=r;
+          if(gt!=0)path.roomTopState[m][0]=tz0;
+        }else{
+          const float rcCross=roomCross[m],rcOwn=roomOwn[m],gb=roomBond[m],gt=static_cast<float>(roomTop[m]);
+          float bz0=path.roomBondState[m][0],bz1=path.roomBondState[m][1],bz2=path.roomBondState[m][2];
+          float tz0=path.roomTopState[m][0],tz1=path.roomTopState[m][1];
+          for(int s=0;s<frames;++s){
+            float l=rp0[s]*rLvl,r=rp1[s]*rLvl;
+            if(rcCross!=0){const float x=l,y=r;l=rcOwn*x+rcCross*y;r=rcCross*x+rcOwn*y;}
+            if(gb!=0){
+              bz0+=gb*(l-bz0);bz1+=gb*(r-bz1);bz2+=gb*((l+r)*.70710678f-bz2);
+              l+=bz2-bz0;r+=bz2-bz1;
+            }
+            if(gt!=0){tz0+=gt*(l-tz0);tz1+=gt*(r-tz1);l=tz0;r=tz1;}
+            roomL[s]=l;roomR[s]=r;
+          }
+          if(gb!=0){path.roomBondState[m][0]=bz0;path.roomBondState[m][1]=bz1;path.roomBondState[m][2]=bz2;}
+          if(gt!=0){path.roomTopState[m][0]=tz0;path.roomTopState[m][1]=tz1;}
         }
-        if(gb!=0){path.roomBondState[m][0]=bz0;path.roomBondState[m][1]=bz1;path.roomBondState[m][2]=bz2;}
-        if(gt!=0){path.roomTopState[m][0]=tz0;path.roomTopState[m][1]=tz1;}
       }
       const float* o0=o[c0Idx];
       const float* o1=o[c1Idx];
       float* eh0=earlyHistory[c0Idx];
       float* eh1=earlyHistory[c1Idx];
       float earlyCh[2][chunk]{};
+      const int chs=m==micTube?1:2;
       if(doEarly){
-        const int chs=m==micTube?1:2;
-        const bool blendSides=m!=micTube&&m!=micXY;
-        const int* wh0=earlyWholeCache[c0Idx],*wh1=earlyWholeCache[c1Idx];
-        const float* pt0=earlyPartCache[c0Idx],*pt1=earlyPartCache[c1Idx];
-        const float* wg0=earlyGainCache[c0Idx],*wg1=earlyGainCache[c1Idx];
-        const float eCross=static_cast<float>(roomDesign.earlyCrossNow);
-        const auto accumEarlyWall=[&](float (&sum)[chunk],const float* eh,int wh,float pt,float wg) noexcept {
-          if(wg==0.f)return;
-          const int r0=(roomDesign.earlyAt-wh)&earlyMask;
-          const int r1=(roomDesign.earlyAt-wh-1)&earlyMask;
-          const Four vPt=Four::all(pt),vWg=Four::all(wg);
-          if(frames==chunk&&r1+chunk+1<=earlySize&&r0==r1+1){
-            for(int s=0;s<chunk;s+=4){
-              const Four a=Four::at(eh+r0+s),b=Four::at(eh+r1+s);
-              const Four tap=Four::mulAdd(a,vPt,b-a);
-              Four::mulAdd(Four::at(sum+s),vWg,tap).to(sum+s);
-            }
-          }else{
-            float tmp[chunk+1];
-            const int first=std::min(frames+1,earlySize-r1);
-            std::copy_n(eh+r1,first,tmp);
-            if(first<frames+1)std::copy_n(eh,frames+1-first,tmp+first);
-            int s=0;
-            for(;s+4<=frames;s+=4){
-              const Four b=Four::at(tmp+s),a=Four::at(tmp+s+1);
-              const Four tap=Four::mulAdd(a,vPt,b-a);
-              Four::mulAdd(Four::at(sum+s),vWg,tap).to(sum+s);
-            }
-            for(;s<frames;++s){
-              const float b=tmp[s],a=tmp[s+1];
-              sum[s]+=wg*(a+(b-a)*pt);
-            }
-          }
-        };
-        const auto accumEarlyWallBlend=[&](float (&sum)[chunk],const float* ehSelf,const float* ehOther,int wh,float pt,float wg,float cross) noexcept {
-          if(wg==0.f)return;
-          const int r0=(roomDesign.earlyAt-wh)&earlyMask;
-          const int r1=(roomDesign.earlyAt-wh-1)&earlyMask;
-          const float oneMinusCross=1.f-cross;
-          const Four vPt=Four::all(pt),vWg=Four::all(wg),vCross=Four::all(cross),vOneMinusCross=Four::all(oneMinusCross);
-          if(frames==chunk&&r1+chunk+1<=earlySize&&r0==r1+1){
-            for(int s=0;s<chunk;s+=4){
-              const Four a0=Four::at(ehSelf+r0+s),b0=Four::at(ehSelf+r1+s);
-              const Four a1=Four::at(ehOther+r0+s),b1=Four::at(ehOther+r1+s);
-              const Four tap0=Four::mulAdd(a0,vPt,b0-a0);
-              const Four tap1=Four::mulAdd(a1,vPt,b1-a1);
-              const Four tap=Four::mulAdd(vCross*tap1,vOneMinusCross,tap0);
-              Four::mulAdd(Four::at(sum+s),vWg,tap).to(sum+s);
-            }
-          }else{
-            float tmp0[chunk+1],tmp1[chunk+1];
-            const int first=std::min(frames+1,earlySize-r1);
-            std::copy_n(ehSelf+r1,first,tmp0);
-            if(first<frames+1)std::copy_n(ehSelf,frames+1-first,tmp0+first);
-            std::copy_n(ehOther+r1,first,tmp1);
-            if(first<frames+1)std::copy_n(ehOther,frames+1-first,tmp1+first);
-            int s=0;
-            for(;s+4<=frames;s+=4){
-              const Four b0=Four::at(tmp0+s),a0=Four::at(tmp0+s+1);
-              const Four b1=Four::at(tmp1+s),a1=Four::at(tmp1+s+1);
-              const Four tap0=Four::mulAdd(a0,vPt,b0-a0);
-              const Four tap1=Four::mulAdd(a1,vPt,b1-a1);
-              const Four tap=Four::mulAdd(vCross*tap1,vOneMinusCross,tap0);
-              Four::mulAdd(Four::at(sum+s),vWg,tap).to(sum+s);
-            }
-            for(;s<frames;++s){
-              const float b0=tmp0[s],a0=tmp0[s+1];
-              const float b1=tmp1[s],a1=tmp1[s+1];
-              const float tap0=a0+(b0-a0)*pt;
-              const float tap1=a1+(b1-a1)*pt;
-              const float tap=oneMinusCross*tap0+cross*tap1;
-              sum[s]+=wg*tap;
-            }
-          }
-        };
         float sum0[chunk]{},sum1[chunk]{};
         const int splitWh=earlySize-frames;
-        const auto runWallSet=[&](bool longPass) noexcept {
-          for(int w=0;w<earlyWalls;++w){
-            const float wg=wg0[w];const int wh=wh0[w];
-            if(wg!=0.f&&((wh>=splitWh)==longPass)){
-              const float pt=pt0[w];
-              const float cross=(blendSides&&(w==2||w==3||(w>=6&&w<=11)))?(w>=6?static_cast<float>(invPhi2):eCross):0.f;
-              if(cross!=0.f)accumEarlyWallBlend(sum0,eh0,eh1,wh,pt,wg,cross);
-              else accumEarlyWall(sum0,eh0,wh,pt,wg);
-            }
-          }
-          if(chs==2){
-            for(int w=0;w<earlyWalls;++w){
-              const float wg=wg1[w];const int wh=wh1[w];
-              if(wg!=0.f&&((wh>=splitWh)==longPass)){
-                const float pt=pt1[w];
-                const float cross=(blendSides&&(w==2||w==3||(w>=6&&w<=11)))?(w>=6?static_cast<float>(invPhi2):eCross):0.f;
-                if(cross!=0.f)accumEarlyWallBlend(sum1,eh1,eh0,wh,pt,wg,cross);
-                else accumEarlyWall(sum1,eh1,wh,pt,wg);
-              }
-            }
-          }
-        };
-        runWallSet(true);
-        std::copy_n(o0,eFirst,eh0+e0);if(eFirst<frames)std::copy_n(o0+eFirst,frames-eFirst,eh0);
-        std::copy_n(o1,eFirst,eh1+e0);if(eFirst<frames)std::copy_n(o1+eFirst,frames-eFirst,eh1);
-        runWallSet(false);
+        const bool needTwoPass=earlyMaxWhole[c0Idx]>=splitWh||(chs==2&&earlyMaxWhole[c1Idx]>=splitWh);
+        if(!needTwoPass){
+          writeEarlyRing(eh0,e0,frames,o0);
+          if(chs==2)writeEarlyRing(eh1,e0,frames,o1);
+          accumEarlyChannel(sum0,eh0,eh1,c0Idx,frames,roomDesign.earlyAt,false,false);
+          if(chs==2)accumEarlyChannel(sum1,eh1,eh0,c1Idx,frames,roomDesign.earlyAt,false,false);
+        }else{
+          accumEarlyChannel(sum0,eh0,eh1,c0Idx,frames,roomDesign.earlyAt,true,true);
+          if(chs==2)accumEarlyChannel(sum1,eh1,eh0,c1Idx,frames,roomDesign.earlyAt,true,true);
+          writeEarlyRing(eh0,e0,frames,o0);
+          if(chs==2)writeEarlyRing(eh1,e0,frames,o1);
+          accumEarlyChannel(sum0,eh0,eh1,c0Idx,frames,roomDesign.earlyAt,true,false);
+          if(chs==2)accumEarlyChannel(sum1,eh1,eh0,c1Idx,frames,roomDesign.earlyAt,true,false);
+        }
         const float eb0=roomDesign.earlyB0,eb1=roomDesign.earlyB1,ea1=roomDesign.earlyA1;
         float shIn0=path.earlyShelfIn[c0Idx],shSt0=path.earlyShelfState[c0Idx];
         const int edDelay0=roomDesign.earlyDiffDelay[0],edMask=earlyDiffSize-1;
@@ -6485,24 +6548,42 @@ struct Piano::Impl {
           path.earlyShelfIn[c1Idx]=shIn1;path.earlyShelfState[c1Idx]=shSt1;
         }
       }else{
-        std::copy_n(o0,eFirst,eh0+e0);if(eFirst<frames)std::copy_n(o0+eFirst,frames-eFirst,eh0);
-        std::copy_n(o1,eFirst,eh1+e0);if(eFirst<frames)std::copy_n(o1+eFirst,frames-eFirst,eh1);
+        writeEarlyRing(eh0,e0,frames,o0);
+        if(chs==2)writeEarlyRing(eh1,e0,frames,o1);
         const int ed0=roomDesign.earlyDiffAt&(earlyDiffSize-1),edFirst=std::min(frames,earlyDiffSize-ed0);
         std::fill_n(path.earlyDiffBuf[c0Idx]+ed0,edFirst,0.f);
         if(edFirst<frames)std::fill_n(path.earlyDiffBuf[c0Idx],frames-edFirst,0.f);
-        std::fill_n(path.earlyDiffBuf[c1Idx]+ed0,edFirst,0.f);
-        if(edFirst<frames)std::fill_n(path.earlyDiffBuf[c1Idx],frames-edFirst,0.f);
         path.earlyShelfIn[c0Idx]=path.earlyShelfState[c0Idx]=0;
-        path.earlyShelfIn[c1Idx]=path.earlyShelfState[c1Idx]=0;
+        if(chs==2){
+          std::fill_n(path.earlyDiffBuf[c1Idx]+ed0,edFirst,0.f);
+          if(edFirst<frames)std::fill_n(path.earlyDiffBuf[c1Idx],frames-edFirst,0.f);
+          path.earlyShelfIn[c1Idx]=path.earlyShelfState[c1Idx]=0;
+        }
       }
       auto& c0=path.circuit[m][0];auto& c1=path.circuit[m][1];
       const float rShare=roomShare[m];
       if(left){
         const double lvl=levelNow[m];
-        for(int s=0;s<frames;++s){
-          const double a=c0.Process(o0[s]+earlyCh[0][s]+rShare*roomL[s]);
-          const double b=m==micTube?a:c1.Process(o1[s]+earlyCh[1][s]+rShare*roomR[s]);
-          sumL[s]+=lvl*a;sumR[s]+=lvl*b;
+        if(sharedStems&&sharedStems[m]){
+          const float sign=polarity[m];
+          float* m0=mics?mics[c0Idx]:nullptr;
+          float* m1=mics?mics[c1Idx]:nullptr;
+          for(int s=0;s<frames;++s){
+            const double a=c0.Process(o0[s]+earlyCh[0][s]+rShare*roomL[s]);
+            const double b=m==micTube?a:c1.Process(o1[s]+earlyCh[1][s]+rShare*roomR[s]);
+            sumL[s]+=lvl*a;sumR[s]+=lvl*b;
+            const float directL=static_cast<float>(a),directR=static_cast<float>(b);
+            if(floatMagBits(directL)>maxBusPressureBits||floatMagBits(directR)>maxBusPressureBits)stemExceeded=true;
+            localLoud=std::max(localLoud,std::max(fastAbsf(directL),fastAbsf(directR)));
+            if(m0)m0[s]=sign*directL;
+            if(m1)m1[s]=sign*directR;
+          }
+        }else{
+          for(int s=0;s<frames;++s){
+            const double a=c0.Process(o0[s]+earlyCh[0][s]+rShare*roomL[s]);
+            const double b=m==micTube?a:c1.Process(o1[s]+earlyCh[1][s]+rShare*roomR[s]);
+            sumL[s]+=lvl*a;sumR[s]+=lvl*b;
+          }
         }
       }else{
         const float sign=polarity[m];
@@ -6548,32 +6629,39 @@ struct Piano::Impl {
       // What each microphone heard directly, for its reflections off the
       // walls, which glide with the room's size.
       const int earlyMask=earlySize-1;
-      for(int c=2*firstMic;c<2*endMic;++c)earlyHistory[c][roomDesign.earlyAt&earlyMask]=heard[c/2]?o[c][s]:0.f;
+      const int ea=roomDesign.earlyAt&earlyMask;
+      for(int c=2*firstMic;c<2*endMic;++c){
+        const float v=heard[c/2]?o[c][s]:0.f;
+        earlyHistory[c][ea]=v;
+        if(ea<chunk+1)earlyHistory[c][ea+earlySize]=v;
+      }
       float early[2*micCount]{};
       if(controls.roomHeard){
-        const float ceilingShade=table->design.upright?1.f:static_cast<float>(mix(.35,1.,clamp(controls.lid,0.,1.)));
+        if(earlyCacheDirty)updateEarlyCache();
         const int edMask=earlyDiffSize-1,eda=roomDesign.earlyDiffAt&edMask;
-        const float eCross=static_cast<float>(roomDesign.earlyCrossNow),edGN=static_cast<float>(roomDesign.earlyDiffGNow);
+        const float edGN=static_cast<float>(roomDesign.earlyDiffGNow);
         for(int m=firstMic;m<endMic;++m)if(heard[m])for(int ch=0;ch<(m==micTube?1:2);++ch){const int c=2*m+ch;
-          const bool blendSides=m!=micTube&&m!=micXY;
           const int other=2*m+(1-ch);
-          float sum=0;
-          for(int w=0;w<earlyWalls;++w){
-            const bool isRoof=(w==4||w==5||w==8||w==9||w==12);
-            const float eg=static_cast<float>(earlyGain[c][w]);
-            const float g=isRoof?eg*ceilingShade:eg;
-            if(g==0.f)continue;
-            const float at=static_cast<float>(earlyDelay[c][w]);const int whole=static_cast<int>(at);const float part=at-whole;
-            const float a=earlyHistory[c][(roomDesign.earlyAt-whole)&earlyMask],b=earlyHistory[c][(roomDesign.earlyAt-whole-1)&earlyMask];
-            float tap=a+(b-a)*part;
-            if(blendSides&&(w==2||w==3||(w>=6&&w<=11))){
-              const float cross=w>=6?static_cast<float>(invPhi2):eCross;
-              if(cross!=0.f){
-                const float oa=earlyHistory[other][(roomDesign.earlyAt-whole)&earlyMask],ob=earlyHistory[other][(roomDesign.earlyAt-whole-1)&earlyMask];
-                tap=(1.f-cross)*tap+cross*(oa+(ob-oa)*part);
-              }
-            }
-            sum+=g*tap;}
+          const auto* taps=earlyTaps[c];
+          const int unblended=earlyUnblendedCount[c],total=earlyTapCount[c];
+          float sum=0.f;
+          for(int t=0;t<unblended;++t){
+            const auto& tp=taps[t];
+            const int r1=(roomDesign.earlyAt-tp.wh-1)&earlyMask;
+            const float* p0=earlyHistory[c]+r1;
+            sum=sum+tp.w0a*p0[1];
+            sum=sum+tp.w0b*p0[0];
+          }
+          for(int t=unblended;t<total;++t){
+            const auto& tp=taps[t];
+            const int r1=(roomDesign.earlyAt-tp.wh-1)&earlyMask;
+            const float* p0=earlyHistory[c]+r1;
+            const float* p1=earlyHistory[other]+r1;
+            sum=sum+tp.w0a*p0[1];
+            sum=sum+tp.w0b*p0[0];
+            sum=sum+tp.w1a*p1[1];
+            sum=sum+tp.w1b*p1[0];
+          }
           float y=roomDesign.earlyB0*sum+roomDesign.earlyB1*path.earlyShelfIn[c]-roomDesign.earlyA1*path.earlyShelfState[c];
           path.earlyShelfIn[c]=sum;path.earlyShelfState[c]=y;
           const float edG=ch==0?edGN:-edGN;
