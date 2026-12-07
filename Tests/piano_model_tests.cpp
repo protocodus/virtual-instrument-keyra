@@ -249,7 +249,7 @@ int main(){
   }
   {
     // Commit 24 invariants: shadow-padded line/lineBeside/lineStruck/airRing wraps
-    // (emit + zero-drain), transposed hfRing wraps, diverged stems sharing mixModalIn,
+    // (emit + zero-drain), transposed hfRing wraps, diverged stems sharing rimModalIn,
     // bass LF biquad pairs, mirrorReceiver wrap before divergence, and muted main faders.
     const auto renderMultiWrap=[&](int blockSize){
       constexpr int totalSamples=6600;
@@ -291,8 +291,8 @@ int main(){
     };
     const auto mw64=renderMultiWrap(64);
     check(mw64==renderMultiWrap(17),"Commit 24 diverged multi-mic ring wraps depend on host block size (17 vs 64)");
-    check(mw64==renderMultiWrap(7),"Commit 24 diverged multi-mic ring wraps depend on host block size (7 vs 31)");
-    check(mw64==renderMultiWrap(31),"Commit 24 diverged multi-mic ring wraps depend on host block size (31)");
+    check(mw64==renderMultiWrap(7),"Commit 24 diverged multi-mic ring wraps depend on host block size (7 vs 64)");
+    check(mw64==renderMultiWrap(31),"Commit 24 diverged multi-mic ring wraps depend on host block size (31 vs 64)");
     float mwMag=0.f;
     for(int c=0;c<2+2*keyra::model::micCount;++c)
       for(int i=5200;i<6600;++i){

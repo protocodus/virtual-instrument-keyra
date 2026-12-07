@@ -151,18 +151,6 @@ constexpr std::uint32_t maxVoiceForceBits=0x49742400u;  // 1.0e6f N (>50x fff pe
 constexpr std::uint32_t maxBusPressureBits=0x47c35000u; // 1.0e5f Pa (~194 dB SPL)
 // The width of felt on the string, metres (the keys' shape, below).
 double feltWidth(int key) noexcept {return mix(.008,.003,key/87.);}
-// The sum of a[k] b[k] in eight strands: summed in order, every add waits for
-// the one before it, which was most of what a sounding string cost.
-inline float dot(const float* a,const float* b,int n) noexcept {
-  Four low=Four::all(0),high=Four::all(0);int k=0;
-  for(;k+8<=n;k+=8){
-    low=Four::mulAdd(low,Four::at(a+k),Four::at(b+k));
-    high=Four::mulAdd(high,Four::at(a+k+4),Four::at(b+k+4));
-  }
-  float rest=0;
-  for(;k<n;++k)rest+=a[k]*b[k];
-  return ((low[0]+low[1])+(low[2]+low[3]))+((high[0]+high[1])+(high[2]+high[3]))+rest;
-}
 // Fast positive fractional power x^p via IEEE-754 decomposition + Chebyshev
 // minimax log2/exp2 (max relative error < 5e-9 for x > 1e-30, 0 < p < 4).
 inline double fastLog2Pos(double x) noexcept {
@@ -3465,109 +3453,136 @@ struct Piano::Impl {
     }
   }
   template<int strings>
-  static void runAcrossComplex1(const Voice& v,StringMotion& motion,int kEnd,float (*planeOut)[chunk],int frames) noexcept {
+  static void runAcrossComplex1(const Voice& v,StringMotion& motion,int kEnd,float* out,int frames) noexcept {
     if(kEnd<=0||frames<=0)return;
-    alignas(16) Four acc[strings][chunk]{};
-    float tailAcc[strings][chunk]{};
-    int k=0;
-#if defined(__aarch64__) || defined(_M_ARM64)
-    if constexpr(strings==2||strings==3){
-      for(;k+8<=kEnd;k+=8){
-        const Four br0=Four::at(v.bridge+k),br1=Four::at(v.bridge+k+4);
-        Four re0[strings],im0[strings],tr0[strings],ti0[strings];
-        Four re1[strings],im1[strings],tr1[strings],ti1[strings];
+    const bool hasAcc=(kEnd>=4);
+    alignas(16) Four acc[strings][chunk];
+    float tailAcc[strings][chunk];
+    const auto runEight=[&](auto firstTag,int kIdx) noexcept {
+      constexpr bool firstBlock=decltype(firstTag)::value;
+      const Four br0=Four::at(v.bridge+kIdx),br1=Four::at(v.bridge+kIdx+4);
+      Four re0[strings],im0[strings],tr0[strings],ti0[strings];
+      Four re1[strings],im1[strings],tr1[strings],ti1[strings];
+#if defined(__clang__)
+#pragma unroll
+#endif
+      for(int j=0;j<strings;++j){
+        const int at=planeStart[3+j]+kIdx;
+        re0[j]=Four::at(motion.re+at);im0[j]=Four::at(motion.im+at);
+        tr0[j]=Four::at(v.turnRe+at);ti0[j]=Four::at(v.turnIm+at);
+        re1[j]=Four::at(motion.re+at+4);im1[j]=Four::at(motion.im+at+4);
+        tr1[j]=Four::at(v.turnRe+at+4);ti1[j]=Four::at(v.turnIm+at+4);
+      }
+      for(int s=0;s<frames;++s){
 #if defined(__clang__)
 #pragma unroll
 #endif
         for(int j=0;j<strings;++j){
-          const int at=planeStart[3+j]+k;
-          re0[j]=Four::at(motion.re+at);im0[j]=Four::at(motion.im+at);
-          tr0[j]=Four::at(v.turnRe+at);ti0[j]=Four::at(v.turnIm+at);
-          re1[j]=Four::at(motion.re+at+4);im1[j]=Four::at(motion.im+at+4);
-          tr1[j]=Four::at(v.turnRe+at+4);ti1[j]=Four::at(v.turnIm+at+4);
-        }
-        for(int s=0;s<frames;++s){
-#if defined(__clang__)
-#pragma unroll
-#endif
-          for(int j=0;j<strings;++j){
-            acc[j][s]=Four::mulAdd(Four::mulAdd(acc[j][s],br0,im0[j]),br1,im1[j]);
-            const Four nr0=Four::mulSub(tr0[j]*re0[j],ti0[j],im0[j]),ni0=Four::mulAdd(tr0[j]*im0[j],ti0[j],re0[j]);
-            re0[j]=nr0;im0[j]=ni0;
-            const Four nr1=Four::mulSub(tr1[j]*re1[j],ti1[j],im1[j]),ni1=Four::mulAdd(tr1[j]*im1[j],ti1[j],re1[j]);
-            re1[j]=nr1;im1[j]=ni1;
-          }
-        }
-#if defined(__clang__)
-#pragma unroll
-#endif
-        for(int j=0;j<strings;++j){
-          const int at=planeStart[3+j]+k;
-          re0[j].to(motion.re+at);im0[j].to(motion.im+at);
-          re1[j].to(motion.re+at+4);im1[j].to(motion.im+at+4);
+          const Four a=firstBlock?(br0*im0[j]):Four::mulAdd(acc[j][s],br0,im0[j]);
+          acc[j][s]=Four::mulAdd(a,br1,im1[j]);
+          const Four nr0=Four::mulSub(tr0[j]*re0[j],ti0[j],im0[j]),ni0=Four::mulAdd(tr0[j]*im0[j],ti0[j],re0[j]);
+          re0[j]=nr0;im0[j]=ni0;
+          const Four nr1=Four::mulSub(tr1[j]*re1[j],ti1[j],im1[j]),ni1=Four::mulAdd(tr1[j]*im1[j],ti1[j],re1[j]);
+          re1[j]=nr1;im1[j]=ni1;
         }
       }
-    }
+#if defined(__clang__)
+#pragma unroll
 #endif
-    for(;k+4<=kEnd;k+=4){
-      const Four br=Four::at(v.bridge+k);
+      for(int j=0;j<strings;++j){
+        const int at=planeStart[3+j]+kIdx;
+        re0[j].to(motion.re+at);im0[j].to(motion.im+at);
+        re1[j].to(motion.re+at+4);im1[j].to(motion.im+at+4);
+      }
+    };
+    const auto runFour=[&](auto firstTag,int kIdx) noexcept {
+      constexpr bool firstBlock=decltype(firstTag)::value;
+      const Four br=Four::at(v.bridge+kIdx);
       Four re[strings],im[strings],tr[strings],ti[strings];
       for(int j=0;j<strings;++j){
-        const int at=planeStart[3+j]+k;
+        const int at=planeStart[3+j]+kIdx;
         re[j]=Four::at(motion.re+at);im[j]=Four::at(motion.im+at);
         tr[j]=Four::at(v.turnRe+at);ti[j]=Four::at(v.turnIm+at);
       }
       for(int s=0;s<frames;++s){
         for(int j=0;j<strings;++j){
-          acc[j][s]=Four::mulAdd(acc[j][s],br,im[j]);
+          acc[j][s]=firstBlock?(br*im[j]):Four::mulAdd(acc[j][s],br,im[j]);
           const Four nr=Four::mulSub(tr[j]*re[j],ti[j],im[j]),ni=Four::mulAdd(tr[j]*im[j],ti[j],re[j]);
           re[j]=nr;im[j]=ni;
         }
       }
       for(int j=0;j<strings;++j){
-        const int at=planeStart[3+j]+k;
+        const int at=planeStart[3+j]+kIdx;
         re[j].to(motion.re+at);im[j].to(motion.im+at);
       }
+    };
+    constexpr bool useEight=
+#if defined(__aarch64__) || defined(_M_ARM64)
+      (strings==2||strings==3);
+#else
+      false;
+#endif
+    int k=0;
+    if constexpr(useEight){
+      if(k+8<=kEnd){
+        runEight(std::true_type{},0);k=8;
+        for(;k+8<=kEnd;k+=8)runEight(std::false_type{},k);
+      }
     }
-    for(;k<kEnd;++k){
-      const float br=v.bridge[k];
-      float re[strings],im[strings],tr[strings],ti[strings];
-      for(int j=0;j<strings;++j){
-        const int at=planeStart[3+j]+k;
-        re[j]=motion.re[at];im[j]=motion.im[at];
-        tr[j]=v.turnRe[at];ti[j]=v.turnIm[at];
-      }
-      for(int s=0;s<frames;++s){
+    if(k+4<=kEnd){
+      if(k==0){runFour(std::true_type{},0);k=4;}
+      for(;k+4<=kEnd;k+=4)runFour(std::false_type{},k);
+    }
+    const bool hasTail=k<kEnd;
+    if(hasTail){
+      for(int j=0;j<strings;++j)std::fill_n(tailAcc[j],frames,0.f);
+      for(;k<kEnd;++k){
+        const float br=v.bridge[k];
+        float re[strings],im[strings],tr[strings],ti[strings];
         for(int j=0;j<strings;++j){
-          tailAcc[j][s]+=br*im[j];
-          const float nr=tr[j]*re[j]-ti[j]*im[j],ni=ti[j]*re[j]+tr[j]*im[j];
-          re[j]=nr;im[j]=ni;
+          const int at=planeStart[3+j]+k;
+          re[j]=motion.re[at];im[j]=motion.im[at];
+          tr[j]=v.turnRe[at];ti[j]=v.turnIm[at];
         }
-      }
-      for(int j=0;j<strings;++j){
-        const int at=planeStart[3+j]+k;
-        motion.re[at]=re[j];motion.im[at]=im[j];
+        for(int s=0;s<frames;++s){
+          for(int j=0;j<strings;++j){
+            tailAcc[j][s]+=br*im[j];
+            const float nr=tr[j]*re[j]-ti[j]*im[j],ni=ti[j]*re[j]+tr[j]*im[j];
+            re[j]=nr;im[j]=ni;
+          }
+        }
+        for(int j=0;j<strings;++j){
+          const int at=planeStart[3+j]+k;
+          motion.re[at]=re[j];motion.im[at]=im[j];
+        }
       }
     }
     for(int j=0;j<strings;++j){
-      for(int s=0;s<frames;++s)
-        planeOut[j][s]=((acc[j][s][0]+acc[j][s][1])+(acc[j][s][2]+acc[j][s][3]))+tailAcc[j][s];
+      const float g=v.u[3+j];
+      if(hasAcc&&hasTail)
+        for(int s=0;s<frames;++s)out[s]+=g*(((acc[j][s][0]+acc[j][s][1])+(acc[j][s][2]+acc[j][s][3]))+tailAcc[j][s]);
+      else if(hasAcc)
+        for(int s=0;s<frames;++s)out[s]+=g*((acc[j][s][0]+acc[j][s][1])+(acc[j][s][2]+acc[j][s][3]));
+      else if(hasTail)
+        for(int s=0;s<frames;++s)out[s]+=g*tailAcc[j][s];
     }
   }
   template<int size,bool hasLong,bool hasLongModes,bool bolt=false,bool forcing=false>
   static void runUnisonComplex2Impl(const Voice& v,StringMotion& motion,int kEnd,int longitudinal,[[maybe_unused]] const float (*forceIn)[chunk],float* out,int frames) noexcept {
-    if(kEnd<=0&&(!hasLong||longitudinal<=0)){std::fill_n(out,frames,0.f);return;}
+    if(kEnd<=0){std::fill_n(out,frames,0.f);return;}
+    const int longEnd=hasLong?std::min(kEnd,longitudinal):0;
+    const bool hasAcc=(kEnd>=4);
+    const bool hasTenVec=hasLong&&(longEnd>=4);
+    const bool hasLongTail=hasLong&&((longEnd&3)!=0);
+    const bool hasTenAcc=hasLong&&(hasLongModes||hasLongTail);
     alignas(16) Four acc[chunk],tenVec[chunk];
-    std::fill_n(acc,frames,Four::all(0));
     float tailAcc[chunk],tenAcc[chunk];
-    if constexpr(hasLong){
-      std::fill_n(tenVec,frames,Four::all(0));
-      std::fill_n(tenAcc,frames,0.f);
-    }
+    if constexpr(hasLong)if(hasLongTail)std::fill_n(tenAcc,frames,0.f);
     struct Empty{};
-    typename std::conditional<hasLongModes,float[chunk][maxKl],Empty>::type slopeBuf;
-    const auto runFourBlock=[&](auto longModeTag,int kIdx) noexcept {
+    alignas(16) typename std::conditional<hasLongModes,float[maxKl][chunk],Empty>::type slopeBuf;
+    const auto runFourBlock=[&](auto longModeTag,auto firstTag,int kIdx) noexcept {
       constexpr int longMode=decltype(longModeTag)::value; // 0: none, 1: partial (1..3), 2: full (4)
+      constexpr bool firstBlock=decltype(firstTag)::value;
       Four re[size],im[size],tr[size],ti[size];
 #if defined(__clang__)
 #pragma unroll
@@ -3592,24 +3607,33 @@ struct Piano::Impl {
           bCi[j]=Four::at(v.boltCouplingIm[j-1]+kIdx);
         }
       }
-      [[maybe_unused]] const int longLim=longMode==1?(longitudinal-kIdx):0;
+      [[maybe_unused]] const int longLim=longMode==1?(longEnd-kIdx):0;
       [[maybe_unused]] const Four tenW=(longMode!=0)?Four::at(v.tension+kIdx):Four::all(0);
       [[maybe_unused]] const Four slpW=(hasLongModes&&longMode!=0)?Four::at(v.slope+kIdx):Four::all(0);
       for(int s=0;s<frames;++s){
         if constexpr(longMode!=0){
-          if constexpr(longMode==2)tenVec[s]=Four::mulAdd(tenVec[s],tenW,Four::mulSub(re[0]*re[0],im[0],im[0]));
-          else{
+          if constexpr(longMode==2){
+            const Four d=Four::mulSub(re[0]*re[0],im[0],im[0]);
+            tenVec[s]=firstBlock?(tenW*d):Four::mulAdd(tenVec[s],tenW,d);
+          }else{
             const Four st=tenW*Four::mulSub(re[0]*re[0],im[0],im[0]);
             for(int l=0;l<longLim;++l)tenAcc[s]+=st[l];
           }
-          if constexpr(hasLongModes)(slpW*im[0]).to(slopeBuf[s]+kIdx);
+          if constexpr(hasLongModes){
+            const Four sl=slpW*im[0];
+            if constexpr(longMode==2){
+              slopeBuf[kIdx][s]=sl[0];slopeBuf[kIdx+1][s]=sl[1];slopeBuf[kIdx+2][s]=sl[2];slopeBuf[kIdx+3][s]=sl[3];
+            }else{
+              for(int l=0;l<longLim;++l)slopeBuf[kIdx+l][s]=sl[l];
+            }
+          }
         }
         Four sumRe=re[0],sumIm=im[0];
 #if defined(__clang__)
 #pragma unroll
 #endif
         for(int j=1;j<size;++j){sumRe+=re[j];sumIm+=im[j];}
-        acc[s]=Four::mulAdd(acc[s],br,sumIm);
+        acc[s]=firstBlock?(br*sumIm):Four::mulAdd(acc[s],br,sumIm);
         if constexpr(bolt&&size>1){
 #if defined(__clang__)
 #pragma unroll
@@ -3663,7 +3687,7 @@ struct Piano::Impl {
       for(int s=0;s<frames;++s){
         if constexpr(doTen){
           tenAcc[s]+=tenW*(re[0]*re[0]-im[0]*im[0]);
-          if constexpr(hasLongModes)slopeBuf[s][kIdx]=slpW*im[0];
+          if constexpr(hasLongModes)slopeBuf[kIdx][s]=slpW*im[0];
         }
         float sumRe=re[0],sumIm=im[0];
         for(int j=1;j<size;++j){sumRe+=re[j];sumIm+=im[j];}
@@ -3692,8 +3716,10 @@ struct Piano::Impl {
       }
     };
 #if defined(__aarch64__) || defined(_M_ARM64)
-    const auto runEightBlock=[&](auto longModeTag,int kIdx) noexcept {
+    const auto runEightBlock=[&](auto longModeTag,auto firstTag,int kIdx) noexcept {
       constexpr int longMode=decltype(longModeTag)::value; // 0: none, 2: full (8)
+      constexpr bool firstBlock=decltype(firstTag)::value;
+      constexpr bool hoistCoeffs=(size==2);
       Four re0[size],im0[size],tr0[size],ti0[size];
       Four re1[size],im1[size],tr1[size],ti1[size];
 #if defined(__clang__)
@@ -3706,33 +3732,67 @@ struct Piano::Impl {
         re1[j]=Four::at(motion.re+at+4);im1[j]=Four::at(motion.im+at+4);
         tr1[j]=Four::at(v.turnRe+at+4);ti1[j]=Four::at(v.turnIm+at+4);
       }
-      const auto stepHalf=[&](Four (&re)[size],Four (&im)[size],const Four (&tr)[size],const Four (&ti)[size],int hk,int s) noexcept {
+      [[maybe_unused]] const Four hBr0=hoistCoeffs?Four::at(v.bridge+kIdx):Four::all(0.f);
+      [[maybe_unused]] const Four hBr1=hoistCoeffs?Four::at(v.bridge+kIdx+4):Four::all(0.f);
+      [[maybe_unused]] const Four hCr0=hoistCoeffs?Four::at(v.couplingRe+kIdx):Four::all(0.f);
+      [[maybe_unused]] const Four hCi0=hoistCoeffs?Four::at(v.couplingIm+kIdx):Four::all(0.f);
+      [[maybe_unused]] const Four hCr1=hoistCoeffs?Four::at(v.couplingRe+kIdx+4):Four::all(0.f);
+      [[maybe_unused]] const Four hCi1=hoistCoeffs?Four::at(v.couplingIm+kIdx+4):Four::all(0.f);
+      [[maybe_unused]] const Four hTen0=(hoistCoeffs&&longMode==2)?Four::at(v.tension+kIdx):Four::all(0.f);
+      [[maybe_unused]] const Four hTen1=(hoistCoeffs&&longMode==2)?Four::at(v.tension+kIdx+4):Four::all(0.f);
+      [[maybe_unused]] const Four hSlp0=(hoistCoeffs&&hasLongModes&&longMode==2)?Four::at(v.slope+kIdx):Four::all(0.f);
+      [[maybe_unused]] const Four hSlp1=(hoistCoeffs&&hasLongModes&&longMode==2)?Four::at(v.slope+kIdx+4):Four::all(0.f);
+      [[maybe_unused]] const Four hDrv0=(hoistCoeffs&&forcing)?Four::at(v.drive+kIdx):Four::all(0.f);
+      [[maybe_unused]] const Four hDrv1=(hoistCoeffs&&forcing)?Four::at(v.drive+kIdx+4):Four::all(0.f);
+      for(int s=0;s<frames;++s){
         if constexpr(longMode==2){
-          tenVec[s]=Four::mulAdd(tenVec[s],Four::at(v.tension+hk),Four::mulSub(re[0]*re[0],im[0],im[0]));
-          if constexpr(hasLongModes)(Four::at(v.slope+hk)*im[0]).to(slopeBuf[s]+hk);
+          const Four ten0=hoistCoeffs?hTen0:Four::at(v.tension+kIdx);
+          const Four ten1=hoistCoeffs?hTen1:Four::at(v.tension+kIdx+4);
+          const Four d0=Four::mulSub(re0[0]*re0[0],im0[0],im0[0]);
+          const Four d1=Four::mulSub(re1[0]*re1[0],im1[0],im1[0]);
+          const Four tBase=firstBlock?(ten0*d0):Four::mulAdd(tenVec[s],ten0,d0);
+          tenVec[s]=Four::mulAdd(tBase,ten1,d1);
+          if constexpr(hasLongModes){
+            const Four sl0=(hoistCoeffs?hSlp0:Four::at(v.slope+kIdx))*im0[0];
+            const Four sl1=(hoistCoeffs?hSlp1:Four::at(v.slope+kIdx+4))*im1[0];
+            slopeBuf[kIdx][s]=sl0[0];slopeBuf[kIdx+1][s]=sl0[1];slopeBuf[kIdx+2][s]=sl0[2];slopeBuf[kIdx+3][s]=sl0[3];
+            slopeBuf[kIdx+4][s]=sl1[0];slopeBuf[kIdx+5][s]=sl1[1];slopeBuf[kIdx+6][s]=sl1[2];slopeBuf[kIdx+7][s]=sl1[3];
+          }
         }
-        Four sumRe=re[0],sumIm=im[0];
+        Four sumRe0=re0[0],sumIm0=im0[0];
+        Four sumRe1=re1[0],sumIm1=im1[0];
 #if defined(__clang__)
 #pragma unroll
 #endif
-        for(int j=1;j<size;++j){sumRe+=re[j];sumIm+=im[j];}
-        acc[s]=Four::mulAdd(acc[s],Four::at(v.bridge+hk),sumIm);
-        const Four cr=Four::at(v.couplingRe+hk),ci=Four::at(v.couplingIm+hk);
-        const Four bRe=Four::mulSub(cr*sumRe,ci,sumIm),bIm=Four::mulAdd(cr*sumIm,ci,sumRe);
-        [[maybe_unused]] const Four drv=forcing?Four::at(v.drive+hk):Four::all(0.f);
+        for(int j=1;j<size;++j){sumRe0+=re0[j];sumIm0+=im0[j];sumRe1+=re1[j];sumIm1+=im1[j];}
+        const Four br0=hoistCoeffs?hBr0:Four::at(v.bridge+kIdx);
+        const Four br1=hoistCoeffs?hBr1:Four::at(v.bridge+kIdx+4);
+        const Four aBase=firstBlock?(br0*sumIm0):Four::mulAdd(acc[s],br0,sumIm0);
+        acc[s]=Four::mulAdd(aBase,br1,sumIm1);
+        const Four cr0=hoistCoeffs?hCr0:Four::at(v.couplingRe+kIdx),ci0=hoistCoeffs?hCi0:Four::at(v.couplingIm+kIdx);
+        const Four bRe0=Four::mulSub(cr0*sumRe0,ci0,sumIm0),bIm0=Four::mulAdd(cr0*sumIm0,ci0,sumRe0);
+        [[maybe_unused]] const Four drv0=forcing?(hoistCoeffs?hDrv0:Four::at(v.drive+kIdx)):Four::all(0.f);
 #if defined(__clang__)
 #pragma unroll
 #endif
         for(int j=0;j<size;++j){
-          Four nr=Four::mulSub(tr[j]*re[j],ti[j],im[j])-bRe;
-          if constexpr(forcing)nr=Four::mulAdd(nr,drv,Four::all(forceIn[j][s]));
-          const Four ni=Four::mulAdd(tr[j]*im[j],ti[j],re[j])-bIm;
-          re[j]=nr;im[j]=ni;
+          Four nr=Four::mulSub(tr0[j]*re0[j],ti0[j],im0[j])-bRe0;
+          if constexpr(forcing)nr=Four::mulAdd(nr,drv0,Four::all(forceIn[j][s]));
+          const Four ni=Four::mulAdd(tr0[j]*im0[j],ti0[j],re0[j])-bIm0;
+          re0[j]=nr;im0[j]=ni;
         }
-      };
-      for(int s=0;s<frames;++s){
-        stepHalf(re0,im0,tr0,ti0,kIdx,s);
-        stepHalf(re1,im1,tr1,ti1,kIdx+4,s);
+        const Four cr1=hoistCoeffs?hCr1:Four::at(v.couplingRe+kIdx+4),ci1=hoistCoeffs?hCi1:Four::at(v.couplingIm+kIdx+4);
+        const Four bRe1=Four::mulSub(cr1*sumRe1,ci1,sumIm1),bIm1=Four::mulAdd(cr1*sumIm1,ci1,sumRe1);
+        [[maybe_unused]] const Four drv1=forcing?(hoistCoeffs?hDrv1:Four::at(v.drive+kIdx+4)):Four::all(0.f);
+#if defined(__clang__)
+#pragma unroll
+#endif
+        for(int j=0;j<size;++j){
+          Four nr=Four::mulSub(tr1[j]*re1[j],ti1[j],im1[j])-bRe1;
+          if constexpr(forcing)nr=Four::mulAdd(nr,drv1,Four::all(forceIn[j][s]));
+          const Four ni=Four::mulAdd(tr1[j]*im1[j],ti1[j],re1[j])-bIm1;
+          re1[j]=nr;im1[j]=ni;
+        }
       }
 #if defined(__clang__)
 #pragma unroll
@@ -3744,21 +3804,56 @@ struct Piano::Impl {
       }
     };
 #endif
-    const int longEnd=hasLong?std::min(kEnd,longitudinal):0;
+    constexpr bool useEight=
+#if defined(__aarch64__) || defined(_M_ARM64)
+      !bolt&&(size==2||size==3);
+#else
+      false;
+#endif
     int k=0;
     if constexpr(hasLong){
 #if defined(__aarch64__) || defined(_M_ARM64)
-      if constexpr(!bolt&&(size==2||size==3))
-        for(;k+8<=longEnd;k+=8)runEightBlock(std::integral_constant<int,2>{},k);
+      if constexpr(useEight){
+        if(k+8<=longEnd){
+          runEightBlock(std::integral_constant<int,2>{},std::true_type{},k);k+=8;
+          for(;k+8<=longEnd;k+=8)runEightBlock(std::integral_constant<int,2>{},std::false_type{},k);
+        }
+      }
 #endif
-      for(;k+4<=longEnd;k+=4)runFourBlock(std::integral_constant<int,2>{},k);
-      if(k+4<=kEnd&&k<longitudinal){runFourBlock(std::integral_constant<int,1>{},k);k+=4;}
+      if(k+4<=longEnd){
+        if constexpr(!useEight){
+          if(k==0){runFourBlock(std::integral_constant<int,2>{},std::true_type{},k);k+=4;}
+        }else if(k==0){
+          std::fill_n(acc,frames,Four::all(0.f));
+          std::fill_n(tenVec,frames,Four::all(0.f));
+        }
+        for(;k+4<=longEnd;k+=4)runFourBlock(std::integral_constant<int,2>{},std::false_type{},k);
+      }
+      if(k+4<=kEnd&&k<longEnd){
+        if(k==0)std::fill_n(acc,frames,Four::all(0.f));
+        runFourBlock(std::integral_constant<int,1>{},std::false_type{},k);k+=4;
+      }
     }
 #if defined(__aarch64__) || defined(_M_ARM64)
-    if constexpr(!bolt&&(size==2||size==3))
-      for(;k+8<=kEnd;k+=8)runEightBlock(std::integral_constant<int,0>{},k);
+    if constexpr(useEight){
+      if(k+8<=kEnd){
+        if constexpr(!hasLong){
+          if(k==0){runEightBlock(std::integral_constant<int,0>{},std::true_type{},k);k+=8;}
+        }else if(k==0){
+          std::fill_n(acc,frames,Four::all(0.f));
+        }
+        for(;k+8<=kEnd;k+=8)runEightBlock(std::integral_constant<int,0>{},std::false_type{},k);
+      }
+    }
 #endif
-    for(;k+4<=kEnd;k+=4)runFourBlock(std::integral_constant<int,0>{},k);
+    if(k+4<=kEnd){
+      if constexpr(!hasLong&&!useEight){
+        if(k==0){runFourBlock(std::integral_constant<int,0>{},std::true_type{},k);k+=4;}
+      }else if(k==0){
+        std::fill_n(acc,frames,Four::all(0.f));
+      }
+      for(;k+4<=kEnd;k+=4)runFourBlock(std::integral_constant<int,0>{},std::false_type{},k);
+    }
     const bool hasTail=k<kEnd;
     if(hasTail){
       std::fill_n(tailAcc,frames,0.f);
@@ -3771,31 +3866,65 @@ struct Piano::Impl {
         float y1=motion.longY1[m-1],y2=motion.longY2[m-1];
         const float a1=v.longA1[m-1],a2=v.longA2[m-1],gain=v.longGain[m-1];
         const float signForce=(m&1)?longForce:-longForce;
-        const int len=longitudinal-m;
-        const int jLo=std::max(0,m-1-longitudinal),jHi=std::min(m-2,longitudinal-1);
-        for(int s=0;s<frames;++s){
-          const float* sl=slopeBuf[s];
-          float a=len>0?.5f*dot(sl,sl+m,len):0.f;
-          for(int j=jLo;j<=jHi;++j)a+=.25f*sl[j]*sl[m-2-j];
-          const float y=a1*y1+a2*y2+gain*a;
-          y2=y1;y1=y;
-          tenAcc[s]+=signForce*(y-a);
+        const int len=longEnd-m;
+        const int jLo=std::max(0,m-1-longEnd),jHi=std::min(m-2,longEnd-1);
+        const int jMid=(m-2)/2;
+        const bool hasMid=((m&1)==0)&&(jLo<=jMid)&&(jMid<=jHi);
+        float aBuf[chunk];
+        int s=0;
+        for(;s+4<=frames;s+=4){
+          Four halfSum=Four::all(0.f);
+          for(int j=0;j<len;++j)
+            halfSum=Four::mulAdd(halfSum,Four::at(slopeBuf[j]+s),Four::at(slopeBuf[j+m]+s));
+          for(int j=jLo;j<m-2-j;++j)
+            halfSum=Four::mulAdd(halfSum,Four::at(slopeBuf[j]+s),Four::at(slopeBuf[m-2-j]+s));
+          Four a4=Four::all(.5f)*halfSum;
+          if(hasMid){
+            const Four mid=Four::at(slopeBuf[jMid]+s);
+            a4=Four::mulAdd(a4,Four::all(.25f),mid*mid);
+          }
+          a4.to(aBuf+s);
+        }
+        for(;s<frames;++s){
+          float halfSum=0.f;
+          for(int j=0;j<len;++j)halfSum+=slopeBuf[j][s]*slopeBuf[j+m][s];
+          for(int j=jLo;j<m-2-j;++j)halfSum+=slopeBuf[j][s]*slopeBuf[m-2-j][s];
+          float a=.5f*halfSum;
+          if(hasMid){const float mid=slopeBuf[jMid][s];a+=.25f*(mid*mid);}
+          aBuf[s]=a;
+        }
+        const bool overwriteTen=(m==1&&!hasLongTail);
+        if(overwriteTen){
+          for(int t=0;t<frames;++t){
+            const float a=aBuf[t];
+            const float y=a1*y1+a2*y2+gain*a;
+            y2=y1;y1=y;
+            tenAcc[t]=signForce*(y-a);
+          }
+        }else{
+          for(int t=0;t<frames;++t){
+            const float a=aBuf[t];
+            const float y=a1*y1+a2*y2+gain*a;
+            y2=y1;y1=y;
+            tenAcc[t]+=signForce*(y-a);
+          }
         }
         motion.longY1[m-1]=y1;motion.longY2[m-1]=y2;
       }
     }
-    if(hasTail){
-      if constexpr(hasLong)for(int s=0;s<frames;++s)
-        out[s]=(((acc[s][0]+acc[s][1])+(acc[s][2]+acc[s][3]))+tailAcc[s])
-               +v.longScale*(((tenVec[s][0]+tenVec[s][1])+(tenVec[s][2]+tenVec[s][3]))+tenAcc[s]);
-      else for(int s=0;s<frames;++s)
-        out[s]=((acc[s][0]+acc[s][1])+(acc[s][2]+acc[s][3]))+tailAcc[s];
-    }else{
-      if constexpr(hasLong)for(int s=0;s<frames;++s)
-        out[s]=((acc[s][0]+acc[s][1])+(acc[s][2]+acc[s][3]))
-               +v.longScale*(((tenVec[s][0]+tenVec[s][1])+(tenVec[s][2]+tenVec[s][3]))+tenAcc[s]);
-      else for(int s=0;s<frames;++s)
-        out[s]=(acc[s][0]+acc[s][1])+(acc[s][2]+acc[s][3]);
+    if(hasAcc&&hasTail)
+      for(int s=0;s<frames;++s)out[s]=((acc[s][0]+acc[s][1])+(acc[s][2]+acc[s][3]))+tailAcc[s];
+    else if(hasAcc)
+      for(int s=0;s<frames;++s)out[s]=(acc[s][0]+acc[s][1])+(acc[s][2]+acc[s][3]);
+    else
+      for(int s=0;s<frames;++s)out[s]=tailAcc[s];
+    if constexpr(hasLong){
+      if(hasTenVec&&hasTenAcc)
+        for(int s=0;s<frames;++s)out[s]+=v.longScale*(((tenVec[s][0]+tenVec[s][1])+(tenVec[s][2]+tenVec[s][3]))+tenAcc[s]);
+      else if(hasTenVec)
+        for(int s=0;s<frames;++s)out[s]+=v.longScale*((tenVec[s][0]+tenVec[s][1])+(tenVec[s][2]+tenVec[s][3]));
+      else if(hasTenAcc)
+        for(int s=0;s<frames;++s)out[s]+=v.longScale*tenAcc[s];
     }
   }
   template<int size,bool forcing=false>
@@ -3824,19 +3953,9 @@ struct Piano::Impl {
         runComplex1<true>(v,motion,0,cplxEnd,start0,1.f,nullptr,out,frames);
         runTwoPole(v,motion,0,start0,n,1.f,out,frames);
         if constexpr(strings>1){
-          if(startA>0){
-            float acrossSum[strings][chunk]{};
-            runAcrossComplex1<strings>(v,motion,startA,acrossSum,frames);
-            for(int j=0;j<strings;++j){
-              const int plane=3+j;
-              const float g=v.u[plane];
-              for(int s=0;s<frames;++s)out[s]+=g*acrossSum[j][s];
-              runTwoPole(v,motion,planeStart[plane],startA,across,g,out,frames);
-            }
-          }else{
-            for(int plane=3;plane<3+strings;++plane)
-              runTwoPole(v,motion,planeStart[plane],0,across,v.u[plane],out,frames);
-          }
+          if(startA>0)runAcrossComplex1<strings>(v,motion,startA,out,frames);
+          for(int plane=3;plane<3+strings;++plane)
+            runTwoPole(v,motion,planeStart[plane],startA,across,v.u[plane],out,frames);
         }else{
           runComplex1<false>(v,motion,planeStart[3],0,startA,v.u[3],nullptr,out,frames);
           runTwoPole(v,motion,planeStart[3],startA,across,v.u[3],out,frames);
@@ -3849,14 +3968,7 @@ struct Piano::Impl {
     runUnisonComplex2<size,forcing>(v,motion,cplxEnd,longitudinal,forceIn,out,frames);
     runComplex1<true,forcing>(v,motion,0,cplxEnd,n,1.f,forcing?forceIn[3]:nullptr,out,frames);
     if constexpr(!forcing&&strings>1){
-      if(across>0){
-        float acrossSum[strings][chunk]{};
-        runAcrossComplex1<strings>(v,motion,across,acrossSum,frames);
-        for(int j=0;j<strings;++j){
-          const float g=v.u[3+j];
-          for(int s=0;s<frames;++s)out[s]+=g*acrossSum[j][s];
-        }
-      }
+      if(across>0)runAcrossComplex1<strings>(v,motion,across,out,frames);
     }else{
       for(int plane=3;plane<3+strings;++plane)
         runComplex1<false,forcing>(v,motion,planeStart[plane],0,across,v.u[plane],forcing?forceIn[plane-3]:nullptr,out,frames);
@@ -5099,18 +5211,34 @@ struct Piano::Impl {
         const float lpG=bloomLpG,att=bloomAtt,rel=bloomRel,bG=bloomBandG,hpG=bloomHpG;
         const float invDrive=1.f/18.f,invEnv=1.f/10.f,gain=.50f*w;
         float lpS=v.bloomLp,env=v.bloomEnv,xbS=v.bloomBandLp,hpS=v.bloomHpState;
+        float envBuf[chunk],xbBuf[chunk];
         for(int s=0;s<frames;++s){
           const float x=each[s];
           const float v1=(x-lpS)*lpG,lp=v1+lpS;lpS=lp+v1;
           const float mag=fastAbsf(lp);
           env+=(mag>env?att:rel)*(mag-env);
           const float v2=(x-xbS)*bG,xb=v2+xbS;xbS=xb+v2;
-          const float e=env*invEnv,e2=e*e,gate=e2/(1.f+e2);
-          const float u=xb*invDrive,u2=u*u;
-          const float nl=.65f*u2/(1.65f+u2);
-          const float ex=gain*gate*xb*nl;
+          envBuf[s]=env;xbBuf[s]=xb;
+        }
+        int s=0;
+        if(frames>=4){
+          const Four invEnv4=Four::all(invEnv),invDrive4=Four::all(invDrive);
+          const Four one4=Four::all(1.f),c65=Four::all(.65f),c165=Four::all(1.65f),gain4=Four::all(gain);
+          for(;s+4<=frames;s+=4){
+            const Four e=Four::at(envBuf+s)*invEnv4,e2=e*e,gate=e2/(one4+e2);
+            const Four xb=Four::at(xbBuf+s),u=xb*invDrive4,u2=u*u,nl=(c65*u2)/(c165+u2);
+            (gain4*gate*xb*nl).to(envBuf+s);
+          }
+        }
+        for(;s<frames;++s){
+          const float e=envBuf[s]*invEnv,e2=e*e,gate=e2/(1.f+e2);
+          const float xb=xbBuf[s],u=xb*invDrive,u2=u*u,nl=.65f*u2/(1.65f+u2);
+          envBuf[s]=gain*gate*xb*nl;
+        }
+        for(int t=0;t<frames;++t){
+          const float ex=envBuf[t];
           const float v3=(ex-hpS)*hpG,hp=ex-(v3+hpS);hpS+=2.f*v3;
-          each[s]=x+hp;
+          each[t]+=hp;
         }
         v.bloomLp=lpS;v.bloomEnv=env;v.bloomBandLp=xbS;v.bloomHpState=hpS;
       }
@@ -5356,21 +5484,36 @@ struct Piano::Impl {
     // strings pulled a sample ago, driving every open string. Key by key
     // within each sample, so that the strings answer each other within one.
     static_assert(bankSlots==12&&bankPartials==10&&bankUpperSlots==16,"bank SIMD slot counts");
+    static_assert(openRowsMost<=65535&&bankSlots+bankUpperSlots<=255&&keyCount<=255&&points<=255,"compact ActiveGroup bounds");
+    // Only a blow's push on the frame reaches a string's near end.
+    const bool ends=frameRings||ended;
     struct OpenKey {
       int key,point;
       float aHf,bHf;
     } openKeys[keyCount];
+    constexpr std::uint8_t flagDuplexRows=1,flagAllDuplex=2,flagAnySpeak=4,flagAnyOwn=8,flagFullOpenSimple=16;
     struct ActiveGroup {
-      int row,speakRows,lanes,activeMask,openMask,duplexMask;
-      bool duplexRows,allDuplex,anySpeak,anyOwn,fullOpenSimple;
-      int keyPos[4]{},point[4]{},framePlace[4]{};
-      const OwnMotion* ownPtr[4]{};
-      float a[4]{},b[4]{},frameMix[4]{},frameOwn[4]{};
-    } activeGroups[openGroups];
+      std::uint16_t row;
+      std::uint8_t speakRows,lanes,activeMask,openMask,duplexMask,flags;
+      std::uint8_t keyPos[4],point[4];
+      float a[4],b[4];
+    };
+    static_assert(sizeof(ActiveGroup)==48,"ActiveGroup fits within one 64-byte cache line");
+    struct ActiveGroupEnds {
+      std::uint8_t framePlace[4];
+      float frameMix[4],frameOwn[4];
+    };
+    ActiveGroup activeGroups[openGroups];
+    const OwnMotion* activeOwn[openGroups][4]{};
+    ActiveGroupEnds activeEnds[openGroups]{};
     int openCount=0,activeGroupCount=0;
     for(int gIdx=0;gIdx<bankGroupCount;++gIdx){
       const BankGroup& g=bankGroups[gIdx];
-      ActiveGroup ag{g.row,g.speakRows,g.lanes,0,0,0,g.hasDuplex&&g.duplexRows,g.allDuplex,false,false,false,{},{},{},{},{},{},{},{}};
+      ActiveGroup ag{static_cast<std::uint16_t>(g.row),static_cast<std::uint8_t>(g.speakRows),static_cast<std::uint8_t>(g.lanes),
+                     0,0,0,static_cast<std::uint8_t>((g.hasDuplex&&g.duplexRows?flagDuplexRows:0)|(g.allDuplex?flagAllDuplex:0)),
+                     {},{},{},{}};
+      const OwnMotion* ownRow[4]{};
+      ActiveGroupEnds endRow{};
       int dirtyMask=0;
       for(int lane=0;lane<g.lanes;++lane){
         const int i=g.laneKey[lane];
@@ -5427,18 +5570,23 @@ struct Piano::Impl {
           bankApplied[i]=d;dirtyMask|=(1<<lane);}
         const float b=bankMix[i],bHf=i>=bridgeSnapFrom?(b<.5f?0.f:1.f):b;
         const OwnMotion* ownP=voices[i].active?&ownMotion[i]:nullptr;
-        const int pt=bankPoint[i],fp=table->bankFramePlace[i];
-        const float a=1-b,fm=table->bankFrameMix[i],fo=table->frameSelf[i];
+        const int pt=bankPoint[i];
+        const float a=1-b;
         ag.activeMask|=(1<<lane);
         if(open)ag.openMask|=(1<<lane);
         if(keyHasDuplex)ag.duplexMask|=(1<<lane);
-        ag.keyPos[lane]=openCount;
-        ag.point[lane]=pt;ag.framePlace[lane]=fp;
-        ag.ownPtr[lane]=ownP;
-        if(ownP)ag.anyOwn=true;
-        ag.a[lane]=a;ag.b[lane]=b;ag.frameMix[lane]=fm;ag.frameOwn[lane]=fo;
+        ag.keyPos[lane]=static_cast<std::uint8_t>(openCount);
+        ag.point[lane]=static_cast<std::uint8_t>(pt);
+        ownRow[lane]=ownP;
+        if(ownP)ag.flags|=flagAnyOwn;
+        ag.a[lane]=a;ag.b[lane]=b;
+        if(ends){
+          endRow.framePlace[lane]=static_cast<std::uint8_t>(table->bankFramePlace[i]);
+          endRow.frameMix[lane]=table->bankFrameMix[i];
+          endRow.frameOwn[lane]=table->frameSelf[i];
+        }
         if(open||bankSpeakNonZero[i]){
-          ag.anySpeak=true;
+          ag.flags|=flagAnySpeak;
           if(open)bankSpeakNonZero[i]=true;
         }
         openKeys[openCount++]={i,pt,1-bHf,bHf};
@@ -5446,12 +5594,13 @@ struct Piano::Impl {
       if(dirtyMask==0xF)syncBankGroupCoeffs(g);
       else if(dirtyMask)for(int lane=0;lane<g.lanes;++lane)if(dirtyMask&(1<<lane))syncBankKeyCoeffs(g.laneKey[lane]);
       if(ag.activeMask){
-        ag.fullOpenSimple=(ag.activeMask==0xF&&ag.openMask==0xF&&!ag.anyOwn&&!ag.duplexRows);
-        activeGroups[activeGroupCount++]=ag;
+        if(ag.activeMask==0xF&&ag.openMask==0xF&&!(ag.flags&(flagAnyOwn|flagDuplexRows)))ag.flags|=flagFullOpenSimple;
+        activeGroups[activeGroupCount]=ag;
+        for(int lane=0;lane<4;++lane)activeOwn[activeGroupCount][lane]=ownRow[lane];
+        if(ends)activeEnds[activeGroupCount]=endRow;
+        ++activeGroupCount;
       }
     }
-    // Only a blow's push on the frame reaches a string's near end.
-    const bool ends=frameRings||ended;
     if(railRe!=0||railIm!=0){
       for(int s=0;s<frames;++s){
         const double nextRe=railTurnRe*railRe-railTurnIm*railIm;
@@ -5493,73 +5642,83 @@ struct Piano::Impl {
           // A key's drive, and for its last two modes the bridge's whole
           // travel when they are its duplex, beyond both the hammer and the
           // damper.
-          float xs[4]{},lasts[4]{},ys[4]{};
-          if constexpr(!hasEnds){
-            if(ag.fullOpenSimple){
-              for(int lane=0;lane<4;++lane){
-                const int p=ag.point[lane];
-                xs[lane]=answers*(ag.a[lane]*moved[p]+ag.b[lane]*moved[p+1]);
-              }
-            }else if(ag.anySpeak){
-              for(int lane=0;lane<ag.lanes;++lane){
-                if(!(ag.activeMask&(1<<lane)))continue;
-                const int p=ag.point[lane];
-                const float bridge=ag.a[lane]*moved[p]+ag.b[lane]*moved[p+1];
-                const bool isOpen=(ag.openMask&(1<<lane))!=0;
-                const OwnMotion* ownP=ag.ownPtr[lane];
-                const float x=isOpen?answers*(bridge-(ownP?ownP->bridge[s]:0.f)):0.f;
-                xs[lane]=x;
-                if(ag.duplexRows)lasts[lane]=(ag.duplexMask&(1<<lane))?(ag.a[lane]*duplexMoved[p]+ag.b[lane]*duplexMoved[p+1]):x;
-              }
-            }else if(ag.duplexRows){
-              for(int lane=0;lane<ag.lanes;++lane){
-                if(!(ag.activeMask&(1<<lane)))continue;
-                if(ag.duplexMask&(1<<lane)){
-                  const int p=ag.point[lane];
-                  lasts[lane]=ag.a[lane]*duplexMoved[p]+ag.b[lane]*duplexMoved[p+1];
-                }
-              }
+          const std::uint8_t flags=ag.flags;
+          const bool fullOpenSimple=(flags&flagFullOpenSimple)!=0;
+          const bool duplexRows=(flags&flagDuplexRows)!=0;
+          const bool allDuplex=(flags&flagAllDuplex)!=0;
+          const bool anySpeak=(flags&flagAnySpeak)!=0;
+          Four moving{},last{},pushing{};
+          if(fullOpenSimple){
+            const Four ans4=Four::all(answers);
+            const Four m0=Four::make(moved[ag.point[0]],moved[ag.point[1]],moved[ag.point[2]],moved[ag.point[3]]);
+            const Four m1=Four::make(moved[ag.point[0]+1],moved[ag.point[1]+1],moved[ag.point[2]+1],moved[ag.point[3]+1]);
+            moving=ans4*Four::mulAdd(Four::at(ag.a)*m0,Four::at(ag.b),m1);
+            if constexpr(hasEnds){
+              const ActiveGroupEnds& ae=activeEnds[n];
+              const Four p0=Four::make(pushedAt[ae.framePlace[0]][s],pushedAt[ae.framePlace[1]][s],pushedAt[ae.framePlace[2]][s],pushedAt[ae.framePlace[3]][s]);
+              const Four p1=Four::make(pushedAt[ae.framePlace[0]+1][s],pushedAt[ae.framePlace[1]+1][s],pushedAt[ae.framePlace[2]+1][s],pushedAt[ae.framePlace[3]+1][s]);
+              pushing=ans4*Four::mulAdd(p0,Four::at(ae.frameMix),p1-p0);
             }
           }else{
-            if(ag.fullOpenSimple){
-              for(int lane=0;lane<4;++lane){
-                const int p=ag.point[lane];
-                xs[lane]=answers*(ag.a[lane]*moved[p]+ag.b[lane]*moved[p+1]);
-                const int fp=ag.framePlace[lane];
-                const float pushed=pushedAt[fp][s]+ag.frameMix[lane]*(pushedAt[fp+1][s]-pushedAt[fp][s]);
-                ys[lane]=answers*pushed;
-              }
-            }else if(ag.anySpeak){
-              for(int lane=0;lane<ag.lanes;++lane){
-                if(!(ag.activeMask&(1<<lane)))continue;
-                const int p=ag.point[lane];
-                const float bridge=ag.a[lane]*moved[p]+ag.b[lane]*moved[p+1];
-                const bool isOpen=(ag.openMask&(1<<lane))!=0;
-                const OwnMotion* ownP=ag.ownPtr[lane];
-                const float x=isOpen?answers*(bridge-(ownP?ownP->bridge[s]:0.f)):0.f;
-                xs[lane]=x;
-                if(ag.duplexRows)lasts[lane]=(ag.duplexMask&(1<<lane))?(ag.a[lane]*duplexMoved[p]+ag.b[lane]*duplexMoved[p+1]):x;
-                if(isOpen){
-                  const int fp=ag.framePlace[lane];
-                  const float pushed=pushedAt[fp][s]+ag.frameMix[lane]*(pushedAt[fp+1][s]-pushedAt[fp][s]);
-                  ys[lane]=answers*(pushed-(ownP?ownP->nearEnd[s]*ag.frameOwn[lane]:0.f));
+            float xs[4]{},lasts[4]{},ys[4]{};
+            const OwnMotion* const* ownRow=activeOwn[n];
+            if constexpr(!hasEnds){
+              if(anySpeak){
+                for(int lane=0;lane<ag.lanes;++lane){
+                  if(!(ag.activeMask&(1<<lane)))continue;
+                  const int p=ag.point[lane];
+                  const float bridge=ag.a[lane]*moved[p]+ag.b[lane]*moved[p+1];
+                  const bool isOpen=(ag.openMask&(1<<lane))!=0;
+                  const OwnMotion* ownP=ownRow[lane];
+                  const float x=isOpen?answers*(bridge-(ownP?ownP->bridge[s]:0.f)):0.f;
+                  xs[lane]=x;
+                  if(duplexRows)lasts[lane]=(ag.duplexMask&(1<<lane))?(ag.a[lane]*duplexMoved[p]+ag.b[lane]*duplexMoved[p+1]):x;
+                }
+              }else if(duplexRows){
+                for(int lane=0;lane<ag.lanes;++lane){
+                  if(!(ag.activeMask&(1<<lane)))continue;
+                  if(ag.duplexMask&(1<<lane)){
+                    const int p=ag.point[lane];
+                    lasts[lane]=ag.a[lane]*duplexMoved[p]+ag.b[lane]*duplexMoved[p+1];
+                  }
                 }
               }
-            }else if(ag.duplexRows){
-              for(int lane=0;lane<ag.lanes;++lane){
-                if(!(ag.activeMask&(1<<lane)))continue;
-                if(ag.duplexMask&(1<<lane)){
+            }else{
+              const ActiveGroupEnds& ae=activeEnds[n];
+              if(anySpeak){
+                for(int lane=0;lane<ag.lanes;++lane){
+                  if(!(ag.activeMask&(1<<lane)))continue;
                   const int p=ag.point[lane];
-                  lasts[lane]=ag.a[lane]*duplexMoved[p]+ag.b[lane]*duplexMoved[p+1];
+                  const float bridge=ag.a[lane]*moved[p]+ag.b[lane]*moved[p+1];
+                  const bool isOpen=(ag.openMask&(1<<lane))!=0;
+                  const OwnMotion* ownP=ownRow[lane];
+                  const float x=isOpen?answers*(bridge-(ownP?ownP->bridge[s]:0.f)):0.f;
+                  xs[lane]=x;
+                  if(duplexRows)lasts[lane]=(ag.duplexMask&(1<<lane))?(ag.a[lane]*duplexMoved[p]+ag.b[lane]*duplexMoved[p+1]):x;
+                  if(isOpen){
+                    const int fp=ae.framePlace[lane];
+                    const float pushed=pushedAt[fp][s]+ae.frameMix[lane]*(pushedAt[fp+1][s]-pushedAt[fp][s]);
+                    ys[lane]=answers*(pushed-(ownP?ownP->nearEnd[s]*ae.frameOwn[lane]:0.f));
+                  }
+                }
+              }else if(duplexRows){
+                for(int lane=0;lane<ag.lanes;++lane){
+                  if(!(ag.activeMask&(1<<lane)))continue;
+                  if(ag.duplexMask&(1<<lane)){
+                    const int p=ag.point[lane];
+                    lasts[lane]=ag.a[lane]*duplexMoved[p]+ag.b[lane]*duplexMoved[p+1];
+                  }
                 }
               }
             }
+            moving=Four::at(xs);
+            last=Four::at(lasts);
+            if constexpr(hasEnds)pushing=Four::at(ys);
           }
           OpenState* stRow=openStates+ag.row;
           const OpenTurn* tnRow=openTurns+ag.row;
           const OpenDrive* drRow=openDrives+ag.row;
           const OpenRowEnd* endRow=openRowEnd+ag.row;
-          const Four moving=Four::at(xs),last=Four::at(lasts),pushing=Four::at(ys);
           Four sum[2]{Four::all(0),Four::all(0)},gives[2]{Four::all(0),Four::all(0)};
           const auto step=[&](int r,Four drive,int strand) noexcept {
             OpenState& m=stRow[r];
@@ -5567,7 +5726,7 @@ struct Piano::Impl {
             const OpenDrive& d=drRow[r];
             Four re=Four::mulSub(Four::mulSub(t.turnRe*m.re,t.turnIm,m.im),d.lagInRe,drive);
             Four im=Four::mulSub(Four::mulAdd(t.turnIm*m.re,t.turnRe,m.im),d.lagInIm,drive);
-            if constexpr (hasEnds){
+            if constexpr(hasEnds){
               const OpenRowEnd& e=endRow[r];
               re=Four::mulSub(re,e.re,pushing);im=Four::mulSub(im,e.im,pushing);
             }
@@ -5589,7 +5748,7 @@ struct Piano::Impl {
             m.re=re;m.im=im;
             sum[strand]+=im;};
           const int speakRows=ag.speakRows;
-          if(ag.anySpeak){
+          if(anySpeak){
             int r=0;
             if(ag.openMask==0){
               for(;r+3<speakRows;r+=4){stepCoast(r,0);stepCoast(r+1,1);stepCoast(r+2,0);stepCoast(r+3,1);}
@@ -5599,30 +5758,31 @@ struct Piano::Impl {
               if(r+1<speakRows){step(r,moving,0);step(r+1,moving,1);}
             }
           }
-          if(ag.duplexRows){
-            if(ag.allDuplex){stepDuplex(bankPartials,0);stepDuplex(bankPartials+1,1);}
+          if(duplexRows){
+            if(allDuplex){stepDuplex(bankPartials,0);stepDuplex(bankPartials+1,1);}
             else{step(bankPartials,last,0);step(bankPartials+1,last,1);}
           }
-          float pulls[4],givens[4]{};
-          (sum[0]+sum[1]).to(pulls);
-          const bool emitGives=ag.anySpeak||!ag.allDuplex;
-          if(emitGives)(gives[0]+gives[1]).to(givens);
+          const Four totalPull=sum[0]+sum[1];
+          const bool emitGives=anySpeak||!allDuplex;
           if(ag.activeMask==0xF){
-            for(int lane=0;lane<4;++lane){
-              heard[ag.keyPos[lane]][s]=pulls[lane];
-              if(emitGives){
+            heard[ag.keyPos[0]][s]=totalPull[0];heard[ag.keyPos[1]][s]=totalPull[1];
+            heard[ag.keyPos[2]][s]=totalPull[2];heard[ag.keyPos[3]][s]=totalPull[3];
+            if(emitGives){
+              const Four totalGive=gives[0]+gives[1];
+              for(int lane=0;lane<4;++lane){
                 const int p=ag.point[lane];
-                const float given=givens[lane];
+                const float given=totalGive[lane];
                 returned[p]+=ag.a[lane]*given;returned[p+1]+=ag.b[lane]*given;
               }
             }
           }else{
+            const Four totalGive=emitGives?(gives[0]+gives[1]):Four::all(0.f);
             for(int lane=0;lane<ag.lanes;++lane){
               if(!(ag.activeMask&(1<<lane)))continue;
-              heard[ag.keyPos[lane]][s]=pulls[lane];
+              heard[ag.keyPos[lane]][s]=totalPull[lane];
               if(emitGives){
                 const int p=ag.point[lane];
-                const float given=givens[lane];
+                const float given=totalGive[lane];
                 returned[p]+=ag.a[lane]*given;returned[p+1]+=ag.b[lane]*given;
               }
             }
@@ -6189,7 +6349,7 @@ struct Piano::Impl {
     // packed boardPushK[group][source][8] so inner mode recurrence stays branchless.
     if(saveRimHasIn)*saveRimHasIn=(rimCount>0);
     const bool useBaseRim=(baseRimIn!=nullptr)&&baseRimHasIn;
-    const bool hasRim=useBaseRim||(saveRimIn!=nullptr&&rimCount>0)||(!saveRimIn&&!baseRimIn&&rimCount>0);
+    const bool hasRim=useBaseRim||(!baseRimIn&&rimCount>0);
     const bool hasIn=(bridgeCount>0)||hasRim;
     Four acc[outs][chunk]{};
     const int groups=modesUp8/8;
