@@ -1,7 +1,10 @@
 #include "KeyraEngine.h"
 #include "ForteOutput.h"
+#include "ProtocodusDSP/Control/Smoother.h"
+#include "ProtocodusDSP/Filters/OnePole.h"
 #include "ProtocodusDSP/Math/Builtins.h"
 #include "ProtocodusDSP/Math/FastMath.h"
+#include "ProtocodusDSP/Math/Random.h"
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -10,7 +13,6 @@
 
 namespace keyra {
 namespace {
-constexpr double pi=protocodus::dsp::math::kPi;
 constexpr int chunk=32;
 
 float bounded(float x,float lo=0,float hi=1) noexcept {
@@ -53,7 +55,7 @@ struct Engine::Impl {
   model::Piano piano;
   // Pascals at the microphones to the output's units, for each piano: what
   // puts its typical playing at -9 VU on Reason's meter (Tools/KeyraLevels.cpp).
-  static constexpr double pascalScale[]{.215889,.230960,.221470,.236927,.219504};
+  static constexpr double pascalScale[]{.203257,.221666,.214600,.229845,.217825};
   static_assert(std::size(pascalScale)==model::bodyCount,"pascalScale must have one entry per Body");
   std::array<float,chunk> pianoLeft{},pianoRight{};
   // Each microphone's own output through a chunk, held back by the output
@@ -63,11 +65,12 @@ struct Engine::Impl {
   int micAt=0;
   bool micWanted[2*model::micCount]{};
   double sampleRate=48000,gain=.7,width=.75;
-  double smooth=0,highpassCoefficient=0,highpassL=0,highpassR=0,previousL=0,previousR=0;
+  double smooth=0;
+  protocodus::dsp::filters::DcBlocker dcL,dcR;
   std::uint64_t clock=0; // samples processed since reset, asleep or not
   bool steady=false;
-  std::uint32_t touch=1;  // the strikes' own draws; from 1 on reset
-  std::uint32_t chance=1; // the action's own draws; from 1 on reset
+  protocodus::dsp::math::Random touchRng{1};  // the strikes' own draws; from 1 on reset
+  protocodus::dsp::math::Random chanceRng{1}; // the action's own draws; from 1 on reset
   bool sleeping=true;
   int silentDrain=0;
   bool pedalHeld=false; // the sustain pedal's dampers off the strings
@@ -91,9 +94,8 @@ struct Engine::Impl {
   void wake() noexcept {sleeping=false;silentDrain=output.DelaySamples();}
   std::uint32_t nextChance() noexcept {
     if(steady)return 0;
-    chance^=chance<<13;chance^=chance>>17;chance^=chance<<5;
-    if(!chance)chance=1;
-    return chance;
+    const std::uint32_t w=static_cast<std::uint32_t>(chanceRng.Next());
+    return w?w:1u;
   }
   void strike(int note,float velocity,int ch) noexcept {
     wake();
@@ -104,14 +106,13 @@ struct Engine::Impl {
     lastStrikeVelocity[key]=static_cast<float>(vel);
     lastStrikeFrame[key]=clock;
     // No two strikes land alike: each moves the blow's level by a draw of
-    // spread touchSpreadDb (four uniform draws summed, within 3.5 spreads).
-    double draw=0;
-    for(int k=0;k<4;++k){touch^=touch<<13;touch^=touch>>17;touch^=touch<<5;draw+=touch*(1./4294967296.)-.5;}
-    const double touchDb=steady?0.:touchSpreadDb*protocodus::dsp::math::Sqrt(3.)*draw;
+    // spread touchSpreadDb (unit-variance normal bounded to +/- 2*sqrt(3) ~ 3.464 spreads).
+    const double draw=steady?0.:touchRng.BoundedGaussian(2.*protocodus::dsp::math::Sqrt(3.));
+    const double touchDb=touchSpreadDb*draw;
     piano.holdDamper(key,true);
     piano.triggerKeyDown(key,static_cast<float>(vel),nextChance());
     piano.strike(key,bounded(model::touched(velocity,static_cast<float>(touchDb),set.dynamics),1/127.f,1.f),
-                 static_cast<float>(pedal),steady?0:touch);
+                 static_cast<float>(pedal),nextChance());
   }
   void syncKeyDamper(int key) noexcept {
     bool held=false;
@@ -197,15 +198,14 @@ struct Engine::Impl {
     }
     micAt=(micAt+frames)&2047;
     for(int i=0;i<frames;++i){
-      width+=smooth*(set.width-width);
-      gain+=smooth*(set.gain-gain);
+      width=protocodus::dsp::control::SettlingGlide(width,static_cast<double>(set.width),smooth);
+      gain=protocodus::dsp::control::SettlingGlide(gain,static_cast<double>(set.gain),smooth);
       const double l=scale*pianoLeft[i],r=scale*pianoRight[i];
       // The pairs' own image at the default width; narrower towards mono.
       const double mid=(l+r)*.5,side=(l-r)*.5*width/.75;
       const double outL=mid+side,outR=mid-side;
       // Remove DC before measuring stereo peaks and applying the output gain.
-      const double hpL=outL-previousL+highpassCoefficient*highpassL,hpR=outR-previousR+highpassCoefficient*highpassR;
-      previousL=outL;previousR=outR;highpassL=hpL;highpassR=hpR;
+      const double hpL=dcL.Process(outL),hpR=dcR.Process(outR);
       const auto frame=output.Process(hpL*gain,hpR*gain);
       left[i]=frame[0];right[i]=frame[1];
     }
@@ -217,7 +217,8 @@ Engine::~Engine()=default;
 void Engine::prepare(double sampleRate){
   auto& p=*impl;p.sampleRate=sampleRate==sampleRate?std::max(8000.,std::min(192000.,sampleRate)):48000.;
   p.smooth=1-protocodus::dsp::math::Exp(-1/(.012*p.sampleRate));
-  p.highpassCoefficient=protocodus::dsp::math::Exp(-2*pi*10/p.sampleRate);
+  p.dcL.Set(p.sampleRate,10.);
+  p.dcR.Set(p.sampleRate,10.);
   p.output.Prepare(p.sampleRate);
   p.piano.prepare(p.sampleRate);p.applyControls();
   reset();
@@ -228,9 +229,9 @@ void Engine::reset() noexcept {
   p.bendChannel=-1;
   p.lastStrikeVelocity.fill(0.f);
   p.lastStrikeFrame.fill(0);
-  p.clock=0;p.touch=1;p.chance=1;p.gain=p.set.gain;p.width=p.set.width;
+  p.clock=0;p.touchRng=protocodus::dsp::math::Random(1);p.chanceRng=protocodus::dsp::math::Random(1);p.gain=p.set.gain;p.width=p.set.width;
   p.sleeping=true;p.silentDrain=0;
-  p.highpassL=p.highpassR=p.previousL=p.previousR=0;
+  p.dcL.Reset();p.dcR.Reset();
   p.output.Reset();for(auto& line:p.micDelay)line.fill(0.f);p.micAt=0;
   for(int ch=0;ch<16;++ch)p.capture(ch);
   p.pedalHeld=false;p.pedalEdge(false);
@@ -302,7 +303,7 @@ void Engine::controlChange(int cc,int value,int channel) noexcept {
     state.presses.fill(0);state.keySwitches.fill(0);state.captured.fill(false);p.capture(ch);p.pedalEdge(false);
     p.piano.reset();
     if(p.bendChannel>=0)p.piano.setBend(p.channels[p.bendChannel].bend);
-    p.highpassL=p.highpassR=p.previousL=p.previousR=0;p.output.Reset();for(auto& line:p.micDelay)line.fill(0.f);p.micAt=0;
+    p.dcL.Reset();p.dcR.Reset();p.output.Reset();for(auto& line:p.micDelay)line.fill(0.f);p.micAt=0;
     p.sleeping=true;p.silentDrain=0;
   }else if(cc==121){
     state.sustain=state.sostenuto=state.soft=state.mute=state.bend=0;
@@ -353,8 +354,8 @@ void Engine::process(float* left,float* right,float* const* mics,int frames) noe
     p.render(left+done,right+done,mics?at:nullptr,n);
     done+=n;
   }
-  if(p.piano.silent()&&p.silentDrain==0&&protocodus::dsp::math::Abs(p.highpassL)+protocodus::dsp::math::Abs(p.highpassR)<1e-14){
-    p.sleeping=true;p.silentDrain=0;p.highpassL=p.highpassR=p.previousL=p.previousR=0;
+  if(p.piano.silent()&&p.silentDrain==0&&protocodus::dsp::math::Abs(p.dcL.y1)+protocodus::dsp::math::Abs(p.dcR.y1)<1e-14){
+    p.sleeping=true;p.silentDrain=0;p.dcL.Reset();p.dcR.Reset();
     p.output.Reset();
     for(auto& line:p.micDelay)line.fill(0.f);
     p.micAt=0;

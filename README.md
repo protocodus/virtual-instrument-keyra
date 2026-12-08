@@ -50,6 +50,10 @@ committed; `Docs/decisions.md` records the verdicts. The
 
 ## Version history
 
+### 3.0.4 — 2026-12-08 — Shared `ProtocodusDSP` `OnePole`, `DcBlocker`, `SettlingGlide`, and `Random` (`v0.26.0`)
+
+- **Shared `ProtocodusDSP` (`v0.26.0`):** migrated the harmonic bloom TPT filters (`PianoModel.cpp`) onto double-precision `filters::OnePole`, the 10 Hz output DC blocker (`KeyraEngine.cpp`) onto Nyquist-normalized `filters::DcBlocker`, the stereo width/gain smoothers onto `control::SettlingGlide`, and strike/action noise generators onto `math::Random` (`BoundedGaussian` bounded to `±2√3` spreads / `Bipolar`); regenerated `Source/DSP/KeyVoicing.h` and re-pinned `pascalScale` so all five bodies remain at `−9.00 VU` (`KeyraLevels --check`).
+
 ### 3.0.3 — 2026-12-07 — True-peak output stage (`OutputStage<2>`)
 
 - **Output stage (`ForteOutput.h`, `ProtocodusDSP` `v0.25.0`):** replaced the custom 2-block crest guard with `ProtocodusDSP::OutputStage<2>` configured with the shifted `kVuGuard` compressor (`+20 log10(2)` dB threshold at unity gain) and `kTruePeakLimiter` (30 ms hold, 60 ms release, 4× true-peak detector at `−1.5 dBFS`). Total output look-ahead latency drops from `2.5 ms` (`120` samples at `48 kHz`) to `2.0 ms` (`96` samples at `48 kHz`, `88` at `44.1 kHz`), and forte peaks above `−1.5 dBFS` sound tighter/slightly more restrained due to `kTruePeakLimiter`'s hold/release and true-peak limiting rather than the previous per-block crest curve.
