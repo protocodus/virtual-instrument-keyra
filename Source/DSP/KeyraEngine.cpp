@@ -55,7 +55,7 @@ struct Engine::Impl {
   model::Piano piano;
   // Pascals at the microphones to the output's units, for each piano: what
   // puts its typical playing at -9 VU on Reason's meter (Tools/KeyraLevels.cpp).
-  static constexpr double pascalScale[]{.203257,.221666,.214600,.229845,.217825};
+  static constexpr double pascalScale[]{.223050,.209721,.212543,.230075,.222309};
   static_assert(std::size(pascalScale)==model::bodyCount,"pascalScale must have one entry per Body");
   std::array<float,chunk> pianoLeft{},pianoRight{};
   // Each microphone's own output through a chunk, held back by the output
@@ -106,13 +106,16 @@ struct Engine::Impl {
     lastStrikeVelocity[key]=static_cast<float>(vel);
     lastStrikeFrame[key]=clock;
     // No two strikes land alike: each moves the blow's level by a draw of
-    // spread touchSpreadDb (unit-variance normal bounded to +/- 2*sqrt(3) ~ 3.464 spreads).
-    const double draw=steady?0.:touchRng.BoundedGaussian(2.*protocodus::dsp::math::Sqrt(3.));
-    const double touchDb=touchSpreadDb*draw;
+    // spread touchSpreadDb (four uniform draws summed, within 3.5 spreads).
+    double draw=0.;
+    for(int k=0;k<4;++k)draw+=touchRng.Uniform()-.5;
+    const double touchDb=steady?0.:touchSpreadDb*protocodus::dsp::math::Sqrt(3.)*draw;
+    const std::uint32_t strikeWord=steady?0u:static_cast<std::uint32_t>(touchRng.Next());
+    const std::uint32_t strikeChance=steady?0u:(strikeWord?strikeWord:1u);
     piano.holdDamper(key,true);
     piano.triggerKeyDown(key,static_cast<float>(vel),nextChance());
     piano.strike(key,bounded(model::touched(velocity,static_cast<float>(touchDb),set.dynamics),1/127.f,1.f),
-                 static_cast<float>(pedal),nextChance());
+                 static_cast<float>(pedal),strikeChance);
   }
   void syncKeyDamper(int key) noexcept {
     bool held=false;

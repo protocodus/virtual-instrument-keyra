@@ -52,7 +52,7 @@ committed; `Docs/decisions.md` records the verdicts. The
 
 ### 3.0.4 — 2026-12-08 — Shared `ProtocodusDSP` `OnePole`, `DcBlocker`, `SettlingGlide`, and `Random` (`v0.26.0`)
 
-- **Shared `ProtocodusDSP` (`v0.26.0`):** migrated the harmonic bloom TPT filters (`PianoModel.cpp`) onto double-precision `filters::OnePole`, the 10 Hz output DC blocker (`KeyraEngine.cpp`) onto Nyquist-normalized `filters::DcBlocker`, the stereo width/gain smoothers onto `control::SettlingGlide`, and strike/action noise generators onto `math::Random` (`BoundedGaussian` bounded to `±2√3` spreads / `Bipolar`); regenerated `Source/DSP/KeyVoicing.h` and re-pinned `pascalScale` so all five bodies remain at `−9.00 VU` (`KeyraLevels --check`).
+- **Shared `ProtocodusDSP` (`v0.26.0`):** migrated the harmonic bloom TPT filters (`PianoModel.cpp`) onto double-precision `filters::OnePole`, the 10 Hz output DC blocker (`KeyraEngine.cpp`) onto Nyquist-normalized `filters::DcBlocker`, the stereo width/gain smoothers onto `control::SettlingGlide`, and strike/action random streams onto `math::Random` (`Uniform()` preserving the 4-uniform sum strike spread distribution and `Bipolar()` action noise); regenerated `Source/DSP/KeyVoicing.h`, re-pinned `pascalScale` so all five bodies sit at `−9.00 VU` (`KeyraLevels --check`), and verified all `Keyra` CTest suites pass.
 
 ### 3.0.3 — 2026-12-07 — True-peak output stage (`OutputStage<2>`)
 
