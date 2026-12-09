@@ -4161,16 +4161,19 @@ int main(){
       const double pLo=std::pow(10.,t.above(lo,from,to)/10.),pHi=std::pow(10.,t.above(hi,from,to)/10.);
       return 10.*std::log10(std::max(pLo-pHi,1e-30));
     };
-    const auto measureTreble=[&](int midi,double& midF2,double& midWood){
+    const auto measureTrebleVel=[&](int midi,float vel,double& midF2,double& midWood){
       Controls c;c.body=Body::concertGrand;c.roomHeard=true;c.room=.6f;c.mechanics=.175f;c.detune=.3f;c.stretch=1.f;
       std::fill_n(c.mic,keyra::model::micCount,0.f);c.mic[keyra::model::micClose]=1.f;
       const int k=keyOf(midi);
-      b.start(c);piano.holdDamper(k,true);piano.strike(k,115.f/127.f);b.run(.30);
+      b.start(c);piano.holdDamper(k,true);piano.strike(k,vel);b.run(.30);
       const double f0Nom=440.*std::pow(2.,(midi-69)/12.)*1.015;
       const double f0=b.take.pitch(f0Nom,.02,.25,60.);
       const double f1=bandShareDb(b.take,.88*f0,1.14*f0,.04,.25);
       midF2=bandShareDb(b.take,1.88*f0,2.22*f0,.04,.25)-f1;
       midWood=bandShareDb(b.take,80.,1000.,.04,.25)-f1;
+    };
+    const auto measureTreble=[&](int midi,double& midF2,double& midWood){
+      measureTrebleVel(midi,115.f/127.f,midF2,midWood);
     };
     double fs6F2=0,fs6Wood=0,a6F2=0,a6Wood=0,c7F2=0,c7Wood=0,c8F2=0,c8Wood=0;
     measureTreble(90,fs6F2,fs6Wood);
@@ -4184,6 +4187,63 @@ int main(){
     check(a6Wood>=-21.&&a6Wood<=-12.&&c7Wood>=-21.&&c7Wood<=-12.,
           "Concert Grand A6/C7 keep warm 80-1000 Hz case/soundboard body (-21..-12 dB rel F1)");
     check(c8Wood<-11.,"Concert Grand C8 keeps 80-1000 Hz body controlled (< -11 dB rel F1)");
+    {
+      // 1) A6 Weinreich prompt drop (90-130 ms rel 0-30 ms post-onset) at ff (vel=115).
+      Controls c;c.body=Body::concertGrand;c.roomHeard=true;c.room=.6f;c.mechanics=.175f;c.detune=.3f;c.stretch=1.f;
+      std::fill_n(c.mic,keyra::model::micCount,0.f);c.mic[keyra::model::micClose]=1.f;
+      const int k=keyOf(93);
+      b.start(c);piano.holdDamper(k,true);piano.strike(k,115.f/127.f);b.run(.30);
+      double peakAmp=0.;
+      const std::size_t maxOnsetIdx=std::min<std::size_t>(b.take.left.size(),b.take.at(.10));
+      for(std::size_t s=0;s<maxOnsetIdx;++s)
+        peakAmp=std::max(peakAmp,std::sqrt(.5*(b.take.left[s]*b.take.left[s]+b.take.right[s]*b.take.right[s])));
+      double tOnset=.02;
+      for(std::size_t s=0;s<maxOnsetIdx;++s){
+        if(std::sqrt(.5*(b.take.left[s]*b.take.left[s]+b.take.right[s]*b.take.right[s]))>.05*peakAmp){
+          tOnset=static_cast<double>(s)/rate;break;
+        }
+      }
+      const double f0=b.take.pitch(440.*std::pow(2.,(93-69)/12.)*1.015,tOnset+.015,tOnset+.25,60.);
+      const double f1_0=b.take.db(tOnset,tOnset+.03)+bandShareDb(b.take,.88*f0,1.14*f0,tOnset,tOnset+.03);
+      const double a6Drop100=b.take.db(tOnset+.09,tOnset+.13)+bandShareDb(b.take,.88*f0,1.14*f0,tOnset+.09,tOnset+.13)-f1_0;
+      std::cout<<"Treble A6 prompt drop (90-130 ms rel 0-30 ms): "<<a6Drop100<<" dB\n";
+      check(a6Drop100<=-4.8&&a6Drop100>=-14.0,"Concert Grand A6 keeps realistic Weinreich prompt drop (-14..-4.8 dB at 100 ms)");
+
+      // 2) Coherent treble wood at mf (vel=80) without a mid-velocity hole.
+      double a6MfF2=0,a6MfWood=0,c7MfF2=0,c7MfWood=0;
+      measureTrebleVel(93,80.f/127.f,a6MfF2,a6MfWood);
+      measureTrebleVel(96,80.f/127.f,c7MfF2,c7MfWood);
+      std::cout<<"Treble mf body (vel=80, Close+Room=0.6): A6(wood="<<a6MfWood<<") C7(wood="<<c7MfWood<<") dB\n";
+      check(a6MfWood>=-22.0&&a6MfWood<=-11.5&&c7MfWood>=-22.0&&c7MfWood<=-11.5,
+            "Concert Grand A6/C7 keep coherent 80-1000 Hz body at mf (-22..-11.5 dB rel F1)");
+
+      // 3) Close mic dry F6..C7 (MIDI 89..96) stereo/mono field stability.
+      double maxAbsIld=0.,worstMonoLoss=0.;
+      for(int midi=89;midi<=96;++midi){
+        Controls mc=bare();mc.body=Body::concertGrand;mc.lid=1.f;mc.detune=.3f;mc.stretch=1.f;mc.mechanics=.175f;
+        std::fill_n(mc.mic,keyra::model::micCount,0.f);mc.mic[keyra::model::micClose]=1.f;
+        b.start(mc);piano.holdDamper(keyOf(midi),true);piano.strike(keyOf(midi),95.f/127.f);b.run(.30);
+        const double fNom=440.*std::pow(2.,(midi-69)/12.)*1.015;
+        const double f=b.take.pitch(fNom,.02,.25,60.);
+        const std::size_t a=b.take.at(.06),n=b.take.at(.26)-a;
+        double reL=0,imL=0,reR=0,imR=0,reM=0,imM=0;
+        const double wstep=2*pi*f/rate;
+        for(std::size_t s=0;s<n;++s){
+          const double win=.5-.5*std::cos(2*pi*s/(n-1));
+          const double ph=wstep*s,cph=std::cos(ph),sph=std::sin(ph);
+          const double l=b.take.left[a+s]*win,r=b.take.right[a+s]*win,m=.5*(l+r);
+          reL+=l*cph;imL+=l*sph;reR+=r*cph;imR+=r*sph;reM+=m*cph;imM+=m*sph;
+        }
+        const double mag2L=reL*reL+imL*imL,mag2R=reR*reR+imR*imR,mag2M=reM*reM+imM*imM;
+        const double ild=10.*std::log10((mag2L+1e-30)/(mag2R+1e-30));
+        const double monoLoss=10.*std::log10((mag2M+1e-30)/(.5*(mag2L+mag2R)+1e-30));
+        maxAbsIld=std::max(maxAbsIld,std::abs(ild));
+        worstMonoLoss=std::min(worstMonoLoss,monoLoss);
+      }
+      std::cout<<"Close F6..C7 dry field (vel=95): max|ILD|="<<maxAbsIld<<" dB, worstMonoLoss="<<worstMonoLoss<<" dB\n";
+      check(maxAbsIld<=8.5&&worstMonoLoss>=-4.5,
+            "Concert Grand Close mic F6..C7 avoids comb cancellation and ILD whiplash");
+    }
     {
       // Bloom odd-order distortion cleanliness: 5*f1 intermodulation stays < -42 dB rel F1
       // on Concert Grand C4 at vel=115, well clear of the stiff 5th partial.

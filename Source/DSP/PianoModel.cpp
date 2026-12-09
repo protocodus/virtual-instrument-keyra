@@ -1179,6 +1179,10 @@ void designBoard(Tables& t,int body){
       const double phi=(t.modeIn[p0][k]+pmix*(t.modeIn[p0+1][k]-t.modeIn[p0][k]))*(2*pi*t.modeHertz[k]);
       shape2[k]=phi*phi;
     }
+    const double trebleCurveF1=d.upright?0.:(cosineRamp((i-56.)/14.)*mix(1.,0.,cosineRamp((i-69.)/6.)));
+    const double trebleCurveHi=d.upright?0.:(cosineRamp((i-56.)/14.)*mix(1.,0.,cosineRamp((i-79.)/7.)));
+    const double treblePromptF1=1.+0.85*trebleCurveF1;
+    const double treblePromptHi=1.+1.85*trebleCurveHi;
     for(int n=0;n<key.partials;++n){
       const double hertz=key.hertz*key.ratio[n],w=2*pi*hertz,w2=w*w;
       double yRe=0,yIm=0;
@@ -1188,7 +1192,8 @@ void designBoard(Tables& t,int body){
       }
       const Met m=meets(i,key,hertz,math::Complex(w*yRe,w*yIm));
       const double stiff=1+key.inharmonicity*(n+1)*(n+1);
-      key.couplingRe[n]=static_cast<float>(stiff*m.met.Real());key.couplingIm[n]=static_cast<float>(stiff*m.met.Imag());
+      const double tp=(n==0)?treblePromptF1:treblePromptHi;
+      key.couplingRe[n]=static_cast<float>(stiff*tp*m.met.Real());key.couplingIm[n]=static_cast<float>(stiff*m.met.Imag());
     }
     const double unit=2*key.hertz*key.impedance/t.infinite;
     for(int step=0;step<restSteps;++step){
@@ -1244,6 +1249,36 @@ void designBoard(Tables& t,int body){
         if(mic==micTube&&ch==1)t.hfDiffuse[mic][ch][p][e]=t.hfDiffuse[mic][0][p][e];
         else t.hfDiffuse[mic][ch][p][e]={first.gain*static_cast<float>((e?.3:.45)*(taps.uniform()<.5?-1:1)),
                                     first.seconds+static_cast<float>(.0004+.0035*taps.uniform())};}
+    }
+    if(!d.upright&&mic==micClose){
+      // Finite-aperture board radiation aligns Close-mic HF L/R arrival time and
+      // bounds extreme near-field L/R gain skew so treble keys (p < 5) stay free of comb nulls.
+      const auto compactTap=[](HfTap& a,HfTap& b){
+        if(a.gain==0||b.gain==0)return;
+        const float mid=.5f*(a.seconds+b.seconds);
+        a.seconds=mid;
+        b.seconds=mid;
+        const double gA=a.gain,gB=b.gain,tot=gA*gA+gB*gB;
+        constexpr double maxR=1.45;
+        if(tot>0.&&std::max(gA,gB)>maxR*std::min(gA,gB)){
+          const double lo=math::Sqrt(tot/(1.+maxR*maxR)),hi=maxR*lo;
+          a.gain=static_cast<float>(gA>=gB?hi:lo);
+          b.gain=static_cast<float>(gB>gA?hi:lo);
+        }
+      };
+      for(int p=0;p<5;++p){
+        compactTap(t.hfDirect[mic][0][p],t.hfDirect[mic][1][p]);
+        compactTap(t.hfFloor[mic][0][p],t.hfFloor[mic][1][p]);
+        for(int stop=0;stop<lidStops;++stop)
+          compactTap(t.hfLid[stop][mic][0][p],t.hfLid[stop][mic][1][p]);
+        for(int e=0;e<2;++e){
+          for(int ch=0;ch<2;++ch){
+            t.hfDiffuse[mic][ch][p][e].gain*=.30f;
+            const float dOff=std::max(0.0004f,t.hfDiffuse[mic][ch][p][e].seconds-t.hfDirect[mic][ch][p].seconds);
+            t.hfDiffuse[mic][ch][p][e].seconds=t.hfDirect[mic][ch][p].seconds+dOff;
+          }
+        }
+      }
     }
   }
   const auto radiated=[&](double hertz){
@@ -1445,11 +1480,28 @@ void designBoard(Tables& t,int body){
     // <120 Hz thump, bit-exact |L| and |R| per mode, and intact direct/diffuse
     // balance on Live/Distant).
     if(mic!=micTube){
-      constexpr double maxApart=130.*pi/180.;
+      constexpr double maxApart=130.*pi/180.,maxCloseApart=20.*pi/180.;
       for(int k=0;k<t.modes;++k){
         if(t.modeHertz[k]<400.)continue;
         const math::Complex l(heard[0][0][k],-heard[0][1][k]),r(heard[1][0][k],-heard[1][1][k]);
-        if(math::Abs(math::Arg(r*math::Conj(l)))<=maxApart)continue;
+        const double apart=math::Arg(r*math::Conj(l));
+        if(!d.upright&&mic==micClose&&t.modeHertz[k]>=1350.){
+          if(math::Abs(apart)>maxCloseApart){
+            const double excess=apart>0?(apart-maxCloseApart):(apart+maxCloseApart);
+            const double cs=math::Cos(excess),ss=math::Sin(excess);
+            const auto rotR=[&](float (*gain)[maxModes]){
+              const float a=gain[0][k],b=gain[1][k];
+              gain[0][k]=static_cast<float>(a*cs-b*ss);
+              gain[1][k]=static_cast<float>(b*cs+a*ss);
+            };
+            rotR(t.direct[mic][1]);
+            rotR(t.floor[mic][1]);
+            rotR(t.diffuse[mic][1]);
+            for(int stop=0;stop<lidStops;++stop)rotR(t.lid[stop][mic][1]);
+          }
+          continue;
+        }
+        if(math::Abs(apart)<=maxApart)continue;
         for(int part=0;part<2;++part){
           t.direct[mic][1][part][k]=-t.direct[mic][1][part][k];
           t.floor[mic][1][part][k]=-t.floor[mic][1][part][k];
@@ -2189,8 +2241,8 @@ struct Piano::Impl {
   bool frameRings=false;              // through this chunk: decided at its boundary, or by a blow in it
   Biquad frameTravel[points];    // the blow to the string ends' travel at each keyboard place, metres
   filters::BiquadCascade2 frameKnock[points];  // the blow's lean on the capo bar to the edge's places, above knockHertz
-  filters::BiquadCascade2 trebleCaseHp;
-  float trebleCaseLp=0.f,trebleCasePole=0.f; // 650 Hz 1-pole LP for grand treble capo case-cavity bloom
+  Biquad trebleWoodHp,trebleWoodLp; // 65-320 Hz grand treble capo-to-soundboard wood impulse
+  Biquad stemWoodHp[micCount],stemWoodLp[micCount];
 
   // The ideal string's pitch against the key's in equal temperament: the
   // string's stiffness raises its first partial, which is the one tuned.
@@ -5019,8 +5071,8 @@ struct Piano::Impl {
     frameRings=false;for(auto& f:frameTravel)f.z1=f.z2=0;
     for(double& x:frameAt)x=0;
     for(auto& place:frameKnock)place.Clear();
-    trebleCaseHp.Clear();
-    trebleCaseLp=0.f;
+    trebleWoodHp.z1=trebleWoodHp.z2=trebleWoodLp.z1=trebleWoodLp.z2=0.;
+    for(int m=0;m<micCount;++m)stemWoodHp[m].z1=stemWoodHp[m].z2=stemWoodLp[m].z1=stemWoodLp[m].z2=0.;
     for(int i=0;i<keyCount;++i){bankAwake[i]=false;bankEnergy[i]=0;}
     lifts=0;
     // Silence takes the microphones' mix at once.
@@ -5167,9 +5219,9 @@ struct Piano::Impl {
     frameRings=false;for(const auto& f:frameTravel)frameRings=frameRings||fastAbs(f.z1)+fastAbs(f.z2)>still;
     for(const auto& place:frameKnock)
       frameRings=frameRings||fastAbs(place.z1[0])+fastAbs(place.z1[1])+fastAbs(place.z2[0])+fastAbs(place.z2[1])>still;
-    frameRings=frameRings||fastAbs(trebleCaseHp.z1[0])+fastAbs(trebleCaseHp.z1[1])+fastAbs(trebleCaseHp.z2[0])+fastAbs(trebleCaseHp.z2[1])>still;
-    if(fastAbsf(trebleCaseLp)<still)trebleCaseLp=0.f;
-    frameRings=frameRings||trebleCaseLp!=0.f;sounding=sounding||trebleCaseLp!=0.f;
+    frameRings=frameRings||fastAbs(trebleWoodHp.z1)+fastAbs(trebleWoodHp.z2)+fastAbs(trebleWoodLp.z1)+fastAbs(trebleWoodLp.z2)>still;
+    for(int m=0;m<micCount;++m)
+      frameRings=frameRings||fastAbs(stemWoodHp[m].z1)+fastAbs(stemWoodHp[m].z2)+fastAbs(stemWoodLp[m].z1)+fastAbs(stemWoodLp[m].z2)>still;
     for(float& x:agraffeLp){if(fastAbsf(x)<still)x=0;frameRings=frameRings||x!=0;sounding=sounding||x!=0;}
     for(auto& sv:shankPool){
       if(!sv.active)continue;
@@ -5367,7 +5419,7 @@ struct Piano::Impl {
       stemDiverged[m]=!sameBoard[m]||!mixHeard[m];
       if(stemDiverged[m])math::MemCopy(stemStruck[m],struck,sizeof(struck));
     }
-    double blowAt[points][chunk],trebleCaseIn[chunk];
+    double blowAt[points][chunk],trebleWoodIn[chunk],stemWoodIn[micCount][chunk];
     // What reaches the board's edge at each of its places, and last at all
     // of them alike: the blows' lean on the capo bar (rim) and the mechanics
     // (mechRim, projected through the shared 2-channel mechBoard).
@@ -5379,19 +5431,29 @@ struct Piano::Impl {
       if(!v.active)continue;
       OwnMotion& own=ownMotion[i];
       if(v.forcing){const float near=static_cast<float>(1-table->keys[i].strike);
-        if(!leaned){math::MemSet(blowAt,0,sizeof(blowAt));math::MemSet(trebleCaseIn,0,sizeof(trebleCaseIn));math::MemSet(leans,0,sizeof(leans));math::MemSet(agraffeLeans,0,sizeof(agraffeLeans));leaned=true;}
+        if(!leaned){math::MemSet(blowAt,0,sizeof(blowAt));math::MemSet(trebleWoodIn,0,sizeof(trebleWoodIn));for(int j=0;j<stemCount;++j)math::MemSet(stemWoodIn[activeStems[j]],0,sizeof(stemWoodIn[0]));math::MemSet(leans,0,sizeof(leans));math::MemSet(agraffeLeans,0,sizeof(agraffeLeans));leaned=true;}
         int place;float share;placeOf(i,place,share);
         const double capoW=cosineRamp((i-capoFrom+3)/6.),agraffeW=1-capoW;
         const double capoTaper=mix(1.,.82,cosineRamp((i-77.)/10.));
-        const double velU=clamp((v.strikeVel-0.62)/0.28,0.,1.),velW=velU*velU;
-        const double grandCapoBody=table->design.upright?1.:(1.+0.42*velW*cosineRamp((i-56.)/12.)*mix(1.,.35,cosineRamp((i-78.)/9.)));
-        const double caseArm=knockArm*capoW*capoTaper*velW;
-        const bool addCaseBody=!table->design.upright&&velW>0.&&capoW>0.;
-        const float capoArm=static_cast<float>(knockArm*capoW*capoTaper*grandCapoBody),agraffeArm=static_cast<float>(clamp((i-4)/24.,.25,1.)*.13*knockArm*agraffeW);
+        const double woodKeyW=cosineRamp((i-54.)/12.)*mix(1.,.42,cosineRamp((i-74.)/6.))*mix(1.,0.,cosineRamp((i-80.)/5.));
+        const double sv=clamp(static_cast<double>(v.strikeVel),0.,1.);
+        const double woodVelW=.04+.10*sv+1.06*sv*sv;
+        const double woodBase=knockArm*capoW*woodKeyW*woodVelW;
+        const double woodArm=woodBase*clamp(static_cast<double>(pull[i]<0?voicing[i]:pull[i]),0.,5.0);
+        double stemWoodArm[micCount]{};
+        for(int j=0;j<stemCount;++j){
+          const int mic=activeStems[j];
+          stemWoodArm[j]=woodBase*clamp(static_cast<double>(pull[i]<0?stemVoicing[mic][i]:pull[i]),0.,5.0);
+        }
+        const bool addWoodBody=!table->design.upright&&woodBase>0.;
+        const float capoArm=static_cast<float>(knockArm*capoW*capoTaper),agraffeArm=static_cast<float>(clamp((i-4)/24.,.25,1.)*.13*knockArm*agraffeW);
         for(int s=0;s<frames;++s){const float lean=near*v.force[3][s];
           const double s64=share,lean64=lean;
           blowAt[place][s]+=(1.-s64)*lean64;blowAt[place+1][s]+=s64*lean64;
-          if(addCaseBody)trebleCaseIn[s]+=caseArm*lean64;
+          if(addWoodBody){
+            trebleWoodIn[s]+=woodArm*lean64;
+            for(int j=0;j<stemCount;++j)stemWoodIn[activeStems[j]][s]+=stemWoodArm[j]*lean64;
+          }
           own.nearEnd[s]=static_cast<float>(own.moveNear(runBiquad(own.frame,frameGive*lean)));
           leans[place][s]+=capoArm*(1-share)*lean;leans[place+1][s]+=capoArm*share*lean;
           agraffeLeans[place][s]+=agraffeArm*(1-share)*lean;agraffeLeans[place+1][s]+=agraffeArm*share*lean;}
@@ -5549,7 +5611,7 @@ struct Piano::Impl {
       add(struck,mixChange);
     }
     if(frameRings){math::MemSet(rim,0,sizeof(rim));rimmed=true;
-      if(!leaned){math::MemSet(trebleCaseIn,0,sizeof(trebleCaseIn));math::MemSet(leans,0,sizeof(leans));math::MemSet(agraffeLeans,0,sizeof(agraffeLeans));}
+      if(!leaned){math::MemSet(trebleWoodIn,0,sizeof(trebleWoodIn));for(int j=0;j<stemCount;++j)math::MemSet(stemWoodIn[activeStems[j]],0,sizeof(stemWoodIn[0]));math::MemSet(leans,0,sizeof(leans));math::MemSet(agraffeLeans,0,sizeof(agraffeLeans));}
       const float aLp=static_cast<float>(agraffePole),aDrive=1.f-aLp;
       for(int p=0;p<points;++p){
         float alp=agraffeLp[p];
@@ -5561,29 +5623,39 @@ struct Piano::Impl {
           rim[p][s]=static_cast<float>(rkBuf[s])+alp;
         }
         agraffeLp[p]=alp;
+      }
+      if(!table->design.upright){
+        // Coherent 65-320 Hz grand treble capo-to-soundboard wood impulse into
+        // FEM soundboard modes at treble bridge point p=2 (all velocities, zero diffuse rattle),
+        // keeping each active direct stem isolated from main-mix mic fader/polarity changes.
+        constexpr float trebleWoodGain=36.0f;
+        float mainWf[chunk];
+        for(int s=0;s<frames;++s){
+          const double w=runBiquad(trebleWoodLp,runBiquad(trebleWoodHp,trebleWoodIn[s]));
+          mainWf[s]=trebleWoodGain*static_cast<float>(w);
+        }
+        for(int j=0;j<stemCount;++j){
+          const int mic=activeStems[j];
+          float stemWf[chunk];
+          bool differs=false;
+          for(int s=0;s<frames;++s){
+            const double ws=runBiquad(stemWoodLp[mic],runBiquad(stemWoodHp[mic],stemWoodIn[mic][s]));
+            stemWf[s]=trebleWoodGain*static_cast<float>(ws);
+            if(stemWf[s]!=mainWf[s])differs=true;
+          }
+          if(!stemDiverged[mic]&&differs){
+            math::MemCopy(stemStruck[mic],struck,sizeof(struck));
+            stemDiverged[mic]=true;
+          }
+          if(stemDiverged[mic])
+            for(int s=0;s<frames;++s)stemStruck[mic][2][s]+=stemWf[s];
+        }
+        for(int s=0;s<frames;++s)struck[2][s]+=mainWf[s];
       }}
-    else{for(auto& place:frameKnock)place.Clear();trebleCaseHp.Clear();}
+    else{for(auto& place:frameKnock)place.Clear();trebleWoodHp.z1=trebleWoodHp.z2=trebleWoodLp.z1=trebleWoodLp.z2=0.;for(int m=0;m<micCount;++m)stemWoodHp[m].z1=stemWoodHp[m].z2=stemWoodLp[m].z1=stemWoodLp[m].z2=0.;}
     // What the case gives the room of the knock.
     alignas(32) float cased[chunk]{};
-    if(rimmed){
-      for(int p=0;p<points;++p)for(int s=0;s<frames;++s)cased[s]+=caseSound*rim[p][s];
-      if(!table->design.upright){
-        // Velocity-gated grand treble capo-bar impacts excite warm 155-650 Hz
-        // case/cavity resonance into the room tank without muddying soft notes.
-        double tcBuf[chunk];
-        trebleCaseHp.ProcessBlock(trebleCaseIn,tcBuf,static_cast<std::size_t>(frames));
-        const float lp=trebleCasePole,drv=1.f-lp;
-        constexpr float trebleCaseBody=2.15f;
-        float st=trebleCaseLp;
-        for(int s=0;s<frames;++s){
-          st=st*lp+static_cast<float>(tcBuf[s])*drv;
-          cased[s]+=caseSound*trebleCaseBody*st;
-        }
-        trebleCaseLp=st;
-      }
-    }else{
-      trebleCaseLp=0.f;
-    }
+    if(rimmed)for(int p=0;p<points;++p)for(int s=0;s<frames;++s)cased[s]+=caseSound*rim[p][s];
     // 16-slot hammer-shank flexural modes and deterministic felt-on-wire impact noise bursts.
     alignas(32) float airEmit[points][chunk],roomAirEmit[points][chunk];
     alignas(32) float pureMechRim[points+1][chunk],pureAirEmit[points][chunk];
@@ -8274,11 +8346,9 @@ void Piano::prepare(double sampleRate){
   {const Biquad hp0=filters::Design(Shape::HighPass,knockHertz,.5412,0.,p.sampleRate);
     const Biquad hp1=filters::Design(Shape::HighPass,knockHertz,1.3066,0.,p.sampleRate);
     for(auto& place:p.frameKnock){place.Set(0,hp0);place.Set(1,hp1);}}
-  {const Biquad tcHp0=filters::Design(Shape::HighPass,155.,.5412,0.,p.sampleRate);
-    const Biquad tcHp1=filters::Design(Shape::HighPass,155.,1.3066,0.,p.sampleRate);
-    p.trebleCaseHp.Set(0,tcHp0);p.trebleCaseHp.Set(1,tcHp1);}
-  p.trebleCasePole=static_cast<float>(math::Exp(-2*pi*650./p.sampleRate));
-  p.trebleCaseLp=0.f;
+  p.trebleWoodHp=filters::Design(Shape::HighPass,65.,.7071067811865476,0.,p.sampleRate);
+  p.trebleWoodLp=filters::Design(Shape::LowPass,320.,.7071067811865476,0.,p.sampleRate);
+  for(int m=0;m<micCount;++m){p.stemWoodHp[m]=p.trebleWoodHp;p.stemWoodLp[m]=p.trebleWoodLp;}
   p.sympTiltG=static_cast<float>(1.-math::Exp(-2*pi*450./p.sampleRate));
   p.sympHaloMaxTail=static_cast<int>(math::Lround(.030*p.sampleRate));
   for(int pt=0;pt<points;++pt){
