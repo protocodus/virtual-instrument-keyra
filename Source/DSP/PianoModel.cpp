@@ -596,6 +596,10 @@ MicMechSpec micMechSpec(bool upright,int mic) noexcept {
     default:         return {1.10,1.15,4500.};  // Tube over open top: crisp hammer/damper detail
   }
 }
+inline double micHfLidScale(bool upright,int mic,int p) noexcept {
+  if(upright||mic!=micClose)return 1.;
+  return mix(.18,1.,cosineRamp((p-3.)/3.));
+}
 Plane floorPlane(const Design& d) noexcept {return d.upright?Plane{{0,1,0},-.25}:Plane{{0,0,1},-.7};}
 // A grand's lid, hinged along the bass side .28 m over the board.
 Plane lidPlane(int stop) noexcept {
@@ -828,9 +832,10 @@ void designStrings(Tables& t,int body) noexcept {
     const double uprightMid=d.upright?clamp((i-26)/10.,0.,1.)*clamp((62-i)/10.,0.,1.):0.;
     k.loss1=d.stringLossScale*(1.+.06*uprightMid)*(.12*math::Exp(.013*i)+1.38*math::Pow(trebleCurve,1.45)+altoTrebleLoss);
     k.loss2=d.stringLossScale*.72*(1.+.06*uprightMid)*(.08+.42*clamp((i-12)/40.,0,1));
-    // Gentle quadratic HF loss (avoiding 2.2x top-octave over-damping of C7-C8 H2/H3
-    // while keeping C7-C8 late horizontal decay matched to Salamander).
-    k.loss3=1.2e-9*(d.upright?1.:mix(1.,1.30,cosineRamp((i-63.)/24.)));
+    // Treble quadratic HF loss damps sustained F2/F3 metallic ring across F#6-E7
+    // while tapering back to 1.30x at B7-C8 so top fundamentals keep 0.5..2.6c shimmer.
+    const double trebleLoss3=mix(1.,2.90,cosineRamp((i-54.)/18.))*mix(1.,1.30/2.90,cosineRamp((i-78.)/8.));
+    k.loss3=1.2e-9*(d.upright?1.:trebleLoss3);
     // The top keys have no dampers: theirs is what Mute's felt takes.
     k.damper=mix(22,150,std::min(1.,i/static_cast<double>(d.undamped)));
     for(int m=0;m<maxK;++m)k.damperFelt[m]=damperFelt(d,i,k.length,m+1);
@@ -1300,7 +1305,7 @@ void designBoard(Tables& t,int body){
   for(int mic=0;mic<micCount;++mic){const MicSpec& spec=t.mic[mic];
     for(int p=0;p<points;++p)for(int ch=0;ch<2;++ch){
       const auto add=[&](HfTap tap,double g){patchMean[mic]+=g*g*tap.gain*tap.gain/(2*points);};
-      add(t.hfDirect[mic][ch][p],1);add(t.hfFloor[mic][ch][p],spec.floor);add(t.hfLid[lidStops-1][mic][ch][p],spec.lid);
+      add(t.hfDirect[mic][ch][p],1);add(t.hfFloor[mic][ch][p],spec.floor);add(t.hfLid[lidStops-1][mic][ch][p],spec.lid*micHfLidScale(d.upright,mic,p));
       for(int e=0;e<2;++e)add(t.hfDiffuse[mic][ch][p][e],1);}
   }
   double heard[2][2][maxModes]{},direct[2][2][maxModes]{},level[bins]{};
@@ -1472,7 +1477,7 @@ void designBoard(Tables& t,int body){
             return math::Polar(g*tap.gain,-w*tap.seconds);
           };
           const math::Complex h=term(t.hfDirect[mic][ch][p],1.)+term(t.hfFloor[mic][ch][p],spec.floor)
-                                +term(t.hfLid[lidStops-1][mic][ch][p],spec.lid);
+                                +term(t.hfLid[lidStops-1][mic][ch][p],spec.lid*micHfLidScale(d.upright,mic,p));
           tapPow+=math::Norm(h)/midBins;
         }
         t.lfPointGain[mic][ch][p]=static_cast<float>(math::Sqrt(t.lfPointGain[mic][ch][p]/std::max(tapPow,1e-30)));
@@ -1567,6 +1572,7 @@ struct Voice : StringMotion {
   float boltEnv=0.f,boltX1=0.f,boltX2=0.f,boltY1=0.f,boltY2=0.f;
   int pluckMuteLeft=0;
   float pluckMuteGain=1.f;
+  float strikeVel=0.f;
 };
 // A hammer against its string, from contact until it has left.
 struct Contact {
@@ -2183,6 +2189,8 @@ struct Piano::Impl {
   bool frameRings=false;              // through this chunk: decided at its boundary, or by a blow in it
   Biquad frameTravel[points];    // the blow to the string ends' travel at each keyboard place, metres
   filters::BiquadCascade2 frameKnock[points];  // the blow's lean on the capo bar to the edge's places, above knockHertz
+  filters::BiquadCascade2 trebleCaseHp;
+  float trebleCaseLp=0.f,trebleCasePole=0.f; // 650 Hz 1-pole LP for grand treble capo case-cavity bloom
 
   // The ideal string's pitch against the key's in equal temperament: the
   // string's stiffness raises its first partial, which is the one tuned.
@@ -4722,9 +4730,10 @@ struct Piano::Impl {
             add(t.hfDirect[mic][ch][p],directGain);
             const double dg=directGain*t.hfDirect[mic][ch][p].gain,dg2=dg*dg;
             for(int z=0;z<hfZones;++z){const double wz=t.hfZoneWeight[p][z];zoneDirectSq[z]+=wz*wz*dg2;zoneWeightSq[z]+=wz*wz;}
+            const double hfLidScale=micHfLidScale(t.design.upright,mic,p);
             add(t.hfFloor[mic][ch][p],gain*spec.floor);
-            add(t.hfLid[stop][mic][ch][p],gain*spec.lid*(1-between));
-            add(t.hfLid[stop+1][mic][ch][p],gain*spec.lid*between);
+            add(t.hfLid[stop][mic][ch][p],gain*spec.lid*hfLidScale*(1-between));
+            add(t.hfLid[stop+1][mic][ch][p],gain*spec.lid*hfLidScale*between);
             for(int e=0;e<2;++e)addBesideOnly(t.hfDiffuse[mic][ch][p][e],gain*(1-.6*shut)*.45);
             const int cIn=mic==micTube?0:ch;
             const auto addAir=[&](HfTap tap,double g){
@@ -4959,7 +4968,7 @@ struct Piano::Impl {
   void retireVoice(int i) noexcept {
     Voice& v=voices[i];
     v.active=false;v.forcing=false;v.twoPole=false;v.sounding=0;v.bloomLp=v.bloomBandLp=v.bloomHpState=0;v.bloomEnv=0;
-    v.boltEnv=v.boltX1=v.boltX2=v.boltY1=v.boltY2=0;v.pluckMuteLeft=0;v.pluckMuteGain=1.f;
+    v.boltEnv=v.boltX1=v.boltX2=v.boltY1=v.boltY2=0;v.pluckMuteLeft=0;v.pluckMuteGain=1.f;v.strikeVel=0.f;
     for(int m=0;m<maxLong;++m)v.longY1[m]=v.longY2[m]=0;
     math::MemSet(v.re,0,sizeof(v.re));math::MemSet(v.im,0,sizeof(v.im));math::MemSet(v.force,0,sizeof(v.force));
     OwnMotion& own=ownMotion[i];
@@ -4976,7 +4985,7 @@ struct Piano::Impl {
       pendingReleaseCount=0;
     }
     pedalSpeedScale=1.f;
-    for(auto& v:voices){v.active=false;v.forcing=false;v.twoPole=false;v.sounding=0;v.damper=0;v.appliedDamper=-1;v.bloomLp=v.bloomBandLp=v.bloomHpState=0;v.bloomEnv=0;v.boltEnv=v.boltX1=v.boltX2=v.boltY1=v.boltY2=0;v.pluckMuteLeft=0;v.pluckMuteGain=1.f;for(int m=0;m<maxLong;++m)v.longY1[m]=v.longY2[m]=0;
+    for(auto& v:voices){v.active=false;v.forcing=false;v.twoPole=false;v.sounding=0;v.damper=0;v.appliedDamper=-1;v.bloomLp=v.bloomBandLp=v.bloomHpState=0;v.bloomEnv=0;v.boltEnv=v.boltX1=v.boltX2=v.boltY1=v.boltY2=0;v.pluckMuteLeft=0;v.pluckMuteGain=1.f;v.strikeVel=0.f;for(int m=0;m<maxLong;++m)v.longY1[m]=v.longY2[m]=0;
       math::MemSet(v.re,0,sizeof(v.re));math::MemSet(v.im,0,sizeof(v.im));math::MemSet(v.force,0,sizeof(v.force));}
     contactSpan=0;
     zeroAllBankState();
@@ -5010,6 +5019,8 @@ struct Piano::Impl {
     frameRings=false;for(auto& f:frameTravel)f.z1=f.z2=0;
     for(double& x:frameAt)x=0;
     for(auto& place:frameKnock)place.Clear();
+    trebleCaseHp.Clear();
+    trebleCaseLp=0.f;
     for(int i=0;i<keyCount;++i){bankAwake[i]=false;bankEnergy[i]=0;}
     lifts=0;
     // Silence takes the microphones' mix at once.
@@ -5156,6 +5167,9 @@ struct Piano::Impl {
     frameRings=false;for(const auto& f:frameTravel)frameRings=frameRings||fastAbs(f.z1)+fastAbs(f.z2)>still;
     for(const auto& place:frameKnock)
       frameRings=frameRings||fastAbs(place.z1[0])+fastAbs(place.z1[1])+fastAbs(place.z2[0])+fastAbs(place.z2[1])>still;
+    frameRings=frameRings||fastAbs(trebleCaseHp.z1[0])+fastAbs(trebleCaseHp.z1[1])+fastAbs(trebleCaseHp.z2[0])+fastAbs(trebleCaseHp.z2[1])>still;
+    if(fastAbsf(trebleCaseLp)<still)trebleCaseLp=0.f;
+    frameRings=frameRings||trebleCaseLp!=0.f;sounding=sounding||trebleCaseLp!=0.f;
     for(float& x:agraffeLp){if(fastAbsf(x)<still)x=0;frameRings=frameRings||x!=0;sounding=sounding||x!=0;}
     for(auto& sv:shankPool){
       if(!sv.active)continue;
@@ -5353,7 +5367,7 @@ struct Piano::Impl {
       stemDiverged[m]=!sameBoard[m]||!mixHeard[m];
       if(stemDiverged[m])math::MemCopy(stemStruck[m],struck,sizeof(struck));
     }
-    double blowAt[points][chunk];
+    double blowAt[points][chunk],trebleCaseIn[chunk];
     // What reaches the board's edge at each of its places, and last at all
     // of them alike: the blows' lean on the capo bar (rim) and the mechanics
     // (mechRim, projected through the shared 2-channel mechBoard).
@@ -5365,14 +5379,19 @@ struct Piano::Impl {
       if(!v.active)continue;
       OwnMotion& own=ownMotion[i];
       if(v.forcing){const float near=static_cast<float>(1-table->keys[i].strike);
-        if(!leaned){math::MemSet(blowAt,0,sizeof(blowAt));math::MemSet(leans,0,sizeof(leans));math::MemSet(agraffeLeans,0,sizeof(agraffeLeans));leaned=true;}
+        if(!leaned){math::MemSet(blowAt,0,sizeof(blowAt));math::MemSet(trebleCaseIn,0,sizeof(trebleCaseIn));math::MemSet(leans,0,sizeof(leans));math::MemSet(agraffeLeans,0,sizeof(agraffeLeans));leaned=true;}
         int place;float share;placeOf(i,place,share);
         const double capoW=cosineRamp((i-capoFrom+3)/6.),agraffeW=1-capoW;
-        const double capoTaper=mix(1.,.78,cosineRamp((i-75.)/12.));
-        const float capoArm=static_cast<float>(knockArm*capoW*capoTaper),agraffeArm=static_cast<float>(clamp((i-4)/24.,.25,1.)*.13*knockArm*agraffeW);
+        const double capoTaper=mix(1.,.82,cosineRamp((i-77.)/10.));
+        const double velU=clamp((v.strikeVel-0.62)/0.28,0.,1.),velW=velU*velU;
+        const double grandCapoBody=table->design.upright?1.:(1.+0.42*velW*cosineRamp((i-56.)/12.)*mix(1.,.35,cosineRamp((i-78.)/9.)));
+        const double caseArm=knockArm*capoW*capoTaper*velW;
+        const bool addCaseBody=!table->design.upright&&velW>0.&&capoW>0.;
+        const float capoArm=static_cast<float>(knockArm*capoW*capoTaper*grandCapoBody),agraffeArm=static_cast<float>(clamp((i-4)/24.,.25,1.)*.13*knockArm*agraffeW);
         for(int s=0;s<frames;++s){const float lean=near*v.force[3][s];
           const double s64=share,lean64=lean;
           blowAt[place][s]+=(1.-s64)*lean64;blowAt[place+1][s]+=s64*lean64;
+          if(addCaseBody)trebleCaseIn[s]+=caseArm*lean64;
           own.nearEnd[s]=static_cast<float>(own.moveNear(runBiquad(own.frame,frameGive*lean)));
           leans[place][s]+=capoArm*(1-share)*lean;leans[place+1][s]+=capoArm*share*lean;
           agraffeLeans[place][s]+=agraffeArm*(1-share)*lean;agraffeLeans[place+1][s]+=agraffeArm*share*lean;}
@@ -5427,7 +5446,7 @@ struct Piano::Impl {
         const float w=static_cast<float>(clamp((i-9)/6.,0.,1.)*clamp((59-i)/8.,0.,1.));
         const double lpG=bloomLpG,bG=bloomBandG,hpG=bloomHpG;
         const float att=bloomAtt,attA=bloomAttA,rel=bloomRel,relA=bloomRelA;
-        const float invDrive=1.f/18.f,invEnv=1.f/10.f,gain=.50f*w;
+        const float invDrive=1.f/45.f,invEnv=1.f/28.f,gain=.08f*w;
         double lpS=v.bloomLp,xbS=v.bloomBandLp,hpS=v.bloomHpState;
         float env=v.bloomEnv;
         float envBuf[chunk],xbBuf[chunk];
@@ -5530,7 +5549,7 @@ struct Piano::Impl {
       add(struck,mixChange);
     }
     if(frameRings){math::MemSet(rim,0,sizeof(rim));rimmed=true;
-      if(!leaned){math::MemSet(leans,0,sizeof(leans));math::MemSet(agraffeLeans,0,sizeof(agraffeLeans));}
+      if(!leaned){math::MemSet(trebleCaseIn,0,sizeof(trebleCaseIn));math::MemSet(leans,0,sizeof(leans));math::MemSet(agraffeLeans,0,sizeof(agraffeLeans));}
       const float aLp=static_cast<float>(agraffePole),aDrive=1.f-aLp;
       for(int p=0;p<points;++p){
         float alp=agraffeLp[p];
@@ -5543,10 +5562,28 @@ struct Piano::Impl {
         }
         agraffeLp[p]=alp;
       }}
-    else{for(auto& place:frameKnock)place.Clear();}
+    else{for(auto& place:frameKnock)place.Clear();trebleCaseHp.Clear();}
     // What the case gives the room of the knock.
     alignas(32) float cased[chunk]{};
-    if(rimmed)for(int p=0;p<points;++p)for(int s=0;s<frames;++s)cased[s]+=caseSound*rim[p][s];
+    if(rimmed){
+      for(int p=0;p<points;++p)for(int s=0;s<frames;++s)cased[s]+=caseSound*rim[p][s];
+      if(!table->design.upright){
+        // Velocity-gated grand treble capo-bar impacts excite warm 155-650 Hz
+        // case/cavity resonance into the room tank without muddying soft notes.
+        double tcBuf[chunk];
+        trebleCaseHp.ProcessBlock(trebleCaseIn,tcBuf,static_cast<std::size_t>(frames));
+        const float lp=trebleCasePole,drv=1.f-lp;
+        constexpr float trebleCaseBody=2.15f;
+        float st=trebleCaseLp;
+        for(int s=0;s<frames;++s){
+          st=st*lp+static_cast<float>(tcBuf[s])*drv;
+          cased[s]+=caseSound*trebleCaseBody*st;
+        }
+        trebleCaseLp=st;
+      }
+    }else{
+      trebleCaseLp=0.f;
+    }
     // 16-slot hammer-shank flexural modes and deterministic felt-on-wire impact noise bursts.
     alignas(32) float airEmit[points][chunk],roomAirEmit[points][chunk];
     alignas(32) float pureMechRim[points+1][chunk],pureAirEmit[points][chunk];
@@ -8237,6 +8274,11 @@ void Piano::prepare(double sampleRate){
   {const Biquad hp0=filters::Design(Shape::HighPass,knockHertz,.5412,0.,p.sampleRate);
     const Biquad hp1=filters::Design(Shape::HighPass,knockHertz,1.3066,0.,p.sampleRate);
     for(auto& place:p.frameKnock){place.Set(0,hp0);place.Set(1,hp1);}}
+  {const Biquad tcHp0=filters::Design(Shape::HighPass,155.,.5412,0.,p.sampleRate);
+    const Biquad tcHp1=filters::Design(Shape::HighPass,155.,1.3066,0.,p.sampleRate);
+    p.trebleCaseHp.Set(0,tcHp0);p.trebleCaseHp.Set(1,tcHp1);}
+  p.trebleCasePole=static_cast<float>(math::Exp(-2*pi*650./p.sampleRate));
+  p.trebleCaseLp=0.f;
   p.sympTiltG=static_cast<float>(1.-math::Exp(-2*pi*450./p.sampleRate));
   p.sympHaloMaxTail=static_cast<int>(math::Lround(.030*p.sampleRate));
   for(int pt=0;pt<points;++pt){
@@ -8336,14 +8378,14 @@ void Piano::strike(int key,float velocity,float soft,std::uint32_t chance) noexc
     auto& own=p.ownMotion[key];own.travel=own.crossTravel=own.near=0;
     own.frame=p.frameTravel[0];own.frame.z1=own.frame.z2=0;
     v.bloomLp=v.bloomBandLp=v.bloomHpState=0;v.bloomEnv=0;
-    v.boltEnv=v.boltX1=v.boltX2=v.boltY1=v.boltY2=0;v.pluckMuteLeft=0;v.pluckMuteGain=1.f;
+    v.boltEnv=v.boltX1=v.boltX2=v.boltY1=v.boltY2=0;v.pluckMuteLeft=0;v.pluckMuteGain=1.f;v.strikeVel=0.f;
   }
   // What still rings keeps ringing; the blow adds to it.
   // The key's modes, losses and bridge pull are constant until its scale
   // or pitch changes. The hammer and the current damper always start anew.
   p.leaveTwoPole(key);
   if(!v.strikeDesignReady)p.build(v,key);
-  v.appliedDamper=-1;v.glide=0;
+  v.appliedDamper=-1;v.glide=0;v.strikeVel=static_cast<float>(clamp(velocity,0.,1.));
   v.sounding=v.partials;v.active=true;v.forcing=true;
   // The key lifts its damper before the hammer arrives.
   v.damper=p.bankDamper[key]=p.muted();

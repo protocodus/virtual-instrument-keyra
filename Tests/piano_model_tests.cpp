@@ -924,7 +924,8 @@ int main(){
     }
     std::cout<<"Etude Bb octaves: A#5="<<bb5<<" dB, D4="<<d4<<" F4="<<f4<<" A#4="<<bb4<<" D5="<<d5
              <<" maxNonChord="<<maxNonChord<<" (diff="<<(maxNonChord-bb5)<<" dB)\n";
-    check(d4>bb5-12&&f4>bb5-12&&bb4>maxNonChord+6&&d5>maxNonChord+5,"harmonic Bb chord partials remain strong under sustain");
+    // With clean bloom (no 5*Bb2 overdrive into D5), D5 stays >4 dB above unplayed neighbors.
+    check(d4>bb5-12&&f4>bb5-12&&bb4>maxNonChord+6&&d5>maxNonChord+4,"harmonic Bb chord partials remain strong under sustain");
   }
   {
     // The speaking length is damped at the key. The duplex length lies
@@ -4149,6 +4150,59 @@ int main(){
           check(ok,"Resonator In sanitizes NaN/Inf/DC/+100 external signals safely across all 5 bodies");
         }
       }
+    }
+  }
+  {
+    // Treble realism regression (Concert Grand Close mic with room):
+    // F#6 damps harsh F2 metallic ring while A6/C7 keep warm 80-1000 Hz soundboard
+    // and case body without C8 over-booming.
+    const auto keyOf=[](int midi){return midi-21;};
+    const auto bandShareDb=[&](const Take& t,double lo,double hi,double from,double to){
+      const double pLo=std::pow(10.,t.above(lo,from,to)/10.),pHi=std::pow(10.,t.above(hi,from,to)/10.);
+      return 10.*std::log10(std::max(pLo-pHi,1e-30));
+    };
+    const auto measureTreble=[&](int midi,double& midF2,double& midWood){
+      Controls c;c.body=Body::concertGrand;c.roomHeard=true;c.room=.6f;c.mechanics=.175f;c.detune=.3f;c.stretch=1.f;
+      std::fill_n(c.mic,keyra::model::micCount,0.f);c.mic[keyra::model::micClose]=1.f;
+      const int k=keyOf(midi);
+      b.start(c);piano.holdDamper(k,true);piano.strike(k,115.f/127.f);b.run(.30);
+      const double f0Nom=440.*std::pow(2.,(midi-69)/12.)*1.015;
+      const double f0=b.take.pitch(f0Nom,.02,.25,60.);
+      const double f1=bandShareDb(b.take,.88*f0,1.14*f0,.04,.25);
+      midF2=bandShareDb(b.take,1.88*f0,2.22*f0,.04,.25)-f1;
+      midWood=bandShareDb(b.take,80.,1000.,.04,.25)-f1;
+    };
+    double fs6F2=0,fs6Wood=0,a6F2=0,a6Wood=0,c7F2=0,c7Wood=0,c8F2=0,c8Wood=0;
+    measureTreble(90,fs6F2,fs6Wood);
+    measureTreble(93,a6F2,a6Wood);
+    measureTreble(96,c7F2,c7Wood);
+    measureTreble(108,c8F2,c8Wood);
+    std::cout<<"Treble body/ring (vel=115, Close+Room=0.6): "
+             <<"F#6(F2="<<fs6F2<<",wood="<<fs6Wood<<") "
+             <<"A6(wood="<<a6Wood<<") C7(wood="<<c7Wood<<") C8(wood="<<c8Wood<<") dB\n";
+    check(fs6F2<=-13.5,"Concert Grand F#6 tames metallic F2 ring (<= -13.5 dB rel F1)");
+    check(a6Wood>=-21.&&a6Wood<=-12.&&c7Wood>=-21.&&c7Wood<=-12.,
+          "Concert Grand A6/C7 keep warm 80-1000 Hz case/soundboard body (-21..-12 dB rel F1)");
+    check(c8Wood<-11.,"Concert Grand C8 keeps 80-1000 Hz body controlled (< -11 dB rel F1)");
+    {
+      // Bloom odd-order distortion cleanliness: 5*f1 intermodulation stays < -42 dB rel F1
+      // on Concert Grand C4 at vel=115, well clear of the stiff 5th partial.
+      Controls c=bare();c.body=Body::concertGrand;c.detune=0.f;c.mechanics=0.f;
+      b.start(c);piano.holdDamper(keyOf(60),true);piano.strike(keyOf(60),115.f/127.f);b.run(1.10);
+      const std::size_t a=b.take.at(.08),n=b.take.at(1.08)-a;
+      const auto toneBh=[&](double hz){
+        double re=0,im=0,wsum=0;const double wstep=2*pi*hz/rate;
+        for(std::size_t k=0;k<n;++k){
+          const double u=2*pi*k/(n-1),win=.35875-.48829*std::cos(u)+.14128*std::cos(2*u)-.01168*std::cos(3*u);
+          const double x=b.take.left[a+k]*win,ph=wstep*k;
+          re+=x*std::cos(ph);im+=x*std::sin(ph);wsum+=win;
+        }
+        return 20.*std::log10(2.*std::hypot(re,im)/std::max(wsum,1e-30)+1e-15);
+      };
+      const double f1=b.take.pitch(261.6256,.08,.58,40.);
+      const double d5=toneBh(5.*f1)-toneBh(f1);
+      std::cout<<"C4 ff (vel=115) 5*f1 bloom distortion rel F1: "<<d5<<" dB\n";
+      check(b.take.finite()&&d5<-42.,"Concert Grand C4 keeps 5*f1 odd-order bloom distortion < -42 dB rel F1");
     }
   }
   std::cout<<"piano_model_failures="<<failures<<'\n';
