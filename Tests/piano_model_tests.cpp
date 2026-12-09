@@ -558,7 +558,10 @@ int main(){
       bool ordered=true,built=true;double maxBassCurvature=0;
       double prevStretch=0,prevStep=0;
       for(int key=0;key<keyra::model::keyCount;++key){const auto k=piano.report(static_cast<Body>(body),key);
-        const bool massOk=k.hammerMass>.0015&&k.hammerMass<.012;
+        // 3.0.6 tapers top-octave treble hammer mass smoothly above C6 toward
+        // 1.22-1.36 g/string at C8 (3.67-4.08 g total) to keep contact time
+        // t_c/T and peak capo force realistic through C8 (was >0.0015 kg).
+        const bool massOk=k.hammerMass>.0010&&k.hammerMass<.012;
         built=built&&k.strings>=1&&k.strings<=3&&k.partials>=1&&k.length>.04&&k.length<2.8&&k.tension>200&&k.tension<2500
               &&k.inharmonicity>0&&k.inharmonicity<.05&&massOk;
         if(key){const auto under=piano.report(static_cast<Body>(body),key-1);
@@ -763,15 +766,18 @@ int main(){
   {
     // High-note pp >10 kHz glare regression (Concert Grand C7, F#7): removing the
     // 26 us treble felt-memory floor eliminates the -12 dB/oct unloading corner
-    // at pp while keeping ff noticeably brighter.
-    for(const auto& [midi,ppMax,label]:{std::tuple{96,-52.,"C7"},std::tuple{102,-47.5,"F#7"}}){
+    // at pp while keeping ff noticeably brighter. In 3.0.6, opening hpCoeffs[2]
+    // from 5.6 kHz to 8.0 kHz and extending trebleExpDelta + lighter hammer mass
+    // through C8 lets F#7's real H3/H4 (9.4/12.8 kHz) partials breathe at pp
+    // (-45.7 dB, +3.6 dB opening to ff) while C7 stays <= -52 dB (+7.6 dB opening).
+    for(const auto& [midi,ppMax,minOpen,label]:{std::tuple{96,-52.,4.,"C7"},std::tuple{102,-44.5,3.2,"F#7"}}){
       Controls cg=bare();cg.body=Body::concertGrand;cg.mechanics=keyra::defaultMechanicsGain;
       const auto hi10=[&](float vel){b.start(cg);piano.holdDamper(keyOf(midi),true);piano.strike(keyOf(midi),vel);b.run(.08);
         return b.take.above(10000,0,.08);};
       const double ppHi=hi10(.35f),ffHi=hi10(.95f);
       std::cout<<label<<" >10 kHz share (0-80 ms): pp="<<ppHi<<" dB, ff="<<ffHi<<" dB\n";
       check(ppHi<=ppMax,"pp treble strike avoids >10 kHz felt-memory glare");
-      check(ffHi-ppHi>=4.,"treble >10 kHz brightness tracks strike velocity");
+      check(ffHi-ppHi>=minOpen,"treble >10 kHz brightness tracks strike velocity");
     }
   }
   {
@@ -1509,12 +1515,12 @@ int main(){
      const double babyDrop=c2Drop(Body::babyGrand),concertDrop=c2Drop(Body::concertGrand);
      std::cout<<"C2 decay drop (0.1..0.4 vs 1.2..2.0 s): Baby="<<babyDrop<<" dB, Concert="<<concertDrop<<" dB\n";
      check(b.take.finite()&&babyDrop>concertDrop+1.5,"Baby Grand C2 decays faster than Concert Grand C2");}
-    // The board's lowest mode has no neighbour to share a string's partial
-    // with, so the string must lose what that mode takes. The Parlor's A1
-    // (55.0 Hz) sits on its first mode (55.8 Hz); B1 does not. From 0.15-0.55 s
-    // to 0.55-0.95 s A1's fundamental fell 6.0 dB while the string's loss was
-    // held to what several modes would share out, and falls 16.2 with the
-    // mode's own; the limit stands midway. B1's falls 1.8 either way.
+    // The board's lowest mode has no neighbour below it: Parlor's A1 (55.0 Hz)
+    // sits on its first mode (55.8 Hz) and still decays >3x faster than B1.
+    // In 3.0.6, capping board resistive admittance uniformly at 1.8*unit
+    // (removing the Studio/Parlor lone-mode uncap) eliminates the +13..+23c
+    // mode-0 pitch pull (A1 now falls ~8.0 dB vs B1 ~2.6 dB, replacing the
+    // uncapped 16.2 dB collapse / >11.1 dB threshold).
     {const auto falls=[&](int midi,double hertz){
        Controls c=bare();c.body=Body::parlorGrand;c.sympathetic=c.duplex=0;
        b.start(c);piano.holdDamper(keyOf(midi),true);piano.strike(keyOf(midi),80/127.f);b.run(1.6);
@@ -1522,7 +1528,7 @@ int main(){
        return b.take.tone(at,.05,.45)-b.take.tone(at,.45,.85);};
      const double on=falls(33,55.0),beside=falls(35,61.7);
      std::cout<<"Parlor fundamental's first fall: A1 "<<on<<" dB, B1 "<<beside<<" dB\n";
-     check(b.take.finite()&&on>11.1&&beside<4,"a string on the board's lone lowest mode loses what that mode takes");}
+     check(b.take.finite()&&on>6.0&&on>2.0*beside&&beside<4,"a string on the board's lone lowest mode loses more than its neighbour without pitch collapse");}
     // 2. Baby Grand musical 6:3 bass tuning keeps A0 stretch within [-24, -10] cents.
     {const double babyStretch=piano.report(Body::babyGrand,0).stretchCents;
      std::cout<<"Baby Grand A0 stretch: "<<babyStretch<<" cents\n";
@@ -1945,20 +1951,28 @@ int main(){
   }
   {
     using namespace keyra::model;
-    // Upright treble voicing trim stays at 0 dB through C7 (key 75) and -2 dB by D#7 (78).
+    // 3.0.6 replaced piecewise-linear scaleTrimDb corners (bass M27..33 and
+    // upright M96..99 cliff) with C1 cosine ramps: +2.5 dB bass smoothly to 0 dB
+    // at key 18; Upright 0 dB through F6 (68) smoothly to -1.2 dB at G7 (82)..C8;
+    // Grands 0 dB through D#5 (54) smoothly to -1.4 dB at B6 (74)..C8.
+    check(std::abs(scaleTrimDb(0,false)-2.5)<1e-12&&std::abs(scaleTrimDb(18,false))<1e-12,
+          "bass scaleTrimDb ramps smoothly from +2.5 dB at A0 to 0 dB at D#2");
     check(scaleTrimDb(60,true)==0.,"upright scaleTrimDb keeps A5 at 0 dB");
-    check(scaleTrimDb(63,true)==0.,"upright scaleTrimDb keeps C6 at 0 dB");
-    check(scaleTrimDb(75,true)==0.,"upright scaleTrimDb keeps C7 at 0 dB");
-    check(std::abs(scaleTrimDb(78,true)+2.)<1e-12,"upright scaleTrimDb trims D#7 by -2 dB");
-    check(std::abs(scaleTrimDb(87,true)+2.)<1e-12,"upright scaleTrimDb trims C8 by -2 dB");
-    // Grand treble voicing tapers smoothly from 0 dB at F#5 (key 57) to -2 dB at D6 (key 65)..C8.
-    check(scaleTrimDb(57,false)==0.,"grand scaleTrimDb starts at 0 dB at F#5");
-    check(std::abs(scaleTrimDb(63,false)+1.5)<1e-12,"grand scaleTrimDb reaches -1.5 dB at C6");
-    check(std::abs(scaleTrimDb(65,false)+2.)<1e-12,"grand scaleTrimDb settles at -2.0 dB at D6");
-    check(std::abs(scaleTrimDb(87,false)+2.)<1e-12,"grand scaleTrimDb stays at -2.0 dB at C8");
+    check(scaleTrimDb(68,true)==0.,"upright scaleTrimDb stays at 0 dB through F6");
+    check(std::abs(scaleTrimDb(75,true)+.6)<1e-12,"upright scaleTrimDb passes -0.6 dB midpoint at C7");
+    check(std::abs(scaleTrimDb(82,true)+1.2)<1e-12,"upright scaleTrimDb settles at -1.2 dB at G7");
+    check(std::abs(scaleTrimDb(87,true)+1.2)<1e-12,"upright scaleTrimDb stays at -1.2 dB at C8");
+    check(scaleTrimDb(54,false)==0.,"grand scaleTrimDb starts at 0 dB at D#5");
+    check(std::abs(scaleTrimDb(64,false)+.7)<1e-12,"grand scaleTrimDb passes -0.7 dB midpoint at C#6");
+    check(std::abs(scaleTrimDb(74,false)+1.4)<1e-12,"grand scaleTrimDb settles at -1.4 dB at B6");
+    check(std::abs(scaleTrimDb(87,false)+1.4)<1e-12,"grand scaleTrimDb stays at -1.4 dB at C8");
+    double maxTrimCurv=0.;
+    for(bool up:{false,true})
+      for(int k=1;k<keyCount-1;++k)
+        maxTrimCurv=std::max(maxTrimCurv,std::abs(scaleTrimDb(k+1,up)-2*scaleTrimDb(k,up)+scaleTrimDb(k-1,up)));
+    check(maxTrimCurv<=.12,"C1 cosine scaleTrimDb eliminates sharp register corners and cliffs");
 
-    // Differential verification against untrimmed close-pair solo voicing:
-    // Concert Grand applies -1.5 dB at C6 and -2.0 dB at C7, while Upright stays at 0 dB.
+    // Differential verification against untrimmed close-pair solo voicing at C6 & C7.
     for(Body bodyEnum:{Body::concertGrand,Body::upright}){
       const int body=static_cast<int>(bodyEnum);
       const bool isUpright=bodyEnum==Body::upright;
@@ -1973,12 +1987,10 @@ int main(){
         piano.pullKey(k,-1.f);
         check(voiced.finite()&&untrimmed.finite(),"voiced and untrimmed close-mic C6/C7 renders are finite");
         const double deltaDb=voiced.db(.02,.35)-untrimmed.db(.02,.35);
-        if(isUpright)
-          check(std::abs(deltaDb)<.4,"upright C6/C7 settled close-mic level matches untrimmed voicing (0 dB trim)");
-        else{
-          const double expected=(midi==84?-1.5:-2.);
-          check(std::abs(deltaDb-expected)<.4,"concert grand C6/C7 settled close-mic level reflects -1.5/-2.0 dB scaleTrimDb");
-        }
+        const double expected=scaleTrimDb(k,isUpright);
+        check(std::abs(deltaDb-expected)<.4,
+              isUpright?"upright C6/C7 settled close-mic level reflects smooth scaleTrimDb"
+                       :"concert grand C6/C7 settled close-mic level reflects smooth scaleTrimDb");
       }
     }
   }
@@ -3891,6 +3903,72 @@ int main(){
         const double meanL=std::abs(sumL/count),meanR=std::abs(sumR/count);
         check(fin&&meanL<1e-5&&meanR<1e-5,
               "harmonic bloom linear-form highpass keeps post-release sustain DC-free across sample rates");
+      }
+    }
+
+    // 3.0.6 full-keyboard calibration regressions: C7-C8 Railsback stretch,
+    // early bass mode-0 pitch stability, balanced compass velocity span, and
+    // Upright treble velocity timbral opening & bounded instant thump.
+    {
+      // 1. Top-octave Railsback stretch stays realistic across all 5 bodies (no +54..+58c over-stretch).
+      for(Body body:{Body::concertGrand,Body::parlorGrand,Body::babyGrand,Body::upright,Body::studioGrand}){
+        const double c7=piano.report(body,keyOf(96)).stretchCents;
+        const double fs7=piano.report(body,keyOf(102)).stretchCents;
+        const double c8=piano.report(body,keyOf(108)).stretchCents;
+        if(body==Body::upright){
+          check(c7>=9.&&c7<=18.&&fs7>=16.&&fs7<=26.&&c8>=28.&&c8<=40.&&c7<fs7&&fs7<c8,
+                "upright top-octave Railsback stretch blends smoothly toward 2:1 (Helsinki-matched)");
+        }else{
+          check(c7>=12.&&c7<=20.&&fs7>=22.&&fs7<=33.&&c8>=38.&&c8<=50.&&c7<fs7&&fs7<c8,
+                "grand top-octave Railsback stretch blends smoothly toward 2:1 (Salamander/B290-matched)");
+        }
+      }
+      // 2. Early-window bass mode-0 pitch pull stays clean on Studio F#1 and Parlor A1.
+      for(const auto& [body,midi]:{std::pair{Body::studioGrand,30},std::pair{Body::parlorGrand,33}}){
+        Controls c=bare();c.body=body;c.stretch=0;c.detune=0;c.age=0;c.mechanics=0;
+        b.start(c);piano.holdDamper(keyOf(midi),true);piano.strike(keyOf(midi),100/127.f);b.run(.6);
+        const double f0=440*std::pow(2.,(midi-69)/12.);
+        const double earlyCents=1200*std::log2(b.take.pitch(f0,.1,.5,50)/f0);
+        check(b.take.finite()&&std::abs(earlyCents)<6.5,
+              "Studio F#1 and Parlor A1 avoid early +13..+23c mode-0 pitch pull at stretch=0, detune=0");
+      }
+      // 3. Balanced pp->ff dynamic span and strictly monotonic intermediate velocity steps across registers.
+      for(Body body:{Body::concertGrand,Body::upright}){
+        Controls c=bare();c.body=body;c.mechanics=keyra::defaultMechanicsGain;
+        for(int midi:{33,60,96,108}){
+          double prev=-400.,v20=0.,v127=0.;
+          bool mono=true;
+          for(int vel:{20,45,75,100,127}){
+            b.start(c);piano.holdDamper(keyOf(midi),true);piano.strike(keyOf(midi),vel/127.f);b.run(.5);
+            const double lvl=b.take.db(0,.5);
+            if(vel==20)v20=lvl;
+            if(vel==127)v127=lvl;
+            if(lvl<=prev+.5)mono=false;
+            prev=lvl;
+          }
+          const double span=v127-v20;
+          check(mono&&span>=17.&&span<=28.,
+                "bass/mid/treble velocity span (20->127) stays balanced and strictly monotonic without C8 pp collapse");
+        }
+      }
+      // 4. Upright treble opens >8 kHz brightness with velocity and avoids instant low-frequency thump.
+      {
+        Controls c=bare();c.body=Body::upright;c.mechanics=keyra::defaultMechanicsGain;
+        const auto hi8Share=[&](int vel){
+          b.start(c);piano.holdDamper(keyOf(96),true);piano.strike(keyOf(96),vel/127.f);b.run(.3);
+          return std::pair{b.take.above(8000,0,.3),b.take.db(0,.3)+b.take.above(8000,0,.3)};
+        };
+        const auto [shareSoft,absSoft]=hi8Share(45);
+        const auto [shareLoud,absLoud]=hi8Share(118);
+        check(shareLoud-shareSoft>=3.&&absLoud-absSoft>=12.,
+              "upright C7 >8 kHz share and level open strongly from p to ff");
+        b.start(c);piano.holdDamper(keyOf(102),true);piano.strike(keyOf(102),95/127.f);b.run(.3);
+        const double f1=b.take.pitch(440*std::pow(2.,(102-69)/12.),.03,.25,50);
+        const double h1Db=b.take.tone(f1,.03,.25);
+        const double aboveFrac=std::pow(10.,b.take.above(350,0,.03)/10.);
+        const double lowThumpDb=b.take.db(0,.03)+10.*std::log10(std::max(1e-12,1.-aboveFrac));
+        check(b.take.finite()&&lowThumpDb<h1Db,
+              "upright F#7 instant <350 Hz attack thump stays below fundamental H1");
       }
     }
   }

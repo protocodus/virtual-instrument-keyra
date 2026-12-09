@@ -89,7 +89,6 @@ constexpr int lidStops=3;
 constexpr double lidAngles[lidStops]{0,14*pi/180,38*pi/180};
 constexpr int bankPartials=10,duplexModes=2,bankSlots=bankPartials+duplexModes;
 constexpr int duplexFrom=51; // C5: lowest grand key with duplex scales
-constexpr int bridgeSnapFrom=68; // F6: keys >= 68 snap bridge segment weights across all paths
 constexpr int bankUpperSlots=16; // partials 13..28 (4 Four vectors) for non-duplex keys whose 12th design partial lies below t.crossover
 static_assert(bankUpperSlots==16,"the upper open strings' modes fill four vectors");
 constexpr int chunk=32;
@@ -129,6 +128,7 @@ Rng seeded(int a,int b,int c=0) noexcept {
 double clamp(double x,double lo,double hi) noexcept {return x!=x?lo:x<lo?lo:x>hi?hi:x;}
 float clampf(float x,float lo,float hi) noexcept {return x!=x?lo:x<lo?lo:x>hi?hi:x;}
 double mix(double a,double b,double t) noexcept {return a+(b-a)*t;}
+double cosineRamp(double x) noexcept {const double u=clamp(x,0.,1.);return .5-.5*math::Cos(pi*u);}
 #if defined(__clang__) || defined(__GNUC__)
 #define KEYRA_FORCE_INLINE __attribute__((always_inline)) inline
 #else
@@ -319,8 +319,9 @@ constexpr Design designs[]{
   {false,1.40,8,26,26,1.42,1.12,{.86,.11},{.20,.82},69,true,.98,.66,65,.014,.011,.25,19.5,6500,3800,.60,.52,.121,8, 1.22,-0.08,1.01,0.98,1.08},
   // 1.50 m baby grand (crisp, percussive, quicker sustain, musical 6:3 bass tuning)
   {false,1.14,10,28,28,1.40,.86,{.86,.13},{.18,.84},68,true,.90,1.16,80,.014,.011,.25,19.5,6500,3800,.56,.42,.114,6, 0.92, 0.03,1.01,1.12,0.88},
-  // 1.25 m upright (warm soft felt, thicker less-tapered bridge, realistic wound bass B)
-  {true,1.18,10,30,30,1.40,.95,{.84,.80},{.14,.22},66,false,.90,.38,90,0,0,.5,19.5,6500,3800,.70,.55,.122,4, 1.16,-0.04,1.03,1.02,0.98},
+  // 1.25 m upright (warm soft felt, thicker less-tapered bridge, realistic wound bass B,
+  // realistic ~10-16 ms backcheck catch and grand-comparable caseArm to avoid instant treble thump)
+  {true,1.18,10,30,30,1.40,.95,{.84,.80},{.14,.22},66,false,.90,.38,90,.010,.008,.24,19.5,6500,3800,.70,.55,.122,4, 1.16,-0.04,1.03,1.02,0.98},
   // 2.00 m studio grand (balanced clarity & Salamander-matched wound bass B)
   {false,1.60,8,26,26,1.43,1.22,{.86,.11},{.20,.82},69,true,.95,1.38,62,.014,.011,.25,19.5,6500,3800,.68,.43,.115,8, 0.84, 0.05,1.00,1.02,0.94},
 };
@@ -515,11 +516,16 @@ constexpr double lowCrossTop=250,lowCrossShare=.8;
 // layer to the sixteenth then stands 0.6 dB from the recording's on
 // average where it stood 1.6. The treble from C6 stays over it, 13.9 dB
 // against 9.7 (10.5 before): README, Known gaps.
-constexpr double softest=.05,topRise=.35;
-double dynamicsPower(double dynamics) noexcept {return .4+1.2*dynamics;}
+// Calibrated hammer speed curve (3.0.6): velocity floor 0.04 and exponent 1.12
+// at default Dynamics=0.5 widen bass/tenor/mid dynamic span to ~19.5-22 dB
+// (matching Salamander's 16 layers, Helsinki, MAESTRO and Piano V3) while a
+// smooth u^4 high-velocity flare replaces the sharp u^8 surge so intermediate
+// velocity steps stay even across the entire compass.
+constexpr double softest=.04,topRise=.22;
+double dynamicsPower(double dynamics) noexcept {return .44+1.36*dynamics;}
 double hammerSpeed(double velocity,double dynamics,double rise,double floor=softest) noexcept {
   const double u=(velocity+floor)/(1+floor),u2=u*u,u4=u2*u2;
-  return 5*math::Pow(u,dynamicsPower(dynamics))*(1+rise*u4*u4);
+  return 5.25*math::Pow(u,dynamicsPower(dynamics))*(1+rise*u4);
 }
 
 MicSpec micSpec(const Design& d,int mic) noexcept {
@@ -652,6 +658,16 @@ inline void bridgeSegment(const KeyData& key,int& point,float& mix) noexcept {
   point=std::max(lo,std::min(hi,static_cast<int>(key.bridge)));
   mix=static_cast<float>(clamp(key.bridge-point,0.,1.));
 }
+// Smooth bridge weight for upper-treble keys (>= D#6): softly concentrates
+// near bridge points to reduce multi-mic HF delay combing without the sharp
+// 7-12 dB ILD/HF jumps of a hard pmix < 0.5 step snap. Applied uniformly across
+// designBoard, struck, attack and open-bank paths so energy remains passive.
+inline float trebleBridgeMix(int key,float m) noexcept {
+  if(key<66)return m;
+  const double blend=cosineRamp((key-65.)/6.);
+  const double shaped=cosineRamp((static_cast<double>(m)-.40)/.20);
+  return static_cast<float>(mix(static_cast<double>(m),shaped,blend));
+}
 
 // --- the scale -----------------------------------------------------------
 void designStrings(Tables& t,int body) noexcept {
@@ -733,40 +749,49 @@ void designStrings(Tables& t,int body) noexcept {
     // more between its partials than the recordings hold.
     constexpr double eps=.44,steeper=1.0,kept=1e-3;
     const double fromMiddle=i-39;
-    const double trebleExpDelta=d.upright?0.:-.48*clamp((i-51.)/24.,0.,1.)*clamp((87.-i)/4.,0.,1.);
+    // Dense, heavily pressed treble hammers have lower compression exponent p
+    // (~2.90-3.20 across C7-C8) extending smoothly through C8 on both grands and
+    // upright (no G#7-C8 turn-off), preventing pp contact-time blowup (t_c/T)
+    // and restoring natural C7-C8 H1/H2/H3 across pp..ff without glare.
+    const double trebleExpDelta=d.upright
+      ?(-.38*cosineRamp((i-46.)/18.)-.86*cosineRamp((i-63.)/24.))
+      :(-.42*cosineRamp((i-46.)/18.)-.88*cosineRamp((i-63.)/24.));
     k.hammerExponent=throughThree(i,2.3,2.5,3.0)+.047-.0033*std::max(0.,-fromMiddle)+steeper+d.hammerExpDelta+trebleExpDelta;
-    k.hammerMass=d.hammerMass*1e-3*throughThree(i,4.9,2.97,2.2);
-    // Anchor xMatch^(-trebleExpDelta) from 1.0 mm (A4) down to 0.82 mm (C8) so
-    // forte compression force stays constant while softer pp C6-A7 blows keep
-    // H2 calibrated without a 26 us unloading corner.
-    const double xMatch=mix(1.0e-3,8.2e-4,clamp((i-48.)/39.,0.,1.));
+    // Top-octave treble hammers lighten smoothly above C6 toward ~1.36 g/string
+    // (~4.08 g total on concert grand, ~3.67 g on baby/upright) at C8, keeping
+    // contact time t_c/T and peak capo force realistic through C8.
+    const double topMassTaper=mix(1.,.70,cosineRamp((i-63.)/24.));
+    k.hammerMass=d.hammerMass*1e-3*throughThree(i,4.9,2.97,2.2)*topMassTaper;
+    // Anchor xMatch^(-trebleExpDelta) at 0.94 mm so reducing p in C5-C8 firms
+    // small-compression treble contact without over-brightening C7-C8 pp/mf.
+    const double xMatch=.94e-3;
     const double uprightBass=d.upright?clamp((12-i)/12.,0.,1.):0.;
-    const double trebleStiff=d.upright?.78:1.02;
+    const double trebleStiff=d.upright?1.08:1.02;
+    const double topStiffLift=d.upright
+      ?(.24*cosineRamp((i-51.)/18.)+.18*cosineRamp((i-63.)/24.))
+      :(.20*cosineRamp((i-63.)/24.));
     k.hammerStiffness=d.hammerStiffness*(1.+.22*uprightBass)*.084*math::Exp(throughThree(i,math::Log(4.0e8),math::Log(4.5e9),math::Log(1.0e12))
       +2.302585*(fromMiddle>0?-.0075:.0065)*fromMiddle)*math::Pow(kept,-(steeper+d.hammerExpDelta))
-      *math::Pow(10.,trebleStiff*clamp((i-51)/36.,0,1))*math::Pow(xMatch,-trebleExpDelta);
+      *math::Pow(10.,trebleStiff*clamp((i-51)/36.,0,1)+topStiffLift)*math::Pow(xMatch,-trebleExpDelta);
     // The grand's felt remembers its compression for 90 microseconds at
     // middle C, less up the scale and tapering past C5 down to a 6 us floor
-    // (cutting C6-C8 pp/mf 8-16 kHz glare by 9-16 dB [C8 mf -27.3 -> -40.5 dB,
-    // matching Salamander v8 -40.5 dB] while C5->C8 stiffness and C7->G7
-    // exponent hold pp H2 calibrated), and from C2 down what 2.28.0 gave it
-    // (0.42 ms at C2, 0.57 ms at A0). 2.28.0's 260 us at middle C left felt
-    // holding compression at lift-off so force hit zero with a -12 dB/oct corner
-    // (+9.5 dB 4-8 kHz, +13.5 dB 8-16 kHz on C4-F#6). Set against Salamander.
-    //
-    // The upright keeps 2.28.0's memory and core: on the Helsinki upright's
-    // recordings every score is best with them (partial levels 6.95 and
-    // 6.37 dB on the train and dev notes, against 8.30 and 8.94 with the
-    // grand's), because the long memory also makes the felt act stiffer,
-    // which its soft blows need. Set against those recordings.
+    // (cutting C6-C8 pp/mf 8-16 kHz glare while keeping velocity brightness
+    // opening intact), and from C2 down what 2.28.0 gave it (0.42 ms at C2,
+    // 0.57 ms at A0). The upright keeps 2.28.0's longer memory through C5
+    // (where Helsinki scores best) and tapers smoothly above C5 toward a
+    // ~16 us floor (14 us * hammerTauScale) in C7-C8 to eliminate the Stulov
+    // unloading-corner 8-16 kHz glare and restore velocity timbral opening.
     const double belowMiddle=std::max(fromMiddle,-24.);
-    // Upper-mid relaxation hump around C#5 softens 2-8 kHz attack glare while preserving attack bite and tapering out past C5 toward the 6 us grand treble floor.
+    // Upper-mid relaxation hump around C#5 softens 2-8 kHz attack glare while preserving attack bite and tapering out past C5 toward the treble floor.
     const double dMidWarmU=((i-52.)/9.),dMidWarmG=((i-50.)/10.);
-    const double midWarm=1.+(d.upright?.28*math::Exp(-.5*dMidWarmU*dMidWarmU)
+    const double midWarm=1.+(d.upright?.28*math::Exp(-.5*dMidWarmU*dMidWarmU)*clamp((62.-i)/12.,0.,1.)
                                     :.14*math::Exp(-.5*dMidWarmG*dMidWarmG)*clamp((62.-i)/12.,0.,1.));
     const double aboveC5=std::max(0.,i-51.);
     const double uprightBassTau=d.upright?1.-.03*clamp((12-i)/12.,0.,1.):1.;
-    k.hammerTau=d.hammerTauScale*uprightBassTau*(d.upright?2.6e-4*math::Exp((fromMiddle>0?-.045:-.020)*fromMiddle)
+    const double uprightTau=fromMiddle>0
+      ?std::max(14e-6,2.6e-4*math::Exp(-.045*std::min(fromMiddle,12.)-.115*aboveC5))
+      :2.6e-4*math::Exp(-.020*fromMiddle);
+    k.hammerTau=d.hammerTauScale*uprightBassTau*(d.upright?uprightTau
       :fromMiddle>0?std::max(6e-6,.90e-4*midWarm*math::Exp(-.043*std::min(fromMiddle,12.)-.075*aboveC5))
       :.90e-4*midWarm*math::Exp(-.064*belowMiddle-.020*(fromMiddle-belowMiddle)));
     k.hammerEps=eps;
@@ -778,8 +803,8 @@ void designStrings(Tables& t,int body) noexcept {
     k.feltCore=throughThree(i,1.45e-3,.68e-3,.75e-3);
     k.hammerCore=d.upright?k.feltCore:throughThree(i,1.45e-3,.96e-3,.88e-3);
     k.strike=clamp(throughThree(i,d.strike,d.strike,.0625),.05,.125);
-    // The extra speed at high velocities tapers away by E7.
-    k.topRise=topRise*clamp(i/39.,0.,1.)*clamp((79.-i)/24.,0.,1.);
+    // Gentle high-velocity flare across the compass, tapering out in the top octave.
+    k.topRise=topRise*mix(.70,1.,cosineRamp(i/39.))*mix(1.,0.,cosineRamp((i-63.)/20.));
     // The string's own losses, without the bridge's: the fundamental's,
     // slow at the bottom and faster up the keyboard; what each kHz above the
     // fundamental adds, hardly anything in the long bass strings; and a
@@ -787,19 +812,18 @@ void designStrings(Tables& t,int body) noexcept {
     // The first two were fitted, with the bridge as it was to 2.9.0, to how
     // twelve grand notes die away over six seconds, whole and at their
     // fundamental (Tools/compare_model_notes.py).
-    // The top strings lose more: 0.75 a second more from D7 up, faded in
-    // from E6, fitted on that bridge to how the Salamander's C7, F#7 and C8
-    // fall in their first second and a half. Neither is fitted again to the
-    // bridge and board below.
+    // The top strings lose ~0.65/s more by C8 (faded in from E6), keeping
+    // C7-C8 early/late decay matched to Salamander instead of over-damping.
     const double trebleCurve=clamp((i-64)/23.,0,1);
     const double acrossWeight=d.upright?0.:clamp((d.acrossScale-.88)/.20,0.,1.);
     const double dAlto1=((i-53.)/6.0),dAlto2=((i-67.)/4.5);
     const double altoTrebleLoss=d.upright?0.:(.03*acrossWeight*math::Exp(-.5*dAlto1*dAlto1)+.015*math::Exp(-.5*dAlto2*dAlto2));
     const double uprightMid=d.upright?clamp((i-26)/10.,0.,1.)*clamp((62-i)/10.,0.,1.):0.;
-    k.loss1=d.stringLossScale*(1.+.06*uprightMid)*(.12*math::Exp(.013*i)+1.55*math::Pow(trebleCurve,1.50)+altoTrebleLoss);
+    k.loss1=d.stringLossScale*(1.+.06*uprightMid)*(.12*math::Exp(.013*i)+1.38*math::Pow(trebleCurve,1.45)+altoTrebleLoss);
     k.loss2=d.stringLossScale*.72*(1.+.06*uprightMid)*(.08+.42*clamp((i-12)/40.,0,1));
-    // Gentle top-octave quadratic HF loss (C6-C8 on grands, independent of stringLossScale) lets H2 decay into a clean crystalline fundamental bell (measured on Salamander C6-C8).
-    k.loss3=1.2e-9*(d.upright?1.:mix(1.,2.2,clamp((i-63.)/24.,0.,1.)));
+    // Gentle quadratic HF loss (avoiding 2.2x top-octave over-damping of C7-C8 H2/H3
+    // while keeping C7-C8 late horizontal decay matched to Salamander).
+    k.loss3=1.2e-9*(d.upright?1.:mix(1.,1.30,cosineRamp((i-63.)/24.)));
     // The top keys have no dampers: theirs is what Mute's felt takes.
     k.damper=mix(22,150,std::min(1.,i/static_cast<double>(d.undamped)));
     for(int m=0;m<maxK;++m)k.damperFelt[m]=damperFelt(d,i,k.length,m+1);
@@ -834,23 +858,71 @@ void designStrings(Tables& t,int body) noexcept {
       // more than theirs.
       // Preserve grand treble Weinreich two-stage bell knee (richer horizontal aftersound drive + lighter bridge coupling).
       const double topEnd=clamp((i-51)/36.,0,1);
-      k.across[j]=static_cast<float>(d.upright?mix(.30,.48,topEnd)+.14*r.uniform():mix(.30,.20,topEnd)+.08*r.uniform());
+      k.across[j]=static_cast<float>(d.upright?mix(.30,.48,topEnd)+.14*r.uniform():mix(.30,.25,topEnd)+.08*r.uniform());
       const double dAltoShare=((i-52.)/7.0);
       const double altoShare=1.-acrossWeight*.16*math::Exp(-.5*dAltoShare*dAltoShare);
       const double acrossDrive=d.acrossScale*altoShare*(d.upright?mix(.46,.16,topEnd):mix(.46,.42,topEnd))*(.75+.25*r.uniform());
-      k.acrossDrive[j]=static_cast<float>(acrossDrive*(r.uniform()<.5?-1:1));
+      const double signDraw=r.uniform()<.5?-1.:1.;
+      k.acrossDrive[j]=static_cast<float>(acrossDrive*signDraw);
     }
-    // A unison's strings sit about its pitch.
-    if(k.strings>1){float mean=0;for(int j=0;j<k.strings;++j)mean+=k.detune[j];
-      for(int j=0;j<k.strings;++j)k.detune[j]-=mean/k.strings;}
-    else k.detune[0]=0;
+    // Soft-cap extreme random unison detuning outliers above a natural knee
+    // (preventing 3.5-5 sigma spikes that cause 20-30 dB mid-decay rebounds
+    // while leaving normal draws untouched) and break exact symmetric (-a,0,+a)
+    // 3-string total-cancellation nulls. Keep net horizontal excitation
+    // non-inverting (sum >= 0) relative to vertical bridge drive so bass
+    // mode-0 keys (Studio F#1, Parlor A1) and treble keys (Upright G5) never
+    // suffer 180-deg V/H phase-reversal cancellations or pitch jumps.
+    if(k.strings==1){
+      if(k.acrossDrive[0]<0.f)k.acrossDrive[0]=-k.acrossDrive[0];
+      k.detune[0]=k.detune[1]=k.detune[2]=0.f;
+    }else if(k.strings==2){
+      if(k.acrossDrive[0]+k.acrossDrive[1]<0.f){
+        k.acrossDrive[0]=-k.acrossDrive[0];
+        k.acrossDrive[1]=-k.acrossDrive[1];
+      }
+      double d0=k.detune[0],d1=k.detune[1];
+      const double mean=.5*(d0+d1);
+      d0-=mean;d1-=mean;
+      const double span=std::abs(d1-d0);
+      if(span>1.20){
+        const double capped=1.20+.45*math::Tanh((span-1.20)/.45);
+        const double scale=capped/span;
+        d0*=scale;d1*=scale;
+      }
+      k.detune[0]=static_cast<float>(d0);
+      k.detune[1]=static_cast<float>(d1);
+      k.detune[2]=0.f;
+    }else{
+      double d[3]{k.detune[0],k.detune[1],k.detune[2]};
+      const double mean=(d[0]+d[1]+d[2])/3.;
+      for(int j=0;j<3;++j)d[j]-=mean;
+      int lo=0,hi=0;
+      for(int j=1;j<3;++j){if(d[j]<d[lo])lo=j;if(d[j]>d[hi])hi=j;}
+      const int mid=3-lo-hi;
+      const double span=d[hi]-d[lo];
+      if(span>2.35){
+        const double capped=2.35+.50*math::Tanh((span-2.35)/.50);
+        const double scale=capped/span;
+        for(int j=0;j<3;++j)d[j]*=scale;
+      }
+      const double half=.5*(d[hi]-d[lo]),center=.5*(d[hi]+d[lo]);
+      if(half>.25&&std::abs(d[mid]-center)<.20*half){
+        const double dir=(d[mid]>=center)?1.:-1.;
+        d[mid]=center+dir*.20*half;
+        const double m2=(d[0]+d[1]+d[2])/3.;
+        for(int j=0;j<3;++j)d[j]-=m2;
+      }
+      for(int j=0;j<3;++j)k.detune[j]=static_cast<float>(d[j]);
+      if((k.wound||i>=51)&&k.acrossDrive[0]+k.acrossDrive[1]+k.acrossDrive[2]<0.f)
+        for(int j=0;j<3;++j)k.acrossDrive[j]=-k.acrossDrive[j];
+    }
     // The length behind the bridge, regulated tightly near the octave and the twelfth.
     k.duplexRatio[0]=static_cast<float>(2*(1+.0025*r.symmetric()));
     k.duplexRatio[1]=static_cast<float>(3*(1+.0025*r.symmetric()));
     int count=0;
     for(int n=1;n<=maxK;++n){
       const double ratio=n*math::Sqrt(1+k.inharmonicity*n*n);
-      if(k.hertz*ratio>15000)break;
+      if(k.hertz*ratio>19500)break;
       // A plain string strays a little from the ideal stiff string, the
       // same for its unison; a wound one strays on its own, below.
       const double shared=r.symmetric();
@@ -927,7 +999,16 @@ void designStrings(Tables& t,int body) noexcept {
   pitch[48]=440/partial(48,1);
   pitch[36]=pitch[48]*partial(48,2)/partial(36,4);
   for(int i=37;i<48;++i)pitch[i]=pitch[36]*math::Pow(pitch[48]/pitch[36],(i-36)/12.);
-  for(int i=49;i<keyCount;++i)pitch[i]=pitch[i-12]*partial(i-12,4)/partial(i,2);
+  // Above A5/C6, tuners blend smoothly from 4:2 toward 2:1 octaves as the 4th
+  // partial rises above the pitch-fusion ceiling (stronger on Upright to match
+  // Helsinki +14..+20c at C7-G7; moderate on Grands to land C7/F#7/A7/C8 near
+  // +16/+27/+36/+44c matching Salamander & Piano V3 instead of +54..+58c).
+  for(int i=49;i<keyCount;++i){
+    const double p42=pitch[i-12]*partial(i-12,4)/partial(i,2);
+    const double p21=pitch[i-12]*partial(i-12,2)/partial(i,1);
+    const double w21=d.upright?.90*cosineRamp((i-59.)/18.):.42*cosineRamp((i-60.)/20.);
+    pitch[i]=p42*math::Pow(p21/p42,w21);
+  }
   // Collect distinct scale-transition breaks (plain/wound, string-count changes,
   // and the octave-below echo of the plain/wound stiffness jump) so the tuner
   // smooths each step inside the downward octave chain before lower octaves
@@ -1055,15 +1136,11 @@ void designBoard(Tables& t,int body){
     // +10.6c -> +3.1c) while keeping Helsinki Upright tuning flat apart from MIDI 27 +0.60c.
     const double maxReact=9.0e-4*(2*pi*hertz)/std::max(1,key.strings);
     const double give=std::min(under?unit:.4*unit,maxReact);
-    // The cap on what a string loses stands for neighbouring modes sharing a
-    // partial out between them. Both Parlor's (55.8 Hz) and Studio's (53.1 Hz)
-    // first modes stand with no neighbour below them, so up to halfway in
-    // pitch to the second mode the board is one oscillator, and a string on it
-    // loses what that mode takes. The remaining pianos keep the cap: uncapping
-    // Concert Grand's G1 shifts F#1/A1 levels away from Salamander train takes.
-    const bool lone=(body==static_cast<int>(Body::parlorGrand)||body==static_cast<int>(Body::studioGrand))&&hertz<math::Sqrt(static_cast<double>(t.modeHertz[0])*t.modeHertz[1]);
-    const double most=lone?std::max(1.8*unit,c.Real()):1.8*unit;
-    const math::Complex board(clamp(c.Real(),under?0:.6*unit,most),clamp(c.Imag(),-give,give));
+    // Cap board resistive admittance uniformly at 1.8 * unit across all bodies
+    // (including Studio/Parlor mode 0) so a bass fundamental sitting near mode 0
+    // (Studio F#1, Parlor A1) does not collapse its vertical polarization and
+    // pull pitch +13..+23c sharp onto the board mode.
+    const math::Complex board(clamp(c.Real(),under?0:.6*unit,1.8*unit),clamp(c.Imag(),-give,give));
     const double beam=under?0:mix(1,d.bridgeTaper,clamp((i-51)/36.,0,1))*2*d.bridgeMass*bridgeWave*math::Sqrt(hertz)/(2*key.hertz*key.impedance);
     const double gives=under?1:key.wound?1.08:mix(1.08,1,clamp((i-51)/12.,0,1));
     const double bx=board.Real(),by=board.Imag();
@@ -1084,7 +1161,7 @@ void designBoard(Tables& t,int body){
   const std::unique_ptr<double[][restSteps]> rest(new double[keyCount][restSteps]);
   for(int i=0;i<keyCount;++i){KeyData& key=t.keys[i];
     int p0=0;float pmix=0;bridgeSegment(key,p0,pmix);
-    if(i>=bridgeSnapFrom)pmix=pmix<.5f?0.f:1.f;
+    pmix=trebleBridgeMix(i,pmix);
     double shape2[maxModes];
     for(int k=0;k<t.modes;++k){
       const double phi=(t.modeIn[p0][k]+pmix*(t.modeIn[p0+1][k]-t.modeIn[p0][k]))*(2*pi*t.modeHertz[k]);
@@ -2040,7 +2117,7 @@ struct Piano::Impl {
     float pending[chunk]{};
   };
   struct FeltBurst {
-    bool active=false,topShape=false;int key=0,age=0,place=0;float share=0;
+    bool active=false;int key=0,age=0,place=0;float share=0;
     float loGain=0,hiGain=0,rimScale=0,airScale=0,env=0,envDecay=0;
     Biquad bpLo,bpHi;math::Random rng{1};
     float drive[chunk]{};
@@ -2124,7 +2201,7 @@ struct Piano::Impl {
     // peaks while 1.35-1.6x starved MIDI 90/105 sustain; 2.0x holds 1.4-2.2c at Detune=0.3.
     const double det=6*controls.detune*controls.detune;
     const double scale=table->design.upright?1:clamp(250/key.hertz,.5,1);
-    const double trebleShimmer=table->design.upright?1.:mix(1.,2.0,clamp((key.hertz-520.)/2000.,0.,1.));
+    const double trebleShimmer=table->design.upright?1.:mix(1.,2.0,cosineRamp((key.hertz-520.)/2000.));
     return det*scale*trebleShimmer+.15*scale;
   }
   // The strings' own loss for a partial at w rad/s, 1/s. Old strings lose
@@ -2450,10 +2527,10 @@ struct Piano::Impl {
     v.longitudinal=index<52?std::min(count,maxKl):0;
     bridgeSegment(key,v.point,v.pointMix);
     // False beats grow with the strings' age; grands add Detune-gated treble bridge anisotropy.
-    // Gated by detune/.3 so Detune=0 removes the always-on B7/C8 split, and pinned to 4.5e-4
-    // alongside trebleShimmer=2.0 on Salamander C5-C8 to preserve MIDI 90/105 bell sustain
-    // while keeping Detune=0.3 C7..C8 splits within 1.4-2.2c (vs 1.0e-3 over-splitting).
-    const double trebleSplit=table->design.upright?0.:4.5e-4*clamp(controls.detune/.3,0.,1.)*clamp((index-51.)/24.,0.,1.);
+    // Pinned to 4.5e-4 alongside asymmetric stratified detuning so C7-C8 keeps
+    // 0.7-2.2c shimmer within -6 dB at Detune=0.3 while preventing 3.5-5.7c
+    // over-splitting and keeping Detune=0 intonation pure.
+    const double trebleSplit=table->design.upright?0.:4.5e-4*clamp(controls.detune/.3,0.,1.)*cosineRamp((index-51.)/24.);
     const double spread=unisonSpread(key),split=1e-4*(1+7*controls.age)+trebleSplit;
     // A plain string's own stray goes with Detune (KeyData::stray).
     const double strays=key.wound?1:std::min(2.,controls.detune/.3);
@@ -2775,18 +2852,15 @@ struct Piano::Impl {
     // An upright's soft pedal halves hammer run; a grand shifts onto ungrooved
     // side felt with slightly more lateral compliance (shank flex). Practice
     // felt adds inelastic impact absorption before the string.
-    // Above C5 softest blows are faster (the velocity floor rises
-    // from `softest` to softest + .08 at E7), so a pp top note stays over its
-    // own keybed thump; velocity 1 is unchanged.
-    const double floor=softest+.08*clamp((index-51.)/28.,0.,1.);
-    double strikeSpeed=hammerSpeed(velocity,controls.dynamics,key.topRise,floor);
-    if(upright){
-      const double regW=clamp((index-14.)/12.,0.,1.)*clamp((64-index)/11.,0.,1.);
-      const double uExp=.069+(1.-.069)*math::Expm1(1.18*velocity)/math::Expm1(1.18);
-      const double u2=uExp*uExp,u4=u2*u2;
-      const double upSpeed=5.*1.25*math::Pow(uExp,dynamicsPower(controls.dynamics))*(1.+.22*key.topRise*u4*u4);
-      strikeSpeed=mix(strikeSpeed,upSpeed,regW);
-    }
+    // Above C5, contact-time sinc(f1*t_c) adds mild extra velocity sensitivity on
+    // top of hammer momentum m*v; smoothly lift the velocity floor and ease the
+    // dynamics exponent slightly in the upper register so every octave A0..C8
+    // shares a consistent ~20-24 dB dynamic span across all five bodies.
+    const double hiReg=cosineRamp((index-51.)/27.);
+    const double floor=softest+.062*hiReg;
+    const double dynEase=(upright?.14:.10)*hiReg*clamp(controls.dynamics/.5,0.,1.);
+    const double dynEff=std::max(0.,static_cast<double>(controls.dynamics)-dynEase);
+    const double strikeSpeed=hammerSpeed(velocity,dynEff,key.topRise,floor);
     c.velocity=strikeSpeed*(upright?math::Sqrt(1-.5*soft):(1-.18*soft))*(1-.08*controls.felt);
     // Start just touching the closest string of the unison so no string begins embedded.
     c.position=c.start=minMet;c.deepest=0;
@@ -2864,38 +2938,33 @@ struct Piano::Impl {
       FeltBurst& fb=feltPool[c.feltSlot];
       fb=FeltBurst{};
       fb.active=true;fb.key=index;fb.place=kPlace;fb.share=kShare;
-      // Top-octave C6-C8 strikes add a v^2-scaled 2.8-4.0 kHz impact burst decaying before steady partial windows.
-      const double topW=clamp((index-59)/8.,0.,1.);
-      fb.topShape=topW>0.;
+      // Smoothly crossfade felt-on-wire impact noise across F#5..D#6 (keys 57..66)
+      // with parallel two-band BPs extending into 5.4-7.8 kHz in the top octave
+      // (no hard boolean flip at MIDI 81 and no 4 kHz brickwall cutting >4 kHz attack air).
+      const double topW=cosineRamp((index-57.)/9.);
+      const double topU=clamp((index-60.)/27.,0.,1.);
       const double vNorm=clamp(static_cast<double>(velocity),0.,1.);
-      const double topVel=mix(1.,.002+.998*vNorm*vNorm,topW);
-      const double softScale=math::Pow(10.,.65*controls.hammer-(fb.topShape?4.5:1.2)*controls.felt-(upright?0:.35*soft));
+      const double topVel=mix(1.,.004+.996*vNorm*vNorm,topW);
+      const double softScale=math::Pow(10.,.65*controls.hammer-mix(1.2,4.0,topW)*controls.felt-(upright?0:.35*soft));
       const double compassScale=(.25+.75*clamp((index-8)/40.,0.,1.))*clamp((index-2)/6.,0.,1.);
       const double rateNorm=math::Sqrt(sampleRate/48000.);
       if(c.pluckMode&&!c.hammerActive){
-        fb.topShape=false;
         fb.bpLo=filters::Design(Shape::BandPass,2500.,1.5,0.,sampleRate);
         fb.bpHi=filters::Design(Shape::BandPass,mix(4200.,6000.,u),1.5,0.,sampleRate);
         fb.loGain=static_cast<float>(.75*rateNorm);
         fb.hiGain=static_cast<float>(.90*rateNorm);
         fb.rimScale=5.0e-5f;fb.airScale=2.6e-4f;
         fb.envDecay=static_cast<float>(math::Exp(-1./(.0025*sampleRate)));
-      }else if(fb.topShape){
-        const double topU=clamp((index-60)/27.,0.,1.);
-        fb.bpHi=filters::Design(Shape::BandPass,mix(2800.,3500.,topU),1.25,0.,sampleRate);
-        fb.bpLo=filters::Design(Shape::LowPass,mix(3500.,4000.,topU),.707,0.,sampleRate);
-        fb.loGain=0.f;
-        fb.hiGain=static_cast<float>(1.0*softScale*compassScale*rateNorm*topVel);
-        fb.rimScale=static_cast<float>(mix(4.5e-5,8.0e-5,topW));
-        fb.airScale=static_cast<float>(mix(9.0e-5,6.0e-4,topW));
-        fb.envDecay=static_cast<float>(math::Exp(-1./(mix(.003,.0042,topW)*sampleRate)));
       }else{
-        fb.bpLo=filters::Design(Shape::BandPass,mix(1200.,2400.,u),1.3,0.,sampleRate);
-        fb.bpHi=filters::Design(Shape::BandPass,mix(2800.,4600.,u),1.2,0.,sampleRate);
-        fb.loGain=static_cast<float>(1.0*softScale*compassScale*rateNorm);
-        fb.hiGain=static_cast<float>(.55*mix(.30,.80,vNorm)*softScale*compassScale*rateNorm);
-        fb.rimScale=static_cast<float>(mix(4.5e-5,8.0e-5,topW));
-        fb.airScale=static_cast<float>(mix(9.0e-5,6.0e-4,topW));
+        const double topVelHi=mix(1.,.002+.998*vNorm*vNorm*vNorm,topW);
+        const double fcLo=mix(mix(1200.,2400.,u),mix(2800.,3800.,topU),topW);
+        const double fcHi=mix(mix(2800.,4600.,u),mix(5000.,6800.,topU),topW);
+        fb.bpLo=filters::Design(Shape::BandPass,std::min(.44*sampleRate,fcLo),mix(1.3,1.2,topW),0.,sampleRate);
+        fb.bpHi=filters::Design(Shape::BandPass,std::min(.44*sampleRate,fcHi),mix(1.2,1.5,topW),0.,sampleRate);
+        fb.loGain=static_cast<float>(mix(1.0,.55*topVel,topW)*softScale*compassScale*rateNorm);
+        fb.hiGain=static_cast<float>(mix(.55*mix(.30,.80,vNorm),.65*topVelHi,topW)*softScale*compassScale*rateNorm);
+        fb.rimScale=static_cast<float>(mix(4.5e-5,7.5e-5,topW));
+        fb.airScale=static_cast<float>(mix(9.0e-5,4.8e-4,topW));
         fb.envDecay=static_cast<float>(math::Exp(-1./(mix(.003,.0042,topW)*sampleRate)));
       }
       if(!c.pluckMode){fb.rimScale*=mStrike;fb.airScale*=mStrike;}
@@ -4457,9 +4526,10 @@ struct Piano::Impl {
     // on each spatial zone FDN feed isolates sub-crossover modal frequencies from FDN resonances.
     for(int stage=0;stage<2;++stage)
       hpCoeffs[stage].set(filters::Design(Shape::HighPass,t.crossover,stage?1.3066:.5412,0.,sampleRate));
-    // A two-pole roll-off tames the excess 4.4-8.8 kHz radiation heard
-    // against Piano V3 and the MAESTRO recordings.
-    hpCoeffs[2].set(filters::Design(Shape::LowPass,std::min(.45*sampleRate,5600.),.54,0.,sampleRate));
+    // A critically damped two-pole roll-off at 8.0 kHz lets C7-C8 H2/H3 breathe
+    // naturally (instead of brickwalling 8-14 kHz at 5.6 kHz) while keeping
+    // C4-F#6 and pp >10 kHz radiation balanced against Salamander and Piano V3.
+    hpCoeffs[2].set(filters::Design(Shape::LowPass,std::min(.45*sampleRate,8000.),.54,0.,sampleRate));
     {besideHpCoeffs.set(filters::Design(Shape::HighPass,t.besideLow,.7071067811865476,0.,sampleRate));
       const double top=math::Exp(-2*pi*std::min(.45*sampleRate,t.besideHigh)/sampleRate);
       besideLpB0=t.besideGain*(1-top);besideLpTop=top;}
@@ -5233,8 +5303,9 @@ struct Piano::Impl {
       if(v.forcing){const float near=static_cast<float>(1-table->keys[i].strike);
         if(!leaned){math::MemSet(blowAt,0,sizeof(blowAt));math::MemSet(leans,0,sizeof(leans));math::MemSet(agraffeLeans,0,sizeof(agraffeLeans));leaned=true;}
         int place;float share;placeOf(i,place,share);
-        const double capoW=clamp((i-capoFrom+3)/6.,0,1),agraffeW=1-capoW;
-        const float capoArm=static_cast<float>(knockArm*capoW),agraffeArm=static_cast<float>(clamp((i-4)/24.,.25,1.)*.13*knockArm*agraffeW);
+        const double capoW=cosineRamp((i-capoFrom+3)/6.),agraffeW=1-capoW;
+        const double capoTaper=mix(1.,.78,cosineRamp((i-75.)/12.));
+        const float capoArm=static_cast<float>(knockArm*capoW*capoTaper),agraffeArm=static_cast<float>(clamp((i-4)/24.,.25,1.)*.13*knockArm*agraffeW);
         for(int s=0;s<frames;++s){const float lean=near*v.force[3][s];
           const double s64=share,lean64=lean;
           blowAt[place][s]+=(1.-s64)*lean64;blowAt[place+1][s]+=s64*lean64;
@@ -5331,7 +5402,7 @@ struct Piano::Impl {
         retireVoice(i);
         continue;
       }
-      const float hfMix=i>=bridgeSnapFrom?(v.pointMix<.5f?0.f:1.f):v.pointMix;
+      const float hfMix=trebleBridgeMix(i,v.pointMix);
       const float pulled=pull[i]<0?voicing[i]:pull[i],b=hfMix*pulled,a=pulled-b;
       for(int j=0;j<stemCount;++j){
         const int mic=activeStems[j];
@@ -5376,7 +5447,7 @@ struct Piano::Impl {
         each[s]*=left*left*(3-2*left);
       }
       c.attackLeft-=count;
-      const float hfMix=c.key>=bridgeSnapFrom?(v.pointMix<.5f?0.f:1.f):v.pointMix;
+      const float hfMix=trebleBridgeMix(c.key,v.pointMix);
       const auto add=[&](float (&force)[points][chunk],float change){
         if(change==0)return;
         const float high=hfMix*change,low=change-high;
@@ -5443,8 +5514,7 @@ struct Piano::Impl {
         if(drv>0.f)fb.env=std::max(fb.env*fb.envDecay,drv);else fb.env*=fb.envDecay;
         if(fb.env!=0.f||fastAbs(fb.bpLo.z1)+fastAbs(fb.bpLo.z2)+fastAbs(fb.bpHi.z1)+fastAbs(fb.bpHi.z2)!=0.){
           const double w=fb.rng.Bipolar()*fb.env;
-          const float y=fb.topShape?static_cast<float>(fb.hiGain*runBiquad(fb.bpLo,runBiquad(fb.bpHi,w)))
-            :static_cast<float>(fb.loGain*runBiquad(fb.bpLo,w)+fb.hiGain*runBiquad(fb.bpHi,w));
+          const float y=static_cast<float>(fb.loGain*runBiquad(fb.bpLo,w)+fb.hiGain*runBiquad(fb.bpHi,w));
           if(y!=0.f){
             if(!mechRimmed){math::MemSet(mechRim,0,sizeof(mechRim));mechRimmed=true;}
             ensureAir();
@@ -5687,7 +5757,7 @@ struct Piano::Impl {
             for(int u=0;u<bankUpperSlots;u+=2)lag2(bankUpTurnRe+uo+u,bankUpTurnIm+uo+u,bankUpLagRe+uo+u,bankUpLagIm+uo+u);
           }
           bankApplied[i]=d;dirtyMask|=(1<<lane);}
-        const float b=bankMix[i],bHf=i>=bridgeSnapFrom?(b<.5f?0.f:1.f):b;
+        const float b=bankMix[i],bHf=trebleBridgeMix(i,b);
         const OwnMotion* ownP=voices[i].active?&ownMotion[i]:nullptr;
         const int pt=bankPoint[i];
         const float a=1-b;
@@ -7890,27 +7960,17 @@ struct Piano::Impl {
   }
 };
 
-// The scale's two ends, set against the recordings:
-// - Bass boost (+3.5 dB from A0 to D#1 to 0 at A1, 2.24.0) is shared across
-//   all bodies.
-// - Upright keeps the original -2.0 dB trim from C7 (75) to D#7 (78): on
-//   the Helsinki Upright corpus (chk1-upright-U1), MIDI 96 (C7) already
-//   stands -5.5 dB below the reference recording, so trimming earlier would
-//   starve its upper register.
-// - Grands keep the same -2.0 dB max depth (preserving treble brightness and
-//   staying within KeyraLevels's 2 dB window without rebuilding KeyVoicing.h)
-//   but ramp in earlier from F#5 (57) to D6 (65), calibrated against
-//   Salamander Grand train/dev level_db where untrimmed A5-C7 stood +2.1 to
-//   +6.1 dB above the median across mf/ff layers. Because voicing[i] scales
-//   only string/bridge pulls (not untrimmed frameKnock/actionPool/catchAt),
-//   string-to-onset balance shifts in A5-C7 (improving attack_db/early_db/
-//   noise_db while shifting F#6 10-90% rise_ms error from 3.67/4.63 to
-//   6.65/6.48 ms). A technician's voicing trim rather than string/board
-//   physics (README, Known gaps).
+// The scale's two ends, C1 cosine-ramped so KeyraLevels's evenScale tracks them
+// smoothly without register corners or cliffs:
+// - Bass boost (+2.5 dB from A0 smoothly down to 0 by D#2, keys 4..18) moderates
+//   sub-bass fundamental excess while keeping bass warmth across all bodies.
+// - Treble trim (-1.4 dB cosine-ramped over D#5..B6 on grands, -1.2 dB over
+//   F6..G7 on upright) eliminates Upright's 3-semitone C7..D#7 cliff and keeps
+//   C6-C8 tonal H1 balanced against both Salamander/Helsinki and capo knock.
 double scaleTrimDb(int key,bool upright) noexcept {
-  const double bass=3.5*clamp((12-key)/6.,0,1);
-  if(upright)return bass-2*clamp((key-75)/3.,0,1);
-  return bass-2.0*clamp((key-57)/8.,0,1);
+  const double bass=2.5*cosineRamp((18.-key)/14.);
+  if(upright)return bass-1.2*cosineRamp((key-68.)/14.);
+  return bass-1.4*cosineRamp((key-54.)/20.);
 }
 double roomScale(float room) noexcept {return HallC::DecayScale(room);}
 double temperamentCents(Temperament temperament,int key) noexcept {
