@@ -1354,6 +1354,148 @@ int main(){
     check(b.take.safe()&&sostHeldDb>-45.&&afterSostOffDb<sostHeldDb-10.,
           "sostenuto capture and CC 123 keep damper state exact under per-key O(1) sync");
   }
+
+  // Keyra 3.0.7: Engine latency-aligned Mechanics Out, Resonator In, and 64-sample CV-rate modulation sweeps.
+  {
+    // 1. Worst-case 10-finger ff cluster + pedal stomp across all 5 bodies on Mechanics Out: unclipped (<0.99), loud, knob-independent, 0 live allocs.
+    double worstClusterPeak=0.;
+    for(auto body:{keyra::model::Body::concertGrand,keyra::model::Body::studioGrand,keyra::model::Body::parlorGrand,keyra::model::Body::babyGrand,keyra::model::Body::upright}){
+      const auto runCluster=[&](float mechGain){
+        keyra::Parameters p;p.body=body;p.mechanics=mechGain;p.room=.9f;
+        keyra::Engine eng{48000};
+        eng.setSteadyStrikesForMeasurement(true);
+        eng.setParameters(p);
+        eng.setMechanicsOutputEnabled(true);
+        std::array<float,64> l{},r{},ml{},mr{};
+        std::vector<float> mainAudio,mechAudio;
+        trap=true;
+        eng.controlChange(64,127,1);
+        for(int midi:{24,36,48,55,60,64,67,72,84,96})eng.noteOn(midi,1.f,1);
+        for(int blk=0;blk<300;++blk){
+          if(blk==180){
+            for(int midi:{24,36,48,55,60,64,67,72,84,96})eng.noteOff(midi,1.f,1);
+            eng.controlChange(64,0,1);
+          }
+          float* mechPtr[2]{ml.data(),mr.data()};
+          eng.process(l.data(),r.data(),nullptr,mechPtr,nullptr,64);
+          trap=false;
+          for(int s=0;s<64;++s){
+            mainAudio.push_back(l[s]);mainAudio.push_back(r[s]);
+            mechAudio.push_back(ml[s]);mechAudio.push_back(mr[s]);
+          }
+          trap=true;
+        }
+        trap=false;
+        return std::pair{mainAudio,mechAudio};
+      };
+      const auto [main0,mech0]=runCluster(0.f);
+      const auto [mainMax,mechMax]=runCluster(keyra::maximumMechanicsGain);
+      double bodyPeak=0.,knobDiff=0.;
+      bool ok=true;
+      for(std::size_t i=0;i<mech0.size();++i){
+        const float a=mech0[i],bVal=mechMax[i];
+        ok=ok&&std::isfinite(a)&&std::abs(a)<0.99f;
+        bodyPeak=std::max(bodyPeak,static_cast<double>(std::abs(a)));
+        knobDiff=std::max(knobDiff,static_cast<double>(std::abs(a-bVal)));
+      }
+      worstClusterPeak=std::max(worstClusterPeak,bodyPeak);
+      std::cout<<"Engine MechOut cluster body="<<static_cast<int>(body)<<" peak="<<bodyPeak<<" knobDiff="<<knobDiff<<'\n';
+      check(ok&&knobDiff==0.&&bodyPeak>.20&&bodyPeak<.99,
+            "Engine Mechanics Out is finite, unclipped, strong under cluster, and knob-independent");
+    }
+    check(worstClusterPeak>.30&&worstClusterPeak<.99,"worst-case 5-body Mechanics Out cluster utilizes headroom without clipping");
+
+    // 2. Zero string bleed & latency alignment on Engine Mechanics Out.
+    {
+      keyra::Engine eng{48000};
+      keyra::Parameters p;p.body=keyra::model::Body::concertGrand;p.mechanics=0.f;p.gain=1.f;
+      eng.setSteadyStrikesForMeasurement(true);
+      eng.setParameters(p);
+      eng.setMechanicsOutputEnabled(true);
+      std::array<float,64> l{},r{},ml{},mr{};
+      float sustainBleedPeak=0.f,attackPeak=0.f;
+      int firstMainOnset=-1,firstMechOnset=-1;
+      eng.noteOn(48,.95f,1);
+      for(int blk=0;blk<450;++blk){
+        float* mechPtr[2]{ml.data(),mr.data()};
+        eng.process(l.data(),r.data(),nullptr,mechPtr,nullptr,64);
+        for(int s=0;s<64;++s){
+          const int frame=blk*64+s;
+          if(firstMainOnset<0&&std::max(std::abs(l[s]),std::abs(r[s]))>1e-3f)firstMainOnset=frame;
+          if(firstMechOnset<0&&std::max(std::abs(ml[s]),std::abs(mr[s]))>1e-3f)firstMechOnset=frame;
+          if(frame<4800)attackPeak=std::max(attackPeak,std::max(std::abs(ml[s]),std::abs(mr[s])));
+          if(frame>=12000&&frame<24000)sustainBleedPeak=std::max(sustainBleedPeak,std::max(std::abs(ml[s]),std::abs(mr[s])));
+        }
+      }
+      std::cout<<"Engine MechOut align: mainOnset="<<firstMainOnset<<" mechOnset="<<firstMechOnset
+               <<" atkPeak="<<attackPeak<<" sustainBleed="<<sustainBleedPeak<<'\n';
+      check(firstMainOnset>=0&&firstMechOnset>=0&&std::abs(firstMainOnset-firstMechOnset)<=96,
+            "Engine Mechanics Out is latency-aligned with Piano main output");
+      check(attackPeak>1e-2f&&sustainBleedPeak<0.05f,
+            "Engine Mechanics Out contains zero held string sustain while Piano rings");
+    }
+
+    // 3. Resonator In broadband excitation & return to sleep, plus 64-sample CV-rate modulation smoothness.
+    {
+      keyra::Engine eng{48000};
+      keyra::Parameters p=strings();p.sustain=1.f;p.room=.4f;
+      eng.setSteadyStrikesForMeasurement(true);
+      eng.setParameters(p);
+      std::array<float,64> l{},r{},inL{},inR{};
+      float resPeak=0.f;
+      trap=true;
+      for(int blk=0;blk<250;++blk){
+        for(int s=0;s<64;++s){
+          const float v=blk<15?0.25f*std::sin(2.f*3.14159265f*440.f*(blk*64+s)/48000.f):0.f;
+          inL[static_cast<std::size_t>(s)]=v;inR[static_cast<std::size_t>(s)]=v;
+        }
+        const float* extPtr[2]{inL.data(),inR.data()};
+        eng.process(l.data(),r.data(),nullptr,nullptr,extPtr,64);
+        if(blk>=20)for(int s=0;s<64;++s)resPeak=std::max(resPeak,std::max(std::abs(l[s]),std::abs(r[s])));
+      }
+      // Release pedal and drain to sleep.
+      p.sustain=0.f;eng.setParameters(p);
+      std::array<float,64> zeroIn{};
+      const float* zPtr[2]{zeroIn.data(),zeroIn.data()};
+      int sleepBlk=0;
+      for(;sleepBlk<15000&&!eng.silent();++sleepBlk)
+        eng.process(l.data(),r.data(),nullptr,nullptr,zPtr,64);
+      trap=false;
+      std::cout<<"Engine Resonator In resPeak="<<resPeak<<" sleepBlocks="<<sleepBlk<<" silent="<<eng.silent()<<'\n';
+      check(resPeak>1e-3f&&eng.silent(),
+            "Engine Resonator In wakes, resonates sympathetically, and returns to sleep cleanly");
+
+      // Continuous 64-sample sweeps of Mute, Sustain, Soft, Felt, Hammer, Lid while chord rings.
+      keyra::Parameters pm;pm.gain=.7f;pm.mechanics=0.f;
+      eng.setParameters(pm);eng.reset();
+      eng.noteOn(48,.8f,1);eng.noteOn(60,.8f,1);eng.noteOn(64,.8f,1);eng.noteOn(67,.8f,1);
+      float prevL=0.f,prevR=0.f,maxStep=0.f;
+      bool sweepOk=true;
+      trap=true;
+      for(int blk=0;blk<300;++blk){
+        const float t=blk/299.f;
+        const float lfo=.5f*(1.f-std::cos(2.f*3.14159265f*t*3.f));
+        pm.mute=.6f*lfo;
+        pm.sustain=lfo;
+        pm.soft=lfo;
+        pm.felt=lfo;
+        pm.hammer=2.f*lfo-1.f;
+        pm.lid=1.f-.7f*lfo;
+        eng.setParameters(pm);
+        if(blk%20==0)eng.noteOn(72+(blk/20)%12,.7f,1);
+        eng.process(l.data(),r.data(),64);
+        for(int s=0;s<64;++s){
+          sweepOk=sweepOk&&std::isfinite(l[s])&&std::isfinite(r[s])&&std::abs(l[s])<=1.f&&std::abs(r[s])<=1.f;
+          maxStep=std::max({maxStep,std::abs(l[s]-prevL),std::abs(r[s]-prevR)});
+          prevL=l[s];prevR=r[s];
+        }
+      }
+      trap=false;
+      std::cout<<"Engine 64-sample CV sweep maxStep="<<maxStep<<'\n';
+      check(sweepOk&&maxStep<0.25f,
+            "64-sample CV-rate modulation of mute/sustain/soft/felt/hammer/lid stays smooth and unclipped");
+    }
+  }
   std::cout<<"engine_failures="<<failures<<" live_allocations="<<allocations<<'\n';
   return failures?1:0;
 }

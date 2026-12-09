@@ -72,6 +72,7 @@ public:
   // Audio-thread query for front ends to publish through their own UI bridge.
   // Channel0 returns maxima across all channels;1..16 return one channel.
   PedalState pedalState(int channel=0) const noexcept;
+  void setMechanicsOutputEnabled(bool enabled) noexcept;
   void process(float* left,float* right,int frames) noexcept;
   // The same, and each microphone on its own (model::Piano::process says
   // what `mics` holds): at full level, without Width, Volume or the output
@@ -79,6 +80,10 @@ public:
   // Each microphone stem carries both strings and physical action mechanics
   // through the same board, air, lid and room path.
   void process(float* left,float* right,float* const* mics,int frames) noexcept;
+  // Same as above, plus optional latency-aligned dry mechanics stereo output
+  // (`mechOut`, full unclipped level independent of the Mechanics control) and
+  // external stereo soundboard/sympathetic resonator input (`extIn`).
+  void process(float* left,float* right,float* const* mics,float* const* mechOut,const float* const* extIn,int frames) noexcept;
   // Total look-ahead of the piano output stage at the prepared rate.
   // Front ends report this frame count to the host.
   int outputLatencySamples() const noexcept;

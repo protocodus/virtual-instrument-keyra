@@ -50,6 +50,11 @@ committed; `Docs/decisions.md` records the verdicts. The
 
 ## Version history
 
+### 3.0.7 — 2026-12-09 — Dry mechanics-only stereo out and soundboard resonator audio input
+
+- **Dry mechanics-only stereo output (`PianoModel.h/.cpp`, `KeyraEngine.h/.cpp`, `PluginProcessor.cpp`):** added an optional, control-free `"Mechanics"` stereo auxiliary output carrying the dry Close-mic action/keybed/damper/shank/felt mechanics at maximum unclipped level with a transparent safety soft-limiter above `0.90`, sample-aligned with `Piano` and independent of the `Mechanics` knob and factory presets (zero CPU and zero impact on main/mic buses when disabled).
+- **Soundboard / sympathetic resonator stereo input (`PianoModel.h/.cpp`, `KeyraEngine.h/.cpp`, `PluginProcessor.cpp`):** added a control-free `"Resonator In"` stereo input bus (sidechain) that DC-blocks, sanitizes, and softly limits external audio, shades it by `Lid`, and couples it directly into the 16-point bridge (`bridged`) and FEM soundboard (`struck`), waking the piano smoothly when audio arrives and exciting held/pedaled sympathetic strings, duplex scales, board body resonance, mics, and room with zero overhead when silent or disconnected.
+
 ### 3.0.6 — 2026-12-09 — Top-octave physical realism, full-keyboard velocity & tuning calibration
 
 - **Top-octave hammer, board radiation, and felt-impact physics (`PianoModel.cpp`):** tapered top-octave `hammerMass` smoothly above C6 toward `1.22–1.36 g/string` at C8, removed the G#7–C8 turn-off on `trebleExpDelta` and extended smooth treble felt-exponent tapering through C8 on both grands and upright, raised the soundboard HF radiation LP (`hpCoeffs[2]`) from `5.6 kHz` to `8.0 kHz`, raised the design partial ceiling from `15.0 kHz` to `19.5 kHz`, moderated top-octave `k.loss1`/`k.loss3` over-damping, smoothly crossfaded `FeltBurst` across `F#5..D#6` with parallel bands reaching `5.0–6.8 kHz` (eliminating the hard MIDI 81 boolean flip), gently tapered C7–C8 `capoArm`, tapered Upright `hammerTau` above C5 toward `~16 µs` (eliminating `8–16 kHz` glare and restoring velocity brightness opening), and gave Upright a realistic `10–18 ms` backcheck catch with `caseArm = 0.24` (eliminating instant treble thump).

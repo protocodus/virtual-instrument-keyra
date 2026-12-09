@@ -148,6 +148,8 @@ public:
   void triggerPedal(bool down,std::uint32_t chance=0) noexcept;
   // Pitch bend of everything sounding, in semitones.
   void setBend(float semitones) noexcept;
+  // Enables or disables the dedicated dry mechanics-only stereo output.
+  void setMechanicsOutputEnabled(bool enabled) noexcept;
   // Writes the microphones' mix, in pascals.
   void process(float* left,float* right,int frames) noexcept;
   // The same, and each microphone on its own: `mics` holds 2 * micCount
@@ -155,6 +157,10 @@ public:
   // where it is not wanted. A microphone's own output is at full level, in
   // its polarity and through its circuit, the room it hears included.
   void process(float* left,float* right,float* const* mics,int frames) noexcept;
+  // Optional dry Close-mic mechanics-only stereo output (`mechOut` holds 2
+  // channels, knob-independent) and optional stereo soundboard/sympathetic
+  // resonator input (`extIn` holds 2 channels, control-free).
+  void process(float* left,float* right,float* const* mics,float* const* mechOut,const float* const* extIn,int frames) noexcept;
   bool silent() const noexcept;
   Body soundingBody() const noexcept;
   int fadeRemaining() const noexcept;

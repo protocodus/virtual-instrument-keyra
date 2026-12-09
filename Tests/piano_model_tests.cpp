@@ -3971,6 +3971,185 @@ int main(){
               "upright F#7 instant <350 Hz attack thump stays below fundamental H1");
       }
     }
+    // Keyra 3.0.7: dry knob-independent Mechanics Out + control-free Resonator In.
+    {
+      // 1. Mechanics-only out: knob-independent across 0..max, zero impact on main/mics, dry (no room tail), zero pluck bleed.
+      const auto runMechCase=[&](float mechGain,bool enableMechBus,Preparation prep=Preparation::none,float prepAmt=0.f){
+        Controls c=bare();c.roomHeard=true;c.room=1.f;c.sympathetic=.5f;c.mechanics=mechGain;
+        c.preparation=prep;c.prepAmount=prepAmt;
+        piano.setMechanicsOutputEnabled(enableMechBus);
+        b.start(c);
+        Take mechTake;
+        const int sr=static_cast<int>(rate);
+        const auto step=[&](int samples){
+          std::array<float,256> l{},r{},ml{},mr{};
+          while(samples>0){
+            const int n=std::min(256,samples);
+            float* mp[2]{ml.data(),mr.data()};
+            piano.process(l.data(),r.data(),nullptr,enableMechBus?mp:nullptr,nullptr,n);
+            b.take.left.insert(b.take.left.end(),l.begin(),l.begin()+n);
+            b.take.right.insert(b.take.right.end(),r.begin(),r.begin()+n);
+            mechTake.left.insert(mechTake.left.end(),ml.begin(),ml.begin()+n);
+            mechTake.right.insert(mechTake.right.end(),mr.begin(),mr.begin()+n);
+            samples-=n;
+          }
+        };
+        piano.setPedal(.95f,1.f);piano.triggerPedal(true,1);
+        piano.triggerKeyDown(keyOf(60),.95f,1);piano.holdDamper(keyOf(60),true);piano.strike(keyOf(60),.95f,0.f,1);
+        step(sr/10); // 100 ms attack + sustain
+        piano.holdDamper(keyOf(60),false);piano.triggerKeyUp(keyOf(60),.95f,.10f,1.f,2,.8f);
+        piano.setPedal(0.f,1.f);piano.triggerPedal(false,2);
+        step(static_cast<int>(std::lround(.70*rate))); // 700 ms decay
+        piano.setMechanicsOutputEnabled(false);
+        return std::pair{b.take,mechTake};
+      };
+      const auto [m0MainOff,unusedOff]=runMechCase(0.f,false);
+      const auto [m0MainOn,m0Mech]=runMechCase(0.f,true);
+      const auto [mDefMainOn,mDefMech]=runMechCase(keyra::defaultMechanicsGain,true);
+      const auto [mMaxMainOn,mMaxMech]=runMechCase(keyra::maximumMechanicsGain,true);
+      double mainZeroDiff=0.,mechKnobDiff=0.;
+      for(std::size_t i=0;i<m0MainOff.left.size();++i){
+        mainZeroDiff=std::max({mainZeroDiff,std::abs(double(m0MainOff.left[i]-m0MainOn.left[i])),std::abs(double(m0MainOff.right[i]-m0MainOn.right[i]))});
+        mechKnobDiff=std::max({mechKnobDiff,std::abs(double(m0Mech.left[i]-mMaxMech.left[i])),std::abs(double(m0Mech.right[i]-mMaxMech.right[i])),
+                               std::abs(double(m0Mech.left[i]-mDefMech.left[i])),std::abs(double(m0Mech.right[i]-mDefMech.right[i]))});
+      }
+      const double atkDb=m0Mech.db(0.,.12),lateDb=m0Mech.db(.45,.75);
+      // Compare Room=1.0 vs Room=0.0 on MechOut (bit-exact dry: zero room tail difference).
+      const auto runMechRoom=[&](float roomSize){
+        Controls c=bare();c.roomHeard=true;c.room=roomSize;c.mechanics=0.f;
+        piano.setMechanicsOutputEnabled(true);
+        b.start(c);
+        Take out;
+        std::array<float,256> l{},r{},ml{},mr{};
+        piano.setPedal(.95f,1.f);piano.triggerPedal(true,1);
+        piano.triggerKeyDown(keyOf(60),.95f,1);piano.holdDamper(keyOf(60),true);piano.strike(keyOf(60),.95f,0.f,1);
+        for(int left=static_cast<int>(std::lround(.80*rate));left>0;){
+          const int n=std::min(256,left);float* mp[2]{ml.data(),mr.data()};
+          piano.process(l.data(),r.data(),nullptr,mp,nullptr,n);
+          out.left.insert(out.left.end(),ml.begin(),ml.begin()+n);
+          out.right.insert(out.right.end(),mr.begin(),mr.begin()+n);
+          left-=n;
+        }
+        piano.setMechanicsOutputEnabled(false);
+        return out;
+      };
+      const Take mechR0=runMechRoom(0.f),mechR1=runMechRoom(1.f);
+      double roomMechDiff=0.;
+      for(std::size_t i=0;i<mechR0.left.size();++i)
+        roomMechDiff=std::max({roomMechDiff,std::abs(double(mechR0.left[i]-mechR1.left[i])),std::abs(double(mechR0.right[i]-mechR1.right[i]))});
+      std::cout<<"MechOut model: zeroDiff="<<mainZeroDiff<<" knobDiff="<<mechKnobDiff<<" roomDiff="<<roomMechDiff
+               <<" atk="<<atkDb<<"dB late="<<lateDb<<"dB\n";
+      check(m0Mech.finite()&&mainZeroDiff==0.&&mechKnobDiff==0.&&roomMechDiff==0.,
+            "Mechanics Out has bit-exact zero impact on main, zero knob dependence, and zero room reverb");
+      check(atkDb>-15.&&lateDb<atkDb-20.,
+            "Mechanics Out carries dry attack energy and decays >20 dB by 0.45..0.75 s");
+      // Plucked plectrum felt noise does not bleed into pure Mechanics Out.
+      const auto [plMain,plMech]=runMechCase(0.f,true,Preparation::plucked,1.f);
+      check(plMech.finite()&&std::abs(plMech.db(0.,.08)-m0Mech.db(0.,.08))<6.,
+            "Plucked preparation plectrum burst does not overwhelm or distort dry Mechanics Out");
+
+      // 2. Resonator In: silence stays asleep, A4 selective ring vs damped, broadband noise sustain bloom, lid shading, hostile sanitization.
+      {
+        Controls c=bare();c.sympathetic=.6f;c.duplex=.6f;c.room=.3f;c.roomHeard=true;
+        b.start(c);
+        piano.holdDamper(keyOf(69),true); // A4 silently held
+        std::array<float,256> silentL{},silentR{},l{},r{};
+        for(int blk=0;blk<20;++blk){
+          const float* ext[2]{silentL.data(),silentR.data()};
+          piano.process(l.data(),r.data(),nullptr,nullptr,ext,256);
+        }
+        check(piano.silent(),"silent Resonator In keeps Piano asleep");
+
+        const auto measureA4Tone=[&](bool holdA4,double lidOpen){
+          Controls cs=bare();cs.sympathetic=.7f;cs.duplex=.5f;cs.lid=static_cast<float>(lidOpen);
+          b.start(cs);
+          if(holdA4)piano.holdDamper(keyOf(69),true);
+          Take out;
+          const int total=static_cast<int>(std::lround(.60*rate));
+          const int driveEnd=static_cast<int>(std::lround(.25*rate));
+          for(int pos=0;pos<total;pos+=256){
+            const int n=std::min(256,total-pos);
+            std::array<float,256> inL{},inR{};
+            if(pos<driveEnd){
+              for(int s=0;s<n&&pos+s<driveEnd;++s){
+                const float w=0.25f*static_cast<float>(std::sin(2*pi*440.*(pos+s)/rate));
+                inL[static_cast<std::size_t>(s)]=w;inR[static_cast<std::size_t>(s)]=w;
+              }
+            }
+            const float* ext[2]{inL.data(),inR.data()};
+            piano.process(l.data(),r.data(),nullptr,nullptr,ext,n);
+            out.left.insert(out.left.end(),l.begin(),l.begin()+n);
+            out.right.insert(out.right.end(),r.begin(),r.begin()+n);
+          }
+          return out;
+        };
+        const Take a4Open=measureA4Tone(true,1.0);
+        const Take a4Damped=measureA4Tone(false,1.0);
+        const Take a4ClosedLid=measureA4Tone(true,0.0);
+        const double heldRingDb=a4Open.db(.30,.58);
+        const double dampRingDb=a4Damped.db(.30,.58);
+        const double closedRingDb=a4ClosedLid.db(.30,.58);
+        std::cout<<"ResonatorIn A4 ring: held(open)="<<heldRingDb<<"dB damped="<<dampRingDb
+                 <<"dB closedLid="<<closedRingDb<<"dB\n";
+        check(a4Open.finite()&&heldRingDb>-45.&&heldRingDb>dampRingDb+12.,
+              "Resonator In 440 Hz excites silently held A4 >=12 dB above damped state");
+        check(closedRingDb<heldRingDb-3.,
+              "closing Lid attenuates external Resonator In acoustic excitation");
+
+        // Broadband -12 dBFS noise: dampers down gives subtle board resonance, sustain down blooms lushly.
+        const auto measureNoise=[&](float sustainPedal){
+          Controls cn=bare();cn.sympathetic=.7f;cn.duplex=.5f;
+          b.start(cn);
+          piano.setPedal(sustainPedal,1.f);
+          Take out;
+          std::uint32_t rng=0x13579bdfu;
+          const int total=static_cast<int>(std::lround(.80*rate));
+          const int driveEnd=static_cast<int>(std::lround(.15*rate));
+          for(int pos=0;pos<total;pos+=256){
+            const int n=std::min(256,total-pos);
+            std::array<float,256> inL{},inR{};
+            if(pos<driveEnd){
+              for(int s=0;s<n&&pos+s<driveEnd;++s){
+                rng^=rng<<13;rng^=rng>>17;rng^=rng<<5;
+                const float w0=0.43f*(static_cast<float>(rng*(1./4294967296.))-.5f);
+                rng^=rng<<13;rng^=rng>>17;rng^=rng<<5;
+                const float w1=0.43f*(static_cast<float>(rng*(1./4294967296.))-.5f);
+                inL[static_cast<std::size_t>(s)]=w0;inR[static_cast<std::size_t>(s)]=w1;
+              }
+            }
+            const float* ext[2]{inL.data(),inR.data()};
+            piano.process(l.data(),r.data(),nullptr,nullptr,ext,n);
+            out.left.insert(out.left.end(),l.begin(),l.begin()+n);
+            out.right.insert(out.right.end(),r.begin(),r.begin()+n);
+          }
+          return out;
+        };
+        const Take noiseDamped=measureNoise(0.f),noiseSustain=measureNoise(1.f);
+        const double nDampEarly=noiseDamped.db(0.,.15),nDampTail=noiseDamped.db(.40,.78),nSusTail=noiseSustain.db(.40,.78);
+        std::cout<<"ResonatorIn noise: dampedEarly="<<nDampEarly<<" dampedTail="<<nDampTail<<" sustainTail="<<nSusTail<<"dB\n";
+        check(nDampEarly>-42.&&nSusTail>nDampTail+8.,
+              "Resonator In broadband noise excites board when damped and blooms >=8 dB longer with sustain down");
+
+        // Hostile NaN/Inf/+100/DC stress across all 5 bodies stays finite and returns cleanly to sleep.
+        for(Body body:{Body::concertGrand,Body::parlorGrand,Body::babyGrand,Body::upright,Body::studioGrand}){
+          Controls ch;ch.body=body;ch.sympathetic=.8f;ch.duplex=.8f;
+          b.start(ch);
+          piano.setPedal(1.f,1.f);
+          std::array<float,256> badL{},badR{};
+          badL.fill(100.f);badR.fill(10.f);
+          badL[5]=std::numeric_limits<float>::quiet_NaN();
+          badR[11]=std::numeric_limits<float>::infinity();
+          badL[17]=-std::numeric_limits<float>::infinity();
+          const float* badPtr[2]{badL.data(),badR.data()};
+          bool ok=true;
+          for(int blk=0;blk<40;++blk){
+            piano.process(l.data(),r.data(),nullptr,nullptr,badPtr,256);
+            for(int s=0;s<256;++s)ok=ok&&std::isfinite(l[s])&&std::isfinite(r[s])&&std::abs(l[s])<1e4f&&std::abs(r[s])<1e4f;
+          }
+          check(ok,"Resonator In sanitizes NaN/Inf/DC/+100 external signals safely across all 5 bodies");
+        }
+      }
+    }
   }
   std::cout<<"piano_model_failures="<<failures<<'\n';
   return failures?1:0;

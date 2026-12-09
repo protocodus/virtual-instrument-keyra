@@ -62,8 +62,11 @@ struct Engine::Impl {
   // stage's look-ahead (ForteOutput::maxDelay < 2048) to meet the mix.
   std::array<std::array<float,chunk>,2*model::micCount> micChunk{};
   std::array<std::array<float,2048>,2*model::micCount> micDelay{};
+  std::array<std::array<float,chunk>,2> mechChunk{};
+  std::array<std::array<float,2048>,2> mechDelay{};
   int micAt=0;
   bool micWanted[2*model::micCount]{};
+  bool mechWanted[2]{};
   double sampleRate=48000,gain=.7,width=.75;
   double smooth=0;
   protocodus::dsp::filters::DcBlocker dcL,dcR;
@@ -168,13 +171,17 @@ struct Engine::Impl {
     if(audible&&held!=pedalHeld)soundPedal(held);
     pedalHeld=held;
   }
-  void render(float* left,float* right,float* const* mics,int frames) noexcept {
+  void render(float* left,float* right,float* const* mics,float* const* mechOut,const float* const* extIn,int frames) noexcept {
     const int rem=piano.fadeRemaining();
     if(rem>0&&rem<frames){
-      render(left,right,mics,rem);
+      render(left,right,mics,mechOut,extIn,rem);
       float* shifted[2*model::micCount]{};
       if(mics)for(int c=0;c<2*model::micCount;++c)shifted[c]=mics[c]?mics[c]+rem:nullptr;
-      render(left+rem,right+rem,mics?shifted:nullptr,frames-rem);
+      float* mechShifted[2]{};
+      if(mechOut)for(int c=0;c<2;++c)mechShifted[c]=mechOut[c]?mechOut[c]+rem:nullptr;
+      const float* extShifted[2]{};
+      if(extIn)for(int c=0;c<2;++c)extShifted[c]=extIn[c]?extIn[c]+rem:nullptr;
+      render(left+rem,right+rem,mics?shifted:nullptr,mechOut?mechShifted:nullptr,extIn?extShifted:nullptr,frames-rem);
       return;
     }
     float* own[2*model::micCount]{};
@@ -183,18 +190,38 @@ struct Engine::Impl {
     for(int c=0;c<2*model::micCount;++c){const bool wanted=mics&&mics[c];
       if(wanted&&!micWanted[c])micDelay[c].fill(0.f);
       micWanted[c]=wanted;own[c]=wanted?micChunk[c].data():nullptr;}
+    float* mechOwn[2]{};
+    for(int c=0;c<2;++c){const bool wanted=mechOut&&mechOut[c];
+      if(wanted&&!mechWanted[c])mechDelay[c].fill(0.f);
+      mechWanted[c]=wanted;mechOwn[c]=wanted?mechChunk[c].data():nullptr;}
     const double scale=pascalScale[static_cast<int>(piano.soundingBody())];
     const bool wasActive=!piano.silent();
-    piano.process(pianoLeft.data(),pianoRight.data(),mics?own:nullptr,frames);
+    piano.process(pianoLeft.data(),pianoRight.data(),mics?own:nullptr,mechOut?mechOwn:nullptr,extIn,frames);
     if(wasActive||!piano.silent())silentDrain=output.DelaySamples();
     else silentDrain=std::max(0,silentDrain-frames);
-    if(mics){const int late=output.DelaySamples();
-      const int writeAt=micAt&2047,firstW=std::min(frames,2048-writeAt);
-      const int readAt=(micAt-late)&2047,firstR=std::min(frames,2048-readAt);
+    const int late=output.DelaySamples();
+    const int writeAt=micAt&2047,firstW=std::min(frames,2048-writeAt);
+    const int readAt=(micAt-late)&2047,firstR=std::min(frames,2048-readAt);
+    if(mics){
       for(int c=0;c<2*model::micCount;++c)if(mics[c]){
         auto& line=micDelay[c];const float* src=micChunk[c].data();float* dst=mics[c];
         for(int i=0;i<firstW;++i)line[writeAt+i]=static_cast<float>(scale*src[i]);
         for(int i=firstW;i<frames;++i)line[i-firstW]=static_cast<float>(scale*src[i]);
+        std::copy_n(line.data()+readAt,firstR,dst);
+        if(firstR<frames)std::copy_n(line.data(),frames-firstR,dst+firstR);
+      }
+    }
+    if(mechOut){
+      const auto limitMech=[](double v) noexcept -> float {
+        const double a=protocodus::dsp::math::Abs(v);
+        if(a<=.88)return static_cast<float>(v);
+        const double shaped=.88+.10*protocodus::dsp::math::Tanh((a-.88)/.10);
+        return static_cast<float>(v<0.?-shaped:shaped);
+      };
+      for(int c=0;c<2;++c)if(mechOut[c]){
+        auto& line=mechDelay[c];const float* src=mechChunk[c].data();float* dst=mechOut[c];
+        for(int i=0;i<firstW;++i)line[writeAt+i]=limitMech(scale*src[i]);
+        for(int i=firstW;i<frames;++i)line[i-firstW]=limitMech(scale*src[i]);
         std::copy_n(line.data()+readAt,firstR,dst);
         if(firstR<frames)std::copy_n(line.data(),frames-firstR,dst+firstR);
       }
@@ -235,7 +262,7 @@ void Engine::reset() noexcept {
   p.clock=0;p.touchRng=protocodus::dsp::math::Random(1);p.chanceRng=protocodus::dsp::math::Random(1);p.gain=p.set.gain;p.width=p.set.width;
   p.sleeping=true;p.silentDrain=0;
   p.dcL.Reset();p.dcR.Reset();
-  p.output.Reset();for(auto& line:p.micDelay)line.fill(0.f);p.micAt=0;
+  p.output.Reset();for(auto& line:p.micDelay)line.fill(0.f);for(auto& line:p.mechDelay)line.fill(0.f);p.micAt=0;
   for(int ch=0;ch<16;++ch)p.capture(ch);
   p.pedalHeld=false;p.pedalEdge(false);
   p.piano.reset();p.wheelMute=-1;p.syncPiano();
@@ -306,7 +333,7 @@ void Engine::controlChange(int cc,int value,int channel) noexcept {
     state.presses.fill(0);state.keySwitches.fill(0);state.captured.fill(false);p.capture(ch);p.pedalEdge(false);
     p.piano.reset();
     if(p.bendChannel>=0)p.piano.setBend(p.channels[p.bendChannel].bend);
-    p.dcL.Reset();p.dcR.Reset();p.output.Reset();for(auto& line:p.micDelay)line.fill(0.f);p.micAt=0;
+    p.dcL.Reset();p.dcR.Reset();p.output.Reset();for(auto& line:p.micDelay)line.fill(0.f);for(auto& line:p.mechDelay)line.fill(0.f);p.micAt=0;
     p.sleeping=true;p.silentDrain=0;
   }else if(cc==121){
     state.sustain=state.sostenuto=state.soft=state.mute=state.bend=0;
@@ -338,14 +365,26 @@ PedalState Engine::pedalState(int channel) const noexcept {
 int Engine::outputLatencySamples() const noexcept {return impl->output.DelaySamples();}
 bool Engine::silent() const noexcept {return impl->sleeping;}
 void Engine::setSteadyStrikesForMeasurement(bool enabled) noexcept {impl->steady=enabled;}
-void Engine::process(float* left,float* right,int frames) noexcept {process(left,right,nullptr,frames);}
-void Engine::process(float* left,float* right,float* const* mics,int frames) noexcept {
+void Engine::setMechanicsOutputEnabled(bool enabled) noexcept {impl->piano.setMechanicsOutputEnabled(enabled);}
+void Engine::process(float* left,float* right,int frames) noexcept {process(left,right,nullptr,nullptr,nullptr,frames);}
+void Engine::process(float* left,float* right,float* const* mics,int frames) noexcept {process(left,right,mics,nullptr,nullptr,frames);}
+void Engine::process(float* left,float* right,float* const* mics,float* const* mechOut,const float* const* extIn,int frames) noexcept {
   if(!left||!right||frames<=0)return;
   auto& p=*impl;
   p.clock+=static_cast<std::uint64_t>(frames);
+  if(p.sleeping&&extIn&&(extIn[0]||extIn[1])){
+    for(int s=0;s<frames;++s){
+      const float a=extIn[0]?extIn[0][s]:0.f,b=extIn[1]?extIn[1][s]:0.f;
+      if((protocodus::dsp::math::IsFinite(a)&&protocodus::dsp::math::Abs(a)>1e-7f)
+         ||(protocodus::dsp::math::IsFinite(b)&&protocodus::dsp::math::Abs(b)>1e-7f)){
+        p.wake();
+        break;
+      }
+    }
+  }
   if(p.sleeping){
     // The silent piano also times continuous pedal travel between events.
-    p.piano.process(left,right,mics,frames);
+    p.piano.process(left,right,mics,mechOut,nullptr,frames);
     p.gain=p.set.gain;p.width=p.set.width;
     return;
   }
@@ -354,13 +393,18 @@ void Engine::process(float* left,float* right,float* const* mics,int frames) noe
     const int n=std::min(frames-done,chunk);
     float* at[2*model::micCount]{};
     if(mics)for(int c=0;c<2*model::micCount;++c)at[c]=mics[c]?mics[c]+done:nullptr;
-    p.render(left+done,right+done,mics?at:nullptr,n);
+    float* mechAt[2]{};
+    if(mechOut)for(int c=0;c<2;++c)mechAt[c]=mechOut[c]?mechOut[c]+done:nullptr;
+    const float* extAt[2]{};
+    if(extIn)for(int c=0;c<2;++c)extAt[c]=extIn[c]?extIn[c]+done:nullptr;
+    p.render(left+done,right+done,mics?at:nullptr,mechOut?mechAt:nullptr,extIn?extAt:nullptr,n);
     done+=n;
   }
   if(p.piano.silent()&&p.silentDrain==0&&protocodus::dsp::math::Abs(p.dcL.y1)+protocodus::dsp::math::Abs(p.dcR.y1)<1e-14){
     p.sleeping=true;p.silentDrain=0;p.dcL.Reset();p.dcR.Reset();
     p.output.Reset();
     for(auto& line:p.micDelay)line.fill(0.f);
+    for(auto& line:p.mechDelay)line.fill(0.f);
     p.micAt=0;
   }
 }

@@ -567,8 +567,11 @@ void sparseBusAndMidiCoverage()
         "sparse main+tube bus layout was rejected");
     {
         auto badIn = sparse.getBusesLayout();
-        badIn.inputBuses.add(juce::AudioChannelSet::mono());
-        require(!sparse.isBusesLayoutSupported(badIn), "non-disabled main input was accepted");
+        badIn.inputBuses.getReference(0) = juce::AudioChannelSet::mono();
+        require(!sparse.isBusesLayoutSupported(badIn), "mono Resonator In bus was accepted");
+        auto goodIn = sparse.getBusesLayout();
+        goodIn.inputBuses.getReference(0) = juce::AudioChannelSet::stereo();
+        require(sparse.isBusesLayoutSupported(goodIn), "stereo Resonator In bus was rejected");
         auto badMain = sparse.getBusesLayout();
         badMain.outputBuses.getReference(0) = juce::AudioChannelSet::mono();
         require(!sparse.isBusesLayoutSupported(badMain), "mono main output was accepted");
@@ -578,6 +581,9 @@ void sparseBusAndMidiCoverage()
         auto badTube = sparse.getBusesLayout();
         badTube.outputBuses.getReference(1 + keyra::model::micTube) = juce::AudioChannelSet::stereo();
         require(!sparse.isBusesLayoutSupported(badTube), "stereo Tube mic bus was accepted");
+        auto badMech = sparse.getBusesLayout();
+        badMech.outputBuses.getReference(1 + keyra::model::micCount) = juce::AudioChannelSet::mono();
+        require(!sparse.isBusesLayoutSupported(badMech), "mono Mechanics output bus was accepted");
     }
     plain.prepareToPlay(48000, 128);
     sparse.prepareToPlay(48000, 128);
@@ -906,8 +912,8 @@ int main()
             const auto play = [](KeyraAudioProcessor& instance, bool buses) {
                 if (buses) {
                     auto layout = instance.getBusesLayout();
-                    for (int bus = 1; bus < static_cast<int>(layout.outputBuses.size()); ++bus)
-                        layout.outputBuses.getReference(bus) = bus == keyra::model::micCount
+                    for (int bus = 1; bus <= keyra::model::micCount; ++bus)
+                        layout.outputBuses.getReference(bus) = bus == 1 + keyra::model::micTube
                             ? juce::AudioChannelSet::mono() : juce::AudioChannelSet::stereo();
                     require(instance.setBusesLayout(layout), "the microphones' outputs were refused");
                 }
@@ -926,7 +932,7 @@ int main()
             };
             KeyraAudioProcessor plain, split;
             require(!split.isBusesLayoutSupported([&] { auto l = split.getBusesLayout();
-                l.outputBuses.getReference(keyra::model::micCount) = juce::AudioChannelSet::stereo(); return l; }()),
+                l.outputBuses.getReference(1 + keyra::model::micTube) = juce::AudioChannelSet::stereo(); return l; }()),
                 "the tube's output took two channels");
             const auto mix = play(plain, false), all = play(split, true);
             require(all.size() == 2 + 2 * (keyra::model::micCount - 1) + 1, "the microphones' outputs have the wrong channels");
@@ -935,6 +941,66 @@ int main()
                 float peak = 0;
                 for (const auto x : all[channel]) peak = std::max(peak, std::abs(x));
                 require(peak > 1e-3f, "a microphone's own output is silent");
+            }
+            // Dedicated Resonator In + Mechanics Out aux buses: Mechanics outputs at full
+            // unclipped level even when mechanics == 0%, and Resonator In wakes/resonates
+            // sympathetically with zero audio-thread allocations.
+            {
+                KeyraAudioProcessor auxProc;
+                auto layout = auxProc.getBusesLayout();
+                layout.inputBuses.getReference(0) = juce::AudioChannelSet::stereo();
+                layout.outputBuses.getReference(1 + keyra::model::micCount) = juce::AudioChannelSet::stereo();
+                require(auxProc.isBusesLayoutSupported(layout) && auxProc.setBusesLayout(layout),
+                    "Resonator In + Mechanics output layout was rejected");
+                set(auxProc, "mechanics", 0.0f);
+                auxProc.prepareToPlay(48000, 128);
+                const int totalCh = std::max(auxProc.getTotalNumInputChannels(), auxProc.getTotalNumOutputChannels());
+                require(auxProc.getTotalNumInputChannels() == 2 && auxProc.getTotalNumOutputChannels() == 4,
+                    "unexpected channel count with Resonator In + Mechanics output");
+                juce::AudioBuffer<float> buf(totalCh, 128);
+                juce::MidiBuffer m;
+                m.addEvent(juce::MidiMessage::noteOn(1, 60, .9f), 0);
+                m.addEvent(juce::MidiMessage::controllerEvent(1, 64, 127), 0);
+                float mechPeak = 0.0f;
+                const auto allocBeforeAux = allocationProbe::count;
+                allocationProbe::active = true;
+                for (int block = 0; block < 20; ++block) {
+                    buf.clear();
+                    for (int s = 0; s < 128; ++s) {
+                        const float ext = 0.25f * std::sin(2.0f * 3.14159265f * 440.0f * static_cast<float>(block * 128 + s) / 48000.0f);
+                        buf.setSample(0, s, ext);
+                        buf.setSample(1, s, ext);
+                    }
+                    auxProc.processBlock(buf, m);
+                    m.clear();
+                    mechPeak = std::max({ mechPeak, buf.getMagnitude(2, 0, 128), buf.getMagnitude(3, 0, 128) });
+                }
+                allocationProbe::active = false;
+                require(allocationProbe::count == allocBeforeAux, "aux Resonator/Mechanics buses allocated on audio thread");
+                require(mechPeak > 0.02f && mechPeak < 0.99f, "Mechanics output missing or clipped when mechanics == 0%");
+                // Also verify Resonator In wakes and excites Piano with no MIDI notes when sustain is down.
+                KeyraAudioProcessor resOnly;
+                auto rLayout = resOnly.getBusesLayout();
+                rLayout.inputBuses.getReference(0) = juce::AudioChannelSet::stereo();
+                require(resOnly.setBusesLayout(rLayout), "Resonator In standalone layout rejected");
+                set(resOnly, "sustain", 1.0f);
+                resOnly.prepareToPlay(48000, 128);
+                float resMainPeak = 0.0f;
+                for (int block = 0; block < 24; ++block) {
+                    buf.clear();
+                    if (block < 8) {
+                        for (int s = 0; s < 128; ++s) {
+                            const float ext = 0.25f * std::sin(2.0f * 3.14159265f * 440.0f * static_cast<float>(block * 128 + s) / 48000.0f);
+                            buf.setSample(0, s, ext);
+                            buf.setSample(1, s, ext);
+                        }
+                    }
+                    juce::MidiBuffer emptyMidi;
+                    resOnly.processBlock(buf, emptyMidi);
+                    if (block >= 10)
+                        resMainPeak = std::max({ resMainPeak, buf.getMagnitude(0, 0, 128), buf.getMagnitude(1, 0, 128) });
+                }
+                require(resMainPeak > 1e-3f, "Resonator In failed to excite sympathetic Piano output");
             }
         }
         {
@@ -1206,8 +1272,8 @@ int main()
             // Undersized buffers (1 channel or missing enabled mic buses) and 2-byte/truncated MIDI fail safely without allocations.
             KeyraAudioProcessor guarded;
             auto layout = guarded.getBusesLayout();
-            for (int bus = 1; bus < static_cast<int>(layout.outputBuses.size()); ++bus)
-                layout.outputBuses.getReference(bus) = bus == keyra::model::micCount
+            for (int bus = 1; bus <= keyra::model::micCount; ++bus)
+                layout.outputBuses.getReference(bus) = bus == 1 + keyra::model::micTube
                     ? juce::AudioChannelSet::mono() : juce::AudioChannelSet::stereo();
             require(guarded.setBusesLayout(layout), "aux bus enable failed");
             guarded.prepareToPlay(48000, 64);

@@ -179,14 +179,16 @@ juce::AudioProcessorValueTreeState::ParameterLayout KeyraAudioProcessor::createL
 }
 
 KeyraAudioProcessor::KeyraAudioProcessor()
-    : AudioProcessor(BusesProperties().withOutput("Piano", juce::AudioChannelSet::stereo(), true)
+    : AudioProcessor(BusesProperties().withInput("Resonator In", juce::AudioChannelSet::stereo(), false)
+                         .withOutput("Piano", juce::AudioChannelSet::stereo(), true)
                          // Each microphone on its own, after its circuit, at full level and
                          // in its polarity, off until the host turns it on.
                          .withOutput("Close mics", juce::AudioChannelSet::stereo(), false)
                          .withOutput("XY mics", juce::AudioChannelSet::stereo(), false)
                          .withOutput("Live mics", juce::AudioChannelSet::stereo(), false)
                          .withOutput("Distant mics", juce::AudioChannelSet::stereo(), false)
-                         .withOutput("Tube mic", juce::AudioChannelSet::mono(), false)),
+                         .withOutput("Tube mic", juce::AudioChannelSet::mono(), false)
+                         .withOutput("Mechanics", juce::AudioChannelSet::stereo(), false)),
       parameters(*this, nullptr, "KeyraState", createLayout())
 {
     for (size_t i = 0; i < ids.size(); ++i)
@@ -246,15 +248,20 @@ void KeyraAudioProcessor::processBlockBypassed(juce::AudioBuffer<float>& audio, 
 
 bool KeyraAudioProcessor::isBusesLayoutSupported(const BusesLayout& layout) const
 {
-    if (!layout.getMainInputChannelSet().isDisabled()
-        || layout.getMainOutputChannelSet() != juce::AudioChannelSet::stereo()
-        || layout.outputBuses.size() != 1 + keyra::model::micCount)
+    const auto inSet = layout.getMainInputChannelSet();
+    if (layout.inputBuses.size() > 1 || (!inSet.isDisabled() && inSet != juce::AudioChannelSet::stereo()))
+        return false;
+    if (layout.getMainOutputChannelSet() != juce::AudioChannelSet::stereo()
+        || layout.outputBuses.size() != 2 + keyra::model::micCount)
         return false;
     for (int bus = 1; bus <= keyra::model::micCount; ++bus) {
         const auto set = layout.getChannelSet(false, bus);
         const auto own = bus == 1 + keyra::model::micTube ? juce::AudioChannelSet::mono() : juce::AudioChannelSet::stereo();
         if (!set.isDisabled() && set != own) return false;
     }
+    const auto mechSet = layout.getChannelSet(false, 1 + keyra::model::micCount);
+    if (!mechSet.isDisabled() && mechSet != juce::AudioChannelSet::stereo())
+        return false;
     return true;
 }
 
@@ -320,17 +327,49 @@ keyra::Parameters KeyraAudioProcessor::readParameters() const noexcept
 void KeyraAudioProcessor::processBlock(juce::AudioBuffer<float>& audio, juce::MidiBuffer& midi)
 {
     juce::ScopedNoDenormals noDenormals;
-    audio.clear();
-    const auto busFits = [this, &audio](int busIndex) {
-        if (busIndex < 0 || busIndex >= getBusCount(false)) return false;
-        const auto* bus = getBus(false, busIndex);
+    const auto count = juce::jmax(0, audio.getNumSamples());
+    const auto busFitsDir = [this, &audio](bool isInput, int busIndex) {
+        if (busIndex < 0 || busIndex >= getBusCount(isInput)) return false;
+        const auto* bus = getBus(isInput, busIndex);
         if (bus == nullptr || !bus->isEnabled()) return false;
-        const auto width = getChannelCountOfBus(false, busIndex);
+        const auto width = getChannelCountOfBus(isInput, busIndex);
         if (width <= 0) return false;
-        const auto offset = getChannelIndexInProcessBlockBuffer(false, busIndex, 0);
+        const auto offset = getChannelIndexInProcessBlockBuffer(isInput, busIndex, 0);
         return offset >= 0 && offset + width <= audio.getNumChannels();
     };
-    if (!prepared || !busFits(0) || getChannelCountOfBus(false, 0) < 2) { midi.clear(); return; }
+    const auto busFits = [&busFitsDir](int busIndex) { return busFitsDir(false, busIndex); };
+    const bool hasExtInBus = busFitsDir(true, 0) && getChannelCountOfBus(true, 0) >= 2;
+    std::array<const float*, 2> extIn {};
+    int inCh0 = -1, inCh1 = -1;
+    if (hasExtInBus) {
+        inCh0 = getChannelIndexInProcessBlockBuffer(true, 0, 0);
+        inCh1 = getChannelIndexInProcessBlockBuffer(true, 0, 1);
+        const auto inBus = getBusBuffer(audio, true, 0);
+        extIn[0] = inBus.getReadPointer(0);
+        extIn[1] = inBus.getReadPointer(1);
+    }
+    if (!prepared || !busFits(0) || getChannelCountOfBus(false, 0) < 2) {
+        audio.clear();
+        midi.clear();
+        return;
+    }
+    // Preserve enabled Resonator In channels (which in JUCE may share indices 0..1
+    // with the Piano output bus); clear all other channels cleanly.
+    if (!hasExtInBus) {
+        audio.clear();
+    } else {
+        for (int ch = 0; ch < audio.getNumChannels(); ++ch)
+            if (ch != inCh0 && ch != inCh1) audio.clear(ch, 0, count);
+    }
+    std::array<float*, 2> mechOut {};
+    bool anyMech = false;
+    constexpr int mechBusIndex = 1 + keyra::model::micCount;
+    if (busFits(mechBusIndex) && getChannelCountOfBus(false, mechBusIndex) >= 2) {
+        auto bus = getBusBuffer(audio, false, mechBusIndex);
+        mechOut[0] = bus.getWritePointer(0);
+        mechOut[1] = bus.getWritePointer(1);
+        anyMech = true;
+    }
     const bool wasBypassed = bypassed;
     bypassed = false;
     const bool restored = stateRestored.exchange(false, std::memory_order_acquire);
@@ -339,6 +378,7 @@ void KeyraAudioProcessor::processBlock(juce::AudioBuffer<float>& audio, juce::Mi
         engine.reset();
         resetWrapperState();
     }
+    engine.setMechanicsOutputEnabled(anyMech);
     auto read = keyboardRead.load(std::memory_order_relaxed);
     auto write = keyboardWrite.load(std::memory_order_acquire);
     if (keyboardOverflow.exchange(false, std::memory_order_acquire)) {
@@ -368,7 +408,6 @@ void KeyraAudioProcessor::processBlock(juce::AudioBuffer<float>& audio, juce::Mi
     auto main = getBusBuffer(audio, false, 0);
     auto* left = main.getWritePointer(0);
     auto* right = main.getWritePointer(1);
-    const auto count = juce::jmax(0, audio.getNumSamples());
     // The microphones' own outputs the host has turned on; the tube's one
     // channel takes the model's left.
     std::array<float*, 2 * keyra::model::micCount> mics {};
@@ -382,10 +421,17 @@ void KeyraAudioProcessor::processBlock(juce::AudioBuffer<float>& audio, juce::Mi
         }
     }
     const auto render = [&](int from, int frames) {
-        if (!anyMic) { engine.process(left + from, right + from, frames); return; }
+        if (!anyMic && !anyMech && !hasExtInBus) { engine.process(left + from, right + from, frames); return; }
         std::array<float*, 2 * keyra::model::micCount> at {};
-        for (size_t c = 0; c < at.size(); ++c) at[c] = mics[c] ? mics[c] + from : nullptr;
-        engine.process(left + from, right + from, at.data(), frames);
+        if (anyMic) for (size_t c = 0; c < at.size(); ++c) at[c] = mics[c] ? mics[c] + from : nullptr;
+        std::array<float*, 2> mechAt {};
+        if (anyMech) { mechAt[0] = mechOut[0] + from; mechAt[1] = mechOut[1] + from; }
+        std::array<const float*, 2> extAt {};
+        if (hasExtInBus) { extAt[0] = extIn[0] + from; extAt[1] = extIn[1] + from; }
+        engine.process(left + from, right + from,
+                       anyMic ? at.data() : nullptr,
+                       anyMech ? mechAt.data() : nullptr,
+                       hasExtInBus ? extAt.data() : nullptr, frames);
     };
     int cursor = 0;
     // Render up to each event before dispatch. Equal-timestamp MIDI retains
