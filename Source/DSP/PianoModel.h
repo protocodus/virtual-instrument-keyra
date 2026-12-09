@@ -16,6 +16,15 @@ enum class Body {concertGrand,parlorGrand,babyGrand,upright,studioGrand};
 constexpr int bodyCount=5;
 enum class Preparation {none,bolt,plucked};
 constexpr int preparationCount=3;
+// Minimum effective depth when a preparation mode is active (0.1%), so
+// switching from Off to any prepared mode always produces a subtle prepared
+// sound even at minimum knob travel, while Preparation::none stays dry bit-exact.
+constexpr float minimumPrepAmount=.001f;
+constexpr float effectivePrepAmount(Preparation preparation,float amount) noexcept {
+  if(preparation==Preparation::none)return 0.f;
+  const float clamped=amount<0.f?0.f:(amount>1.f?1.f:amount);
+  return minimumPrepAmount+(1.f-minimumPrepAmount)*clamped;
+}
 // Historical keyboard temperaments, anchored at A = 0 cents so A4 stays at
 // Controls::tuning. New temperaments go last: sessions and patches store the index.
 enum class Temperament {
@@ -82,7 +91,8 @@ struct Controls {
   float mute=0;
   // Physical keybed, damper-return, and pedal-trapwork mechanical sound gain.
   float mechanics=defaultMechanicsGain;
-  // Prepared piano modifications (Preparation::none or prepAmount <= 0 is dry bit-exact).
+  // Prepared piano modifications (Preparation::none is dry bit-exact; active
+  // modes map prepAmount [0, 1] onto [minimumPrepAmount, 1], i.e. 0.1%..100%).
   Preparation preparation=Preparation::none;
   float prepAmount=0;
   float prepPosition=.30f;

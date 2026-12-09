@@ -50,6 +50,12 @@ committed; `Docs/decisions.md` records the verdicts. The
 
 ## Version history
 
+### 3.0.5 — 2026-12-08 — Restrained mechanics propagation into room reverb & nonzero prepared-mode floor
+
+- **Mechanics room routing (`PianoModel.cpp`):** removed `ActionBurst`'s direct `cased` room-tank bypass and attenuated `ActionBurst`/`DamperWoosh` near-field mechanical air sent to `roomOut` (`actionRoomAirScale = 0.15`, `-16.5 dB`) via `roomAirRing`, while keeping struck hammer-on-string impact (`ShankVoice`/`FeltBurst`) and all direct microphone pickup unchanged; pedal and key mechanics reverb tails on room mics drop cleanly below note tails without affecting dry action balance, and `Plucked Grand` preset mic levels were trimmed `0.8×` to center it at `−9 VU`.
+- **Nonzero prepared-mode floor (`PianoModel.h`, `PianoModel.cpp`, `PluginEditor.cpp`):** active prepared piano modes (`Bolt`, `Plucked`) now floor `prepAmount` via `effectivePrepAmount()` at `minimumPrepAmount = 0.001` (`0.1%`..`100%`), linearize `Bolt` coupling mass `mu` from `0` (`1.8 * eff`), and blend `Plucked` continuously from subtle hammer+plectrum hybrid (`0.1%..<50%`) to pure plectrum (`50%..100%`), with `0.1%..100%` editor readout while keeping `Preparation::none` dry bit-exact and host/session parameter range `0..1` unchanged.
+- **Per-microphone mechanics pickup (`PianoModel.cpp`):** routed mechanical rim excitation through a shared 2-channel `mechBoard` pass and combined it with airborne `airRing` pickups via `micMechSpec` (`rimGain`, `airGain`, and 1-pole air-absorption/occlusion LPFs `mechLpAlpha`) across `Close`, `XY`, `Live`, `Distant`, and `Tube` for both Grand (`Close` brightest/closest through `Tube`/`XY`/`Live` to dark/recessed `Distant`) and Upright (loudest/brightest on player-side `Live` and open-top `Tube`, warmer behind-the-board `Close`/`XY` and far `Distant`).
+
 ### 3.0.4 — 2026-12-08 — Shared `ProtocodusDSP` `OnePole`, `DcBlocker`, `SettlingGlide`, and `Random` (`v0.26.0`)
 
 - **Shared `ProtocodusDSP` (`v0.26.0`):** migrated the harmonic bloom TPT filters (`PianoModel.cpp`) onto double-precision `filters::OnePole`, the 10 Hz output DC blocker (`KeyraEngine.cpp`) onto Nyquist-normalized `filters::DcBlocker`, the stereo width/gain smoothers onto `control::SettlingGlide`, and strike/action random streams onto `math::Random` (`Uniform()` preserving the 4-uniform sum strike spread distribution and `Bipolar()` action noise); regenerated `Source/DSP/KeyVoicing.h`, re-pinned `pascalScale` so all five bodies sit at `−9.00 VU` (`KeyraLevels --check`), and verified all `Keyra` CTest suites pass.
@@ -1659,7 +1665,7 @@ is what the board and the microphones give it.
 | A4 tuning | 415 to 466 Hz | Concert pitch |
 | Temperament | eight | Equal, Pythagorean, Just, Meantone 1/4, Werckmeister III, Kirnberger III, Vallotti, or Kellner (Bach), anchored at A4 |
 | Preparation | Off, Bolt, Plucked | Prepared piano modification coupled to the strings |
-| Prep amount | 0 to 1 | Depth of the bolt coupling mass or plectrum pull |
+| Prep amount | 0 to 1 (`0.1%` min active) | Depth of the bolt coupling mass or plectrum pull (`0.1%..100%` when `Bolt` or `Plucked` is active; `Off` stays dry bit-exact) |
 | Prep position | 0.08 to 0.50 | Placement along the speaking length (`8%` near the bridge to `50%` midpoint) |
 | Mechanics | 0 to 2 | How loud the action plays |
 | Output | 0 to 1 | The output level |

@@ -581,13 +581,42 @@ int main(){
       check(ab.audio!=held.audio,"the last owner releases the mechanical action");
     }
     // The action sounds in the unified 32-line room, and Room sizes it.
-    {const auto tail=[&](float room,bool heard){auto p=action();p.gain=.07f;p.sympathetic=0;p.room=room;p.roomHeard=heard;
+    // Measured on Distant: now that ActionBurst no longer bypasses the board
+    // via cased[s] into roomTank, Close's own dry board ring masks its subtle
+    // pedal room tail, so the action's room presence and Room scaling are
+    // verified on the room pair.
+    {const auto tail=[&](float room,bool heard){auto p=action();p.mic[keyra::model::micClose]=0;p.mic[keyra::model::micDistant]=1;
+       p.gain=.07f;p.sympathetic=0;p.room=room;p.roomHeard=heard;
        b.start(p);e.controlChange(64,127);b.run(.9);return b.take;};
      const double dry=tail(.5f,false).db(.15,.45),wet=tail(.5f,true).db(.15,.45);
      const double small=tail(0,true).db(.5,.8),large=tail(1,true).db(.5,.8);
      std::cout<<"the pedal's tail without the room "<<dry<<" dB, with it "<<wet<<" dB; 0.5 s on in the smallest room "<<small<<" dB, the largest "<<large<<" dB\n";
      check(wet>dry+3,"the action sounds in its room");
      check(large>small+10,"Room sizes the action's room");}
+    // Mechanics must not propagate into the room reverb louder than the piano itself.
+    {auto distant=[&](float mech,bool roomHeard){
+       auto p=action();p.mic[keyra::model::micClose]=0;p.mic[keyra::model::micDistant]=1;
+       p.gain=.7f;p.sympathetic=0;p.room=1.f;p.roomHeard=roomHeard;p.mechanics=mech;return p;
+     };
+     b.start(distant(1.f,false));b.run(.05);e.controlChange(64,127);b.run(.55);const Take dryPed=b.take;
+     b.start(distant(1.f,true));b.run(.05);e.controlChange(64,127);b.run(.55);const Take wetPed=b.take;
+     const double pedDry=dryPed.db(0,.45),pedWet=wetPed.db(0,.45),pedTail=wetPed.db(.20,.60);
+     const auto renderC4=[&](float mech){
+       b.start(distant(mech,true));b.run(.05);e.noteOn(60,80/127.f);b.run(.50);e.noteOff(60,80/127.f);b.run(.60);
+       return b.take;
+     };
+     const Take noteOnly=renderC4(0.f);
+     Take mechDiff=renderC4(1.f);
+     for(std::size_t i=0;i<mechDiff.audio.size();++i)mechDiff.audio[i]-=noteOnly.audio[i];
+     const double noteRelTail=noteOnly.db(.70,1.10),noteRelHi=noteRelTail+noteOnly.above(1000,.70,1.10);
+     const double mechRelTail=mechDiff.db(.70,1.10),mechRelHi=mechRelTail+mechDiff.above(1000,.70,1.10);
+     std::cout<<"Distant Room=1 Mech=1 guard: ped wet/dry="<<pedWet<<"/"<<pedDry<<" dB, ped tail="<<pedTail
+              <<" dB vs C4 rel tail="<<noteRelTail<<" dB; mech rel tail="<<mechRelTail
+              <<" dB (>1kHz "<<mechRelHi<<" vs "<<noteRelHi<<" dB)\n";
+     check(pedWet<pedDry+3.,"wet Distant pedal does not boom far above its dry impact");
+     check(pedTail<noteRelTail-10.,"Distant pedal room tail stays well below a C4 note tail");
+     check(mechRelTail<noteRelTail-10.&&mechRelHi<noteRelHi-10.,
+           "key mechanics room tail stays well below C4 note tail broadband and >1 kHz");}
     // Milestone 3 physical-action contracts across stems, lid, spatial L/R pan, and blocks.
     {
       constexpr int outs=2*keyra::model::micCount;
@@ -618,6 +647,78 @@ int main(){
           std::cout<<"Distant pedal mechanics: lid open="<<pd.second<<" dB, closed="<<pdShut.second<<" dB\n";
           check(pdShut.second<pd.second-2.,"closing the lid attenuates external-mic pedal mechanics");
         }
+      }
+      // Realistic per-microphone mechanics differentiation across all 5 mics (Grand and Upright).
+      {
+        const auto measureBody=[&](keyra::model::Body body,const char* tag){
+          const auto renderStems=[&](float mech){
+            auto p=action();p.body=body;p.mechanics=mech;p.lid=1.f;p.sympathetic=0;p.roomHeard=false;p.gain=.07f;
+            b.start(p);
+            std::array<Audio,outs> own;
+            const auto step=[&](double sec){
+              int left=static_cast<int>(std::lround(sec*48000));
+              float l[128],r[128],buf[outs][128];float* at[outs];for(int c=0;c<outs;++c)at[c]=buf[c];
+              while(left>0){const int n=std::min(128,left);e.process(l,r,at,n);
+                for(int c=0;c<outs;++c)own[c].insert(own[c].end(),buf[c],buf[c]+n);left-=n;}
+            };
+            e.noteOn(60,.85f);step(.15);e.noteOff(60);step(.15);e.controlChange(64,127);step(.15);
+            return own;
+          };
+          const auto mOn=renderStems(1.f),mOff=renderStems(0.f);
+          std::array<double,keyra::model::micCount> kdBb{},kdHi{},kuBb{},kuHi{},pdBb{},pdHi{};
+          for(int m=0;m<keyra::model::micCount;++m){
+            Take t;for(std::size_t i=0;i<mOn[2*m].size();++i){
+              t.audio.push_back(mOn[2*m][i]-mOff[2*m][i]);t.audio.push_back(mOn[2*m+1][i]-mOff[2*m+1][i]);
+            }
+            kdBb[m]=t.db(0.,.15);kdHi[m]=kdBb[m]+t.above(1500,0.,.15);
+            kuBb[m]=t.db(.15,.30);kuHi[m]=kuBb[m]+t.above(1500,.15,.30);
+            pdBb[m]=t.db(.30,.45);pdHi[m]=pdBb[m]+t.above(1500,.30,.45);
+          }
+          std::cout<<tag<<" mic mechanics (KD / KU / PD broadband [>1.5kHz] dB):"
+                   <<" Close="<<kdBb[0]<<"/"<<kuBb[0]<<"/"<<pdBb[0]<<" ["<<kdHi[0]<<"/"<<pdHi[0]<<"]"
+                   <<" XY="<<kdBb[1]<<"/"<<kuBb[1]<<"/"<<pdBb[1]<<" ["<<kdHi[1]<<"/"<<pdHi[1]<<"]"
+                   <<" Live="<<kdBb[2]<<"/"<<kuBb[2]<<"/"<<pdBb[2]<<" ["<<kdHi[2]<<"/"<<pdHi[2]<<"]"
+                   <<" Distant="<<kdBb[3]<<"/"<<kuBb[3]<<"/"<<pdBb[3]<<" ["<<kdHi[3]<<"/"<<pdHi[3]<<"]"
+                   <<" Tube="<<kdBb[4]<<"/"<<kuBb[4]<<"/"<<pdBb[4]<<" ["<<kdHi[4]<<"/"<<pdHi[4]<<"]\n";
+          return std::tuple{kdBb,kdHi,kuBb,kuHi,pdBb,pdHi};
+        };
+        const auto [gKd,gKdHi,gKu,gKuHi,gPd,gPdHi]=measureBody(keyra::model::Body::concertGrand,"ConcertGrand");
+        using keyra::model::micClose;using keyra::model::micXY;using keyra::model::micLive;
+        using keyra::model::micDistant;using keyra::model::micTube;
+        check(gKd[micClose]>gKd[micXY]&&gKd[micXY]>gKd[micLive]&&gKd[micLive]>gKd[micDistant]
+              &&gKd[micClose]>gKd[micDistant]+5.,
+              "Grand keydown mechanics fall smoothly from Close to XY to Live to Distant");
+        check(gPd[micClose]>gPd[micXY]&&gPd[micXY]>gPd[micLive]&&gPd[micLive]>gPd[micDistant]
+              &&gPd[micClose]>gPd[micDistant]+5.,
+              "Grand pedal mechanics fall smoothly from Close to XY to Live to Distant");
+        check(gKdHi[micClose]>gKdHi[micXY]&&gKdHi[micXY]>gKdHi[micLive]&&gKdHi[micLive]>gKdHi[micDistant]
+              &&gKdHi[micClose]>gKdHi[micDistant]+15.,
+              "Grand >1.5 kHz keydown mechanics darken sharply with distance from Close to Distant");
+        check(gPdHi[micClose]>gPdHi[micXY]&&gPdHi[micXY]>gPdHi[micLive]&&gPdHi[micLive]>gPdHi[micDistant]
+              &&gPdHi[micClose]>gPdHi[micDistant]+15.,
+              "Grand >1.5 kHz pedal mechanics darken sharply with distance from Close to Distant");
+        check(gKd[micTube]<gKd[micClose]&&gKd[micTube]>gKd[micLive]
+              &&gKdHi[micTube]<gKdHi[micClose]&&gKdHi[micTube]>gKdHi[micLive],
+              "Grand Tube sits between Close and Live in broadband and >1.5 kHz mechanics");
+        const auto [uKd,uKdHi,uKu,uKuHi,uPd,uPdHi]=measureBody(keyra::model::Body::upright,"Upright");
+        check(uKd[micLive]>uKd[micClose]+2.&&uKd[micLive]>uKd[micDistant]+6.
+              &&uKdHi[micLive]>uKdHi[micClose]+5.&&uKdHi[micTube]>uKdHi[micClose]+3.,
+              "Upright player-side Live and open-top Tube pick up louder, brighter mechanics than behind-board Close and Distant");
+        check(uKd[micClose]>uKd[micXY]&&uKd[micXY]>uKd[micDistant]
+              &&uKdHi[micClose]>uKdHi[micXY]&&uKdHi[micXY]>uKdHi[micDistant],
+              "Upright rear/far mics soften and darken from Close (0.3m) to XY (1m) to Distant (4m)");
+        (void)gKu;(void)gKuHi;(void)uKu;(void)uKuHi;(void)uPd;(void)uPdHi;
+      }
+      // Block-size invariance on air-filtered Distant and Live mics for action-only events.
+      for(int mic:{static_cast<int>(keyra::model::micLive),static_cast<int>(keyra::model::micDistant)}){
+        const auto filteredScore=[&](int block){
+          auto p=action();p.mic[keyra::model::micClose]=0;p.mic[mic]=1.f;p.sympathetic=0;p.roomHeard=false;b.start(p);
+          Take t;render(e,t,.02,block);e.controlChange(64,127);render(e,t,.15,block);e.controlChange(64,0);render(e,t,.2,block);
+          return t.audio;
+        };
+        const auto refF=filteredScore(64);
+        for(int block:{1,7,32})
+          check(filteredScore(block)==refF,"air-filtered action-only mechanics are host-block-size invariant");
       }
       // Spatial L/R pan on Close: bass keybed/return pans L > R, treble pans R > L.
       const auto channelPan=[&](int midi){

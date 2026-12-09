@@ -1828,18 +1828,72 @@ int main(){
           check(maxDiff(ref,renderAtBlock(prep,bs,dbl))<1e-5,
                 "prepared bolt and plucked modes are host-block-size invariant");
       }
-      // Amount=0 on all preparation modes must be bit-identical to Preparation::none on Bodies 0..4.
-      bool zeroExact=true;
+      // Hybrid Plucked (< 50% combines felt hammer and plectrum) must also stay block-size invariant.
+      for(const float amt:{0.f,.25f}){
+        const auto renderPluckAt=[&](int blockSize){
+          Controls c=bare();c.preparation=Preparation::plucked;c.prepAmount=amt;c.prepPosition=.14f;
+          piano.setControls(c);piano.reset();piano.holdDamper(keyOf(60),true);
+          const int total=static_cast<int>(std::lround(.25*rate)),secondAt=static_cast<int>(std::lround(.10*rate));
+          std::vector<float> out(static_cast<std::size_t>(total*2));
+          piano.strike(keyOf(60),.7f);
+          int pos=0;bool secondDone=false;
+          while(pos<total){
+            if(!secondDone&&pos==secondAt){piano.strike(keyOf(60),.7f);secondDone=true;}
+            int n=std::min(blockSize,total-pos);
+            if(!secondDone&&pos+n>secondAt)n=secondAt-pos;
+            std::array<float,256> l{},r{};
+            piano.process(l.data(),r.data(),n);
+            for(int s=0;s<n;++s){out[2*(pos+s)]=l[s];out[2*(pos+s)+1]=r[s];}
+            pos+=n;
+          }
+          return out;
+        };
+        const auto ref=renderPluckAt(256);
+        for(int bs:{1,7,32})
+          check(maxDiff(ref,renderPluckAt(bs))<1e-5,
+                "hybrid plucked mode at subtle/low prepAmount is host-block-size invariant");
+      }
+      // Contract update (3.0.5): Preparation::none stays bit-exact regardless of prepAmount,
+      // while active modes (Bolt and Plucked) floor prepAmount at minimumPrepAmount (0.1%)
+      // so prepAmount=0 still produces a genuine, subtle prepared difference on bodies 0..4.
+      bool noneExact=true,subtleMinOk=true;
       for(int body=0;body<5;++body){
-        Controls cRef=bare();cRef.body=static_cast<Body>(body);cRef.preparation=Preparation::none;
-        b.start(cRef);piano.holdDamper(keyOf(60),true);piano.strike(keyOf(60),.75f);b.run(.05);const Take ref=b.take;
+        Controls cRef=bare();cRef.body=static_cast<Body>(body);cRef.preparation=Preparation::none;cRef.prepAmount=0.f;
+        b.start(cRef);piano.holdDamper(keyOf(60),true);piano.strike(keyOf(60),.75f);b.run(.20);const Take ref=b.take;
+        Controls cNoneHi=cRef;cNoneHi.prepAmount=1.f;
+        b.start(cNoneHi);piano.holdDamper(keyOf(60),true);piano.strike(keyOf(60),.75f);b.run(.20);
+        noneExact=noneExact&&b.take.left==ref.left&&b.take.right==ref.right;
+        const auto rmsDiff=[](const Take& a,const Take& c){
+          double sum=0.;
+          for(std::size_t k=0;k<a.left.size();++k){
+            const double dl=double(a.left[k]-c.left[k]),dr=double(a.right[k]-c.right[k]);
+            sum+=dl*dl+dr*dr;
+          }
+          return std::sqrt(sum/(2.*a.left.size()));
+        };
         for(auto prep:{Preparation::bolt,Preparation::plucked}){
-          Controls cZ=cRef;cZ.preparation=prep;cZ.prepAmount=0.f;
-          b.start(cZ);piano.holdDamper(keyOf(60),true);piano.strike(keyOf(60),.75f);b.run(.05);
-          zeroExact=zeroExact&&b.take.left==ref.left&&b.take.right==ref.right;
+          Controls cMin=cRef;cMin.preparation=prep;cMin.prepAmount=0.f;
+          b.start(cMin);piano.holdDamper(keyOf(60),true);piano.strike(keyOf(60),.75f);b.run(.20);const Take tkMin=b.take;
+          Controls cMax=cRef;cMax.preparation=prep;cMax.prepAmount=1.f;
+          b.start(cMax);piano.holdDamper(keyOf(60),true);piano.strike(keyOf(60),.75f);b.run(.20);const Take tkMax=b.take;
+          const double dMin=rmsDiff(tkMin,ref),dMax=rmsDiff(tkMax,ref);
+          const double dbMinDiff=std::abs(tkMin.db(0.,.20)-ref.db(0.,.20));
+          subtleMinOk=subtleMinOk&&tkMin.finite()&&dMin>1e-6&&dMin<.25*dMax&&dbMinDiff<1.5;
         }
       }
-      check(zeroExact,"prepAmount=0 across all preparation modes matches Preparation::none bit-for-bit on bodies 0..4");
+      {
+        Controls cRef=bare();cRef.preparation=Preparation::none;
+        b.start(cRef);piano.holdDamper(keyOf(60),true);piano.strike(keyOf(60),.85f);b.run(.75);
+        const double fNone=b.take.pitch(261.63,.2,.7,40.);
+        Controls cBoltMin=cRef;cBoltMin.preparation=Preparation::bolt;cBoltMin.prepAmount=0.f;cBoltMin.prepPosition=.27f;
+        b.start(cBoltMin);piano.holdDamper(keyOf(60),true);piano.strike(keyOf(60),.85f);b.run(.75);
+        const double fBoltMin=b.take.pitch(261.63,.2,.7,40.);
+        const double cents=std::abs(1200.*std::log2(fBoltMin/fNone));
+        std::cout<<"Bolt min pitch C4: none="<<fNone<<" bolt="<<fBoltMin<<" cents="<<cents<<'\n';
+        subtleMinOk=subtleMinOk&&cents>0.01&&cents<5.;
+      }
+      check(noneExact,"Preparation::none remains dry bit-exact across prepAmount 0..1 on bodies 0..4");
+      check(subtleMinOk,"active preparation modes at prepAmount=0 (0.1% floor) produce a subtle nonzero difference on bodies 0..4");
       // Full 8%-50% prepPosition range produces distinct timbres in both Plucked and Bolt (no dead zones).
       {
         const auto renderPos=[&](Preparation prep,float pos){

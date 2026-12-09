@@ -1013,20 +1013,24 @@ int main()
                 if (play(changed) == reference) throw std::runtime_error(std::string(id) + " did not reach the engine");
             }
             {
-                KeyraAudioProcessor prepOff, preppedRef, preppedAmt, preppedPosRef, preppedPos, plucked;
+                KeyraAudioProcessor prepOff, preppedRef, preppedAmt, preppedPosRef, preppedPos, plucked, pluckedMin;
                 set(prepOff, "prepAmount", .75f);
                 set(plucked, "preparation", 2.0f);
                 set(plucked, "prepAmount", .75f);
+                set(pluckedMin, "preparation", 2.0f);
                 for (auto* p : { &preppedRef, &preppedAmt, &preppedPosRef, &preppedPos })
                     set(*p, "preparation", 1.0f);
                 set(preppedAmt, "prepAmount", .8f);
                 set(preppedPosRef, "prepAmount", .75f);
                 set(preppedPos, "prepAmount", .75f);
                 set(preppedPos, "prepPosition", .10f);
-                const auto offAudio = play(prepOff), boltAudio = play(preppedPosRef);
+                const auto offAudio = play(prepOff), boltAudio = play(preppedPosRef),
+                    boltMinAudio = play(preppedRef), pluckedMinAudio = play(pluckedMin);
                 if (boltAudio == offAudio || play(plucked) == boltAudio || play(plucked) == offAudio)
                     throw std::runtime_error("preparation did not reach the engine");
-                if (play(preppedAmt) == play(preppedRef))
+                if (boltMinAudio == reference || pluckedMinAudio == reference || boltMinAudio == pluckedMinAudio)
+                    throw std::runtime_error("preparation at default minimum prepAmount did not produce distinct prepared audio");
+                if (play(preppedAmt) == boltMinAudio)
                     throw std::runtime_error("prepAmount did not reach the engine");
                 if (play(preppedPos) == boltAudio)
                     throw std::runtime_error("prepPosition did not reach the engine");

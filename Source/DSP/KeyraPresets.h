@@ -68,7 +68,7 @@ inline constexpr std::array<Preset, 15> factoryPresets {{
     { "Pop Upright", model::Body::upright, .6f, .1f, .3f, 1.f, .4f, 1.f, .4f, .3f, 0.f, { .99f, .40f, 0.f, 0.f }, .1f, .55f, 0.f },
     { "Bar Piano", model::Body::upright, .5f, .7f, 1.f, .6f, .45f, 1.f, .5f, .5f, 0.f, { .72f, 0.f, .96f, 0.f }, .35f, .7f, 0.f },
     { "Prepared Bolt", model::Body::concertGrand, 0.f, .1f, .3f, 1.f, .55f, 1.f, .65f, .7f, .5f, { .8f, .4f, .3f, 0.f }, .5f, .8f, 0.f, model::Preparation::bolt, .65f, .27f },
-    { "Plucked Grand", model::Body::concertGrand, .2f, 0.f, .25f, 1.f, .6f, 1.f, .6f, .75f, .6f, { .9f, .4f, .25f, 0.f }, .5f, .75f, 0.f, model::Preparation::plucked, .75f, .14f }
+    { "Plucked Grand", model::Body::concertGrand, .2f, 0.f, .25f, 1.f, .6f, 1.f, .6f, .75f, .6f, { .72f, .32f, .20f, 0.f }, .5f, .75f, 0.f, model::Preparation::plucked, .75f, .14f }
 }};
 
 inline Parameters withPreset(Parameters parameters, const Preset& preset) noexcept {

@@ -4,7 +4,7 @@
 
 namespace {
 const juce::Colour ink(0xff302c26), ivory(0xffeee8dc), brass(0xffa48448), muted(0xff7c766b), footer(0xffc6ad89);
-constexpr size_t tuningIndex = 2, sustainIndex = 4, softIndex = 6, mechanicsIndex = 7;
+constexpr size_t tuningIndex = 2, sustainIndex = 4, softIndex = 6, mechanicsIndex = 7, prepAmountIndex = 24;
 constexpr std::array<const char*, 26> ids {{ "gain", "width", "tuning", "mute", "sustain", "sostenuto", "soft", "mechanics",
     "hammer", "age", "detune", "stretch", "dynamics", "lid", "soundboard", "sympathetic", "duplex",
     "micClose", "micXY", "micLive", "micDistant", "room", "felt", "micTube", "prepAmount", "prepPosition" }};
@@ -44,7 +44,7 @@ constexpr std::array<const char*, 26> hints {{
     "The size of the room every microphone hears, from a small room (0.34 s) to a hall (2.33 s).",
     "A practice felt between the hammers and the strings. Applies from the next note.",
     "One valve cardioid over the strings, mono: a broad presence and a rounded top.",
-    "How deeply the prepared piano object couples to the strings (Bolt mass or Plucked plectrum pull).",
+    "How deeply the prepared piano object couples to the strings (Bolt mass or Plucked plectrum pull; minimum 0.1% when active).",
     "Where along the speaking length the preparation sits (8% near the bridge to 50% at the string midpoint)."
 }};
 // Each view's knobs, left to right.
@@ -336,6 +336,17 @@ KeyraAudioProcessorEditor::KeyraAudioProcessorEditor(KeyraAudioProcessor& p)
                 return keyra::mechanicsGainFromPosition(static_cast<float>(value.getDoubleValue() * .01));
             };
             slider.setDoubleClickReturnValue(true, keyra::defaultMechanicsGain);
+        } else if (i == prepAmountIndex) {
+            slider.textFromValueFunction = [](double value) {
+                const double pct = 100.0 * static_cast<double>(keyra::model::effectivePrepAmount(
+                    keyra::model::Preparation::bolt, static_cast<float>(value)));
+                return pct < 1.0 ? juce::String(pct, 1) + "%" : juce::String(juce::roundToInt(pct)) + "%";
+            };
+            slider.valueFromTextFunction = [](const juce::String& value) {
+                const double raw = value.getDoubleValue() * .01;
+                const double minA = static_cast<double>(keyra::model::minimumPrepAmount);
+                return juce::jlimit(0.0, 1.0, (raw - minA) / (1.0 - minA));
+            };
         } else if (i != tuningIndex) {
             slider.textFromValueFunction = [](double value) { return juce::String(juce::roundToInt(value * 100)) + "%"; };
             slider.valueFromTextFunction = [](const juce::String& value) { return value.getDoubleValue() * .01; };
