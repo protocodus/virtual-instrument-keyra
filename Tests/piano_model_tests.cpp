@@ -4265,6 +4265,178 @@ int main(){
       check(b.take.finite()&&d5<-42.,"Concert Grand C4 keeps 5*f1 odd-order bloom distortion < -42 dB rel F1");
     }
   }
+  {
+    // Physical-model elevation regression checks:
+    // 1. Pedal-gated diffuse open-harp cloud & direct mic stem invariance.
+    {
+      auto runC6Harp=[&](float symp,bool releasePedal){
+        Controls c=bare();c.body=Body::concertGrand;c.sympathetic=symp;c.room=.6f;c.roomHeard=true;
+        b.start(c);piano.setPedal(1.f);piano.holdDamper(keyOf(84),true);
+        piano.strike(keyOf(84),100.f/127.f);b.run(.15);piano.holdDamper(keyOf(84),false);
+        b.run(1.85);if(releasePedal)piano.setPedal(0.f);b.run(1.60);
+        return b.take;
+      };
+      const Take on=runC6Harp(.5f,false),dry=runC6Harp(0.f,false),off=runC6Harp(.5f,true);
+      const double liftDb=on.db(1.5,3.5)-dry.db(1.5,3.5);
+      const double dropDb=off.db(1.5,2.0)-off.db(2.15,2.65);
+      check(on.finite()&&liftDb>=1.5&&dropDb>=14.0,"pedal-gated open-harp cloud lifts C6 sustain and drops on pedal release");
+
+      const int frames=48000;
+      auto renderStem=[&](bool automateMain){
+        Controls c;c.body=Body::concertGrand;c.sympathetic=.8f;c.room=.6f;c.roomHeard=true;
+        c.mic[keyra::model::micClose]=1.f;
+        b.piano.setControls(c);b.piano.reset();b.piano.setPedal(1.f);
+        b.piano.holdDamper(keyOf(60),true);b.piano.strike(keyOf(60),.75f);
+        b.piano.holdDamper(keyOf(84),true);b.piano.strike(keyOf(84),.75f);
+        std::vector<float> mainL(frames),mainR(frames),closeL(frames),closeR(frames);
+        for(int pos=0;pos<frames;pos+=32){
+          if(automateMain&&pos==16000){
+            c.mic[keyra::model::micClose]=.2f;c.mic[keyra::model::micXY]=.5f;
+            c.mic[keyra::model::micLive]=.9f;c.invert[keyra::model::micLive]=true;
+            b.piano.setControls(c);
+          }
+          float* stems[2*keyra::model::micCount]{};
+          stems[2*keyra::model::micClose]=closeL.data()+pos;
+          stems[2*keyra::model::micClose+1]=closeR.data()+pos;
+          b.piano.process(mainL.data()+pos,mainR.data()+pos,stems,nullptr,nullptr,32);
+        }
+        return std::make_pair(closeL,closeR);
+      };
+      const auto sRef=renderStem(false),sAuto=renderStem(true);
+      double maxDiff=0.;
+      for(int i=0;i<frames;++i){
+        maxDiff=std::max(maxDiff,static_cast<double>(std::abs(sRef.first[i]-sAuto.first[i])));
+        maxDiff=std::max(maxDiff,static_cast<double>(std::abs(sRef.second[i]-sAuto.second[i])));
+      }
+      check(maxDiff<=1e-6,"Close mic stem stays invariant across main-mix fader/polarity automation with open-harp active");
+
+      // Direct mechOut remains invariant across sympathetic/open-harp and main-mix automation,
+      // and the engine still reaches silent() while sustain pedal is held after strings decay.
+      {
+        auto renderMech=[&](float symp,bool automateMain){
+          Controls c=bare();c.body=Body::concertGrand;c.sympathetic=symp;c.mechanics=.4f;
+          c.mic[keyra::model::micClose]=1.f;
+          b.piano.setControls(c);b.piano.setMechanicsOutputEnabled(true);b.piano.reset();
+          b.piano.setPedal(1.f);b.piano.triggerPedal(true,11);
+          b.piano.holdDamper(keyOf(60),true);b.piano.triggerKeyDown(keyOf(60),.75f);b.piano.strike(keyOf(60),.75f);
+          std::vector<float> mainL(frames),mainR(frames),mechL(frames),mechR(frames);
+          for(int pos=0;pos<frames;pos+=32){
+            if(automateMain&&pos==16000){
+              c.mic[keyra::model::micClose]=.2f;c.mic[keyra::model::micLive]=.9f;
+              c.invert[keyra::model::micClose]=true;b.piano.setControls(c);
+            }
+            float* mech[2]{mechL.data()+pos,mechR.data()+pos};
+            b.piano.process(mainL.data()+pos,mainR.data()+pos,nullptr,mech,nullptr,32);
+          }
+          b.piano.setMechanicsOutputEnabled(false);
+          return std::make_pair(mechL,mechR);
+        };
+        const auto m0=renderMech(0.f,false),m1=renderMech(.8f,true);
+        double mDiff=0.;
+        for(int i=0;i<frames;++i){
+          mDiff=std::max(mDiff,static_cast<double>(std::abs(m0.first[i]-m1.first[i])));
+          mDiff=std::max(mDiff,static_cast<double>(std::abs(m0.second[i]-m1.second[i])));
+        }
+        check(mDiff==0.,"mechOut remains bit-exact across open-harp/swish and main-mix automation");
+      }
+      {
+        Controls c=bare();c.body=Body::concertGrand;c.sympathetic=.8f;
+        b.start(c);piano.setPedal(.25f);piano.holdDamper(keyOf(84),true);
+        piano.strike(keyOf(84),.7f);b.run(.15);piano.holdDamper(keyOf(84),false);
+        b.run(14.0);
+        check(piano.silent(),"engine reaches silent() while partial sustain pedal is held after strings & harp decay");
+      }
+    }
+    // 2. Upper-treble D#6/F#6 550 ms horizontal aftersound & C8 0-45 ms woody attack.
+    {
+      for(int m:{87,90}){
+        Controls c;c.body=Body::concertGrand;c.room=.6f;c.roomHeard=true;
+        b.start(c);piano.holdDamper(keyOf(m),true);piano.strike(keyOf(m),.7f);b.run(.65);
+        check(b.take.db(.50,.60)-b.take.db(0.,.05)>=-29.0,"Concert Grand D#6/F#6 keeps warm 550 ms horizontal aftersound");
+      }
+      Controls c;c.body=Body::concertGrand;c.room=.6f;c.roomHeard=false;
+      b.start(c);piano.holdDamper(keyOf(108),true);piano.strike(keyOf(108),115.f/127.f);b.run(.10);
+      double pWood=0.,pAll=0.;
+      for(std::size_t i=0;i<b.take.at(.045);++i){
+        const double x=.5*(b.take.left[i]+b.take.right[i]);pAll+=x*x;
+      }
+      for(double f=200.;f<=1100.;f+=50.)pWood+=std::pow(10.,b.take.tone(f,0.,.045)/10.);
+      const double c8WoodEarly=10.*std::log10((pWood+1e-30)/(pAll/std::max<std::size_t>(1,b.take.at(.045))+1e-30));
+      check(b.take.finite()&&c8WoodEarly>-32.0,"Concert Grand C8 extends coherent wood transient through 0-45 ms");
+    }
+    // 3. Widened default A0-C3 dynamic span & 2-layer Stulov felt brightness opening.
+    {
+      for(int m:{21,36,48}){
+        Controls c;c.body=Body::concertGrand;c.dynamics=.5f;
+        b.start(c);piano.holdDamper(keyOf(m),true);piano.strike(keyOf(m),25.f/127.f);b.run(.40);
+        const double lo=b.take.db(0.,.40);
+        b.start(c);piano.holdDamper(keyOf(m),true);piano.strike(keyOf(m),120.f/127.f);b.run(.40);
+        const double hi=b.take.db(0.,.40);
+        check(hi-lo>=18.0,"Concert Grand A0/C2/C3 default dynamics=0.5 span is widened >= 18 dB");
+      }
+      Controls c=bare();c.body=Body::concertGrand;
+      b.start(c);piano.holdDamper(keyOf(60),true);piano.strike(keyOf(60),.20f);b.run(.25);
+      const double ppHf=b.take.above(1500,0.,.25);
+      b.start(c);piano.holdDamper(keyOf(60),true);piano.strike(keyOf(60),.90f);b.run(.25);
+      const double ffHf=b.take.above(1500,0.,.25);
+      check(ffHf-ppHf>=6.0,"2-layer Stulov felt opens brightness cleanly from pp to ff");
+    }
+    // 4. Tenor C3 harmonic focus (H2/H3 relative to H1 at mf).
+    {
+      Controls c;c.body=Body::concertGrand;c.room=.6f;c.roomHeard=true;
+      b.start(c);piano.holdDamper(keyOf(48),true);piano.strike(keyOf(48),80.f/127.f);b.run(.50);
+      const double f1=b.take.pitch(130.81,.02,.48,25.);
+      const double h1=b.take.tone(f1,.02,.48);
+      const double h2=b.take.tone(b.take.pitch(2.*f1,.02,.48,30.),.02,.48);
+      const double h3=b.take.tone(b.take.pitch(3.*f1,.02,.48,30.),.02,.48);
+      std::cout<<"Tenor C3 mf focus: H2-H1="<<(h2-h1)<<" dB, H3-H1="<<(h3-h1)<<" dB\n";
+      check(h2-h1>=-13.0&&h3-h1>=-26.0,"Concert Grand tenor C3 keeps focused H2/H3 relative to H1 at mf");
+    }
+    // 5. Pitch-graded bass damper inertia & pedal-lift damper-swish excitation.
+    {
+      auto releaseDrop=[&](int midi){
+        Controls c=bare();c.body=Body::concertGrand;
+        b.start(c);piano.holdDamper(keyOf(midi),true);piano.strike(keyOf(midi),.8f);b.run(.12);
+        piano.holdDamper(keyOf(midi),false);b.run(.15);
+        return b.take.db(.02,.12)-b.take.db(.14,.24);
+      };
+      check(releaseDrop(21)<releaseDrop(60),"A0 bass damper inertia settles more gradually than C4");
+      Controls c=bare();c.body=Body::concertGrand;c.sympathetic=1.f;c.mechanics=.4f;
+      b.start(c);piano.setPedal(0.f);b.run(.05);
+      piano.triggerPedal(true,11);piano.setPedal(1.f);b.run(.60);
+      const double swishOn=b.take.db(.30,.65);
+      c.mechanics=0.f;b.start(c);piano.setPedal(0.f);b.run(.05);
+      piano.triggerPedal(true,11);piano.setPedal(1.f);b.run(.60);
+      const double swishOff=b.take.db(.30,.65);
+      c.mechanics=.4f;c.sympathetic=0.f;b.start(c);piano.setPedal(0.f);b.run(.05);
+      piano.triggerPedal(true,11);piano.setPedal(1.f);b.run(.60);
+      const double swishNoSymp=b.take.db(.30,.65);
+      check(swishOn>swishOff+5.0&&swishOn>swishNoSymp+8.0,"pedal-lift damper swish excites sympathetic open-string tail beyond whisper & air burst");
+    }
+    // 6. Double-escapement rapid soft restrike compliance on grand (matching Engine noteOn triggerKeyDown+strike).
+    {
+      auto runDampedFirst=[&](bool doSecond){
+        Controls c=bare();c.body=Body::concertGrand;c.detune=0.f;c.mechanics=0.f;
+        b.start(c);piano.holdDamper(keyOf(60),true);
+        piano.triggerKeyDown(keyOf(60),.70f);piano.strike(keyOf(60),.70f);
+        b.run(.02);piano.holdDamper(keyOf(60),false);b.run(.08);
+        if(doSecond){
+          piano.holdDamper(keyOf(60),true);
+          piano.triggerKeyDown(keyOf(60),.30f);piano.strike(keyOf(60),.30f);
+        }
+        b.run(.15);return b.take;
+      };
+      Take two=runDampedFirst(true);const Take one=runDampedFirst(false);
+      for(std::size_t i=0;i<two.left.size();++i){two.left[i]-=one.left[i];two.right[i]-=one.right[i];}
+      const double restrikeHf=two.db(.10,.25)+two.above(2000,.10,.25);
+      Controls c=bare();c.body=Body::concertGrand;c.detune=0.f;c.mechanics=0.f;
+      b.start(c);piano.holdDamper(keyOf(60),true);
+      piano.triggerKeyDown(keyOf(60),.30f);piano.strike(keyOf(60),.30f);b.run(.15);
+      const double soloHf=b.take.db(0.,.15)+b.take.above(2000,0.,.15);
+      std::cout<<"Restrike 100 ms (triggerKeyDown+strike) HF (>2 kHz): restrike="<<restrikeHf<<" dB vs solo="<<soloHf<<" dB\n";
+      check(two.finite()&&restrikeHf<soloHf-.1,"rapid soft restrike via triggerKeyDown+strike exhibits compliant softer HF");
+    }
+  }
   std::cout<<"piano_model_failures="<<failures<<'\n';
   return failures?1:0;
 }
