@@ -548,7 +548,7 @@ MicSpec micSpec(const Design& d,int mic) noexcept {
   // the bass partials stand 0.9 dB further from the recording's than without
   // it. (2.4.0 also read 47 dB at 600 ms, which is that recording's floor.)
   if(!d.upright)switch(mic){
-    case micClose: return {{{.30*X,.22,.20},{.72*X,.20,.20}},{{0,0,-1},{0,0,-1}},0,1,.25,0,.5,.45,.35};
+    case micClose: return {{{.30*X,.22,.20},{.72*X,.20,.20}},{{0,0,-1},{0,0,-1}},0,1,.25,0,.5,.50,.42};
     case micXY: {const Vec at{X+.8,.45*Y,1.3},aim{.5*X,.4*Y,0};
       return {{at,at},{toward(at,aim,-pi/4),toward(at,aim,pi/4)},1,1,.8,-.3,.6,.18,.7};}
     case micLive: return {{{X+2.3,.5*Y-.6,1.6},{X+2.3,.5*Y+.6,1.6}},{{-1,0,0},{-1,0,0}},0,1,.85,-.3,.6,.45,1.2};
@@ -1247,7 +1247,7 @@ void designBoard(Tables& t,int body){
         const int s0=taps.uniform()<.5?-1:1;
         const int s1=(e<2)?s0:(e==2?-s0:(taps.uniform()<.5?-1:1));
         diffSign[0][p][e]=s0;
-        diffSign[1][p][e]=s1;
+        diffSign[1][p][e]=(!d.upright&&mic==micClose)?(e==4?-s0:s0):s1;
         const double jitterScale=(e<2)?.00025:.00055;
         diffChOffset[0][p][e]=jitterScale*taps.uniform();
         diffChOffset[1][p][e]=jitterScale*taps.uniform();
@@ -1259,7 +1259,7 @@ void designBoard(Tables& t,int body){
         const int s0=taps.uniform()<.5?-1:1;
         const int s1=taps.uniform()<.5?-1:1;
         diffSign[0][p][e]=s0;
-        diffSign[1][p][e]=s1;
+        diffSign[1][p][e]=(!d.upright&&mic==micClose)?(e==4?-s0:s0):s1;
         diffChOffset[0][p][e]=.00055*taps.uniform();
         diffChOffset[1][p][e]=.00055*taps.uniform();
       }
@@ -1281,8 +1281,11 @@ void designBoard(Tables& t,int body){
       for(int stop=0;stop<lidStops;++stop)t.airLid[stop][mic][ch][p]=tapAt(receivers[ch][2+stop],airSource,nearestAir);
       for(int e=0;e<hfDiffuseTaps;++e){const HfTap first=t.hfDirect[mic][ch][p];
         if(mic==micTube&&ch==1)t.hfDiffuse[mic][ch][p][e]=t.hfDiffuse[mic][0][p][e];
-        else t.hfDiffuse[mic][ch][p][e]={first.gain*hfTapAmp[e]*static_cast<float>(diffSign[ch][p][e]),
-                                    first.seconds+static_cast<float>(diffBaseSec[p][e]+diffChOffset[ch][p][e])};}
+        else{
+          const float tapScale=(!d.upright&&mic==micClose&&e>=4)?static_cast<float>(mix(1.,1.55,cosineRamp((p-3.)/3.))):1.f;
+          t.hfDiffuse[mic][ch][p][e]={first.gain*hfTapAmp[e]*tapScale*static_cast<float>(diffSign[ch][p][e]),
+                                      first.seconds+static_cast<float>(diffBaseSec[p][e]+diffChOffset[ch][p][e])};
+        }}
     }
     if(!d.upright&&mic==micClose){
       // Finite-aperture board radiation aligns Close-mic HF L/R arrival time and
@@ -5073,7 +5076,7 @@ struct Piano::Impl {
          const double mid=math::Sqrt(1+shared),sideMix=math::Sqrt(1-shared);
          roomOwn[m]=static_cast<float>((mid+sideMix)*.5);
          roomCross[m]=static_cast<float>((mid-sideMix)*.5);
-       }else roomBond[m]=static_cast<float>(1-math::Exp(-2*pi*std::min(.45*sampleRate,1.9*343/(2*pi*apart))/sampleRate));}}
+       }else roomBond[m]=static_cast<float>(1-math::Exp(-2*pi*std::min(.45*sampleRate,((!table->design.upright&&m==micClose)?1.15:1.9)*343/(2*pi*apart))/sampleRate));}}
     const int samples=roomDesign.gliding;
     const double invN=samples>0?1./static_cast<double>(samples):0.;
     for(int c=0;c<2*micCount;++c)for(int w=0;w<earlyWalls;++w){earlyTarget[c][w]=early[c][w];earlyGainTarget[c][w]=gain[c][w];
