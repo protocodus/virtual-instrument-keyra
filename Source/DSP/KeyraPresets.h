@@ -59,7 +59,7 @@ inline constexpr std::array<Preset, 15> factoryPresets {{
     { "Parlor Grand", model::Body::parlorGrand, 0.f, 0.f, .3f, 1.f, .75f, 1.f, .5f, .5f, .5f, { 1.f, 0.f, 0.f, 0.f }, .2f, .75f, 0.f },
     { "Baby Grand", model::Body::babyGrand, .1f, .15f, .35f, 1.f, .75f, 1.f, .5f, .5f, .5f, { .83f, .62f, 0.f, 0.f }, .15f, .75f, 0.f },
     { "Upright", model::Body::upright, 0.f, .2f, .4f, 1.f, .75f, 1.f, .5f, .5f, 0.f, { 1.f, 0.f, 0.f, 0.f }, .15f, .75f, 0.f },
-    { "Felt Nocturne", model::Body::concertGrand, -.3f, .1f, .3f, 1.f, .65f, .5f, .55f, .5f, .3f, { 1.0f, 1.0f, .75f, .30f, .75f }, .35f, .65f, .6f },
+    { "Felt Nocturne", model::Body::concertGrand, -.3f, .1f, .3f, 1.f, .65f, .5f, .55f, .5f, .3f, { 1.0f, 1.0f, .87f, .35f, .87f }, .35f, .65f, .6f },
     { "Open Strings", model::Body::concertGrand, 0.f, 0.f, .35f, 1.f, .80f, 1.f, .7f, 1.f, 1.f, { .42f, .42f, .67f, 0.f }, .7f, .9f, 0.f },
     { "Distant Hall", model::Body::concertGrand, -.1f, 0.f, .3f, 1.f, .80f, 1.f, .6f, .6f, .5f, { 0.f, .2f, .44f, .64f }, .9f, .9f, 0.f },
     { "Warm Walnut", model::Body::parlorGrand, -.5f, .25f, .35f, 1.f, .75f, .5f, .6f, .6f, .4f, { .7f, .7f, .3f, 0.f }, .25f, .7f, 0.f },

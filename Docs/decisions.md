@@ -7093,3 +7093,76 @@ Compared **Keyra** (`3be64d5`) against **Arturia Piano V3** (`libmdengine.dylib`
   - `Source/DSP/KeyVoicing.h` regenerated, `pascalScale` re-pinned (`-9.00 VU` exact on all five bodies and all 15 presets via `KeyraLevels --check --jobs 8`).
   - `KeyraDSPCxx17` and all `build-dsp` targets built with `0` warnings; `13/13` CTest suites passed (`checkReleaseVelocity`, `checkPedalSpeed`, `checkDamperBrush`, `checkPedalWooshChord` added with 0 heap allocations and exact `0.f` silence at `mechanics == 0`).
   - **Benchmarks vs `3be64d5`:** Salamander Pedal `D1/D2` improved on all metrics (`8.65/10.76 · 4.99/11.14 -> 8.33/10.46 · 4.64/10.85 dB`); Helsinki Releases `train 9.38 / dev 9.03 dB`; Grand (`Salamander`) improved `dev decay_db_s` (`3.69 -> 3.58`), `tuning_cents` (`2.52 -> 2.47`), and treble `level_db` (`3.84 -> 3.48 dB`) while `dev noise_db` moved `7.30 -> 7.74 dB` (`+0.44 dB`, A2–D#3 floor shift) and `dev partial_db` moved `6.70 -> 6.99 dB` (`+0.29 dB`); Upright (`Helsinki`) improved `dev partial_db` (`7.05 -> 6.76 dB`, `C6–C8` `7.65 -> 6.18 dB`), `dev attack_db` (`7.18 -> 7.07 dB`), and `dev rise_ms` (`9.22 -> 8.46 ms`) while `train ild_db` moved `6.11 -> 6.48 dB` (`+0.37 dB`). CPU on Apple M1 Max (`cpu.json`): `0.0730x–0.1270x` realtime (`0.33x` budget).
+
+## 2026-12-10 — 3.1.0: the review of what followed 3.0.7
+
+**Asked.** The owner asked for the DSP to be reviewed, the remaining issues
+and gaps addressed, the quirks and one-offs removed and the sound
+calibrated for realism, keeping Keyra's character and its consistency
+across the five pianos, the keyboard and the velocities, in three rounds of
+find, fix, review and commit. `main` stood at `4ba4c29`, fourteen audible
+commits past 3.0.7 with no version, no entry here, and two red checks.
+
+**The measure.** No listening verdict was available, so the recorded grand
+decided: `Tools/benchmark_recordings.py` on the Salamander, and the treble
+checks of `Keyra.PianoModel` taken on the recorded D#6, F#6, A6 and C7 as
+they are taken on the model. The upright's Helsinki recordings were not on
+the machine, so nothing that moves only the upright was changed.
+
+**Round 1, what was wrong.** The harp cloud had its own pedal curve and
+ignored Felt Mute and the dampers' fall (the all-max matrix failure); the
+contact solver's Sherman-Morrison step carried one factor twice (no
+measurable change once fixed); Felt Nocturne's microphone levels were
+outside the plug-in's range (the macOS failure); the editor test ran
+without a display on Linux (the segfault); program 0 was not the default
+sound; dead `bodyVoicing` state.
+
+**Round 2, each patch switched off in turn** (156 dev notes; the patch's
+own keys; + means the patch helps):
+
+| patch | partials, dB | decay, dB/s | verdict |
+|---|---:|---:|---|
+| tenorFocus (A1 to A3) | +0.66 | 0.00 | kept; early +0.50, rise +2.4 ms |
+| c6a6 (A5 to A6) | +0.93 | +0.94 | kept |
+| dampedC6 (A5 to C6) | +1.27 | +0.93 | kept; sustain −0.96 |
+| alto loss and share | −0.06 | −0.14 | removed |
+| undamped strings' loss | −0.51 | −0.45 | kept: with the others trimmed, sustain from F#6 up is 0.7 dB better with it |
+| square-law loss ×3.5 (D#5 to E7) | −1.32 | −0.99 | trimmed to end at A6 |
+| bridge prompt factor (C6 to A7) | −1.38 | −1.10 | trimmed to C6 to F#6, one curve |
+| grand felt hump about C#5 | +0.14 | +0.04 | kept |
+| Concert Grand contour | +0.03 | 0.00 | kept as the piano's voicing, in `Design` |
+| treble wood impulses | −0.01 | −0.02 | kept; early +0.57, noise +0.43 |
+| bloom | −0.02 | 0.00 | kept; single notes do not reach it |
+| grand top-octave felt and rise terms | −0.01 | −0.04 | removed |
+
+Removing the prompt factor and the square-law loss outright scored best
+from F#6 up but took D#6's level after 550 ms from 20.6 to 29 dB under its
+attack (recorded 24) and F#6's second partial to 13.2 dB under its
+fundamental (recorded 16.9), and failed four checks whose bounds the
+recording supports. Trimmed, every check passes with its bound as it was,
+and from F#6 up the partials stand 2.3 dB and the decays 1.7 dB/s nearer
+the recording than at `4ba4c29`.
+
+**Round 3.** An independent review of rounds 1 and 2 found the cloud's
+sleep counter depending on the host's block size (fixed: counted at the
+chunk boundary), a mix left among denormals, and ring indices not using
+the ring's constant. `KeyVoicing.h` written again, `pascalScale` re-pinned
+(every default sound at −9.00 VU), version 3.1.0.
+
+**Read and left open** (README, Known gaps, where measured):
+- the bass's colour against velocity, steeper than the recorded grand's;
+- soft blows at the default Dynamics of 0.75, darker than the recording at
+  the same MIDI velocity (0.5 matches within 3 to 4 dB);
+- the top treble's first drop, 4 to 5 dB by 100 ms where the recording
+  falls 14 to 19;
+- the high-band normalisation counts the diffuse taps at 1 where the mix
+  plays them at 0.45 (about 0.5 dB, since before 3.0.7);
+- the mechanics' board sound reaches every pair through the Close pair's
+  projection and a table of gains, and the lid's shade on it leaves out
+  the Tube;
+- the upright's treble string loss moved with the grands' in `4ba4c29`
+  (1.38 to 1.22) and has not been scored on Helsinki.
+
+**Not heard.** A is `4ba4c29`, B is 3.1.0, level-matched at Room 0.5 and
+Width 0.82, a treble phrase and a pedalled one. The owner's verdict is
+still owed.

@@ -50,6 +50,18 @@ committed; `Docs/decisions.md` records the verdicts. The
 
 ## Version history
 
+### 3.1.0 — 2026-12-10 — the review of what followed 3.0.7: a treble nearer the recorded grand, and a harp that follows the dampers
+
+3.0.7 was followed on `main` by fourteen audible commits without a version: the open-harp cloud under the pedal, the two-layer felt, the tenor's focus, the grand treble from C6 up, the wider dynamics at a default Dynamics of 0.75, the Concert Grand's contour and Close image. 3.1.0 is that work after a review in three rounds, each patch kept only where a measurement holds it up.
+
+- **The harp cloud follows the dampers.** The pedal-gated cloud of open strings had a pedal curve of its own: it opened before any damper left its string, ignored Felt Mute, and rang on at its open decay after the pedal came up (all controls at their maximum left −54 dBFS 4.3 s after the release, which failed `Keyra.ParameterMatrix`). It now takes the open strings' own damper law on the smoothed pedal. Sympathetic feeds it; turned to 0 under a held pedal, what rings is left to the dampers, so the turn is no step (42 dB under the chord's own).
+- **The grand treble, patch by patch against the Salamander.** Each register patch added since 3.0.7 was switched off in turn and scored on the recordings. Removed: the string-loss and sideways-share bumps about E5 and G6, and the grands' own top-octave terms of felt stiffness and fortissimo rise, which did nothing. Trimmed: the square-law string loss now ends at A6 (held through E7 it took A6's and C7's second partials 10 and 15 dB under the recorded ones), and the bridge's prompt factor is one curve from C6 to F#6, gone by C7. Kept, as each helps on its own keys: the tenor's focus, the C6 to A6 aftersound, the undamped strings' loss and the treble wood.
+- **Against 3.0.7's successor at the same Room and Width** (`Tools/benchmark_recordings.py`, 276 train and 156 dev notes): partial levels 10.45 → 9.87 and 10.06 → 9.46 dB, late decay 4.62 → 4.29 and 4.45 → 3.98 dB/s, the rest within 0.1 dB but the dev sustain (8.90 → 8.65). From C6 to C8: partials 9.11 → 7.19 and 8.24 → 6.13 dB, decay 7.63 → 6.59 and 7.26 → 5.75 dB/s, sustain 13.21 → 12.76 and 11.56 → 10.81 dB. The middle's sustain on the train notes is 0.2 dB further off (8.31 → 8.53). The upright's strings and hammers are as they were.
+- **Fixes.** The contact solver's Newton step weighted one term twice (no measurable change: it converged either way). The cloud's sleep is counted at the chunk boundary, so the host's block size does not decide it. Felt Nocturne's Close and XY levels were above the plug-in's range (1.16; the plug-in played 1.0, the demo renderer 1.16): they are 1.0 now, the other pairs as they were. A fresh instance's Room and Width are program 0's (0.5 and 0.82), checked at compile time with every preset's ranges.
+- **Tidying.** The body checks inside the board's design are `Design` table fields; five fields nothing read, the unused `bodyVoicing` filters and the upright's unused felt hump are gone.
+- **Levels.** `KeyVoicing.h` written again and `pascalScale` re-pinned: every piano's default sound reads −9.00 VU and every preset within 1.4 dB of it (`KeyraLevels --check`).
+- **CI.** `Keyra.PluginProcessor` segfaulted on Linux (the editor test had no display) and failed on macOS (Felt Nocturne). The Linux plug-in tests run under xvfb.
+
 ### 3.0.7 — 2026-12-09 — Dry mechanics-only stereo out and soundboard resonator audio input
 
 - **Dry mechanics-only stereo output (`PianoModel.h/.cpp`, `KeyraEngine.h/.cpp`, `PluginProcessor.cpp`):** added an optional, control-free `"Mechanics"` stereo auxiliary output carrying the dry Close-mic action/keybed/damper/shank/felt mechanics at maximum unclipped level with a transparent safety soft-limiter above `0.90`, sample-aligned with `Piano` and independent of the `Mechanics` knob and factory presets (zero CPU and zero impact on main/mic buses when disabled).
@@ -1757,6 +1769,29 @@ against a full-range corpus. None of it is in the plug-in, and 2.0.0's model
 is written independently of it.
 
 ## Known gaps
+
+- **The bass changes colour with velocity more than the recorded grand.**
+  From A0 to B1, against the Salamander at the same MIDI velocity and each
+  normalised to its own level, the Concert Grand stands 5.5, 9.8 and 9.0 dB
+  over from 1 to 2, 2 to 4 and 4 to 8 kHz at the fifteenth layer (velocity
+  117) and 17 and 24 dB under from 1 to 4 kHz at the sixth (velocity 49);
+  from C2 up the fifteenth layer lies within 2.3 dB. A felt exponent up to
+  1.2 lower in the bass moved the slope by 2 to 3 dB only, and a slower
+  fortissimo took the forte with it, so neither was kept (3.1.0).
+
+- **Soft blows are darker than the recording at the default Dynamics.** At
+  Dynamics 0.75 the sixth layer stands 9 to 17 dB under the Salamander from
+  1 to 2 kHz between A0 and B2; at 0.5 it is 3 to 4 dB under.
+
+- **The top treble's first drop is too slow.** The recorded A6 and C7 fall
+  14 to 19 dB at their fundamental from the first 30 ms to 90-130 ms; the
+  model's fall 4.9 and 4.3 dB. `Keyra.PianoModel` holds A6 to at least
+  4.8 dB.
+
+- **The upright was not scored for 3.1.0.** The Helsinki 1967 recordings
+  were not on the machine that built it. Its strings and hammers are
+  unchanged since 3.0.7's successor; the harp cloud's damper law, the level
+  tables and its output scale (0.55 dB lower) are new.
 
 - **The top octave is brighter than 2.27.0's.** On the Salamander's C6 to
   C7 at five layers, the first 0.3 s stands 4.8 dB over the recordings

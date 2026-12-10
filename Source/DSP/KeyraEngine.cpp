@@ -55,7 +55,7 @@ struct Engine::Impl {
   model::Piano piano;
   // Pascals at the microphones to the output's units, for each piano: what
   // puts its typical playing at -9 VU on Reason's meter (Tools/KeyraLevels.cpp).
-  static constexpr double pascalScale[]{.213749,.228820,.213553,.253276,.224651};
+  static constexpr double pascalScale[]{.208938,.220452,.202273,.237821,.219639};
   static_assert(std::size(pascalScale)==model::bodyCount,"pascalScale must have one entry per Body");
   std::array<float,chunk> pianoLeft{},pianoRight{};
   // Each microphone's own output through a chunk, held back by the output
@@ -63,6 +63,7 @@ struct Engine::Impl {
   // then read back at that delay, so the two together must fit it.
   static constexpr int micRing=2048;
   static_assert(ForteOutput::maxDelay+chunk<=micRing,"the microphone ring holds the output stage's delay and a chunk");
+  static_assert((micRing&(micRing-1))==0,"the rings are indexed by a mask");
   std::array<std::array<float,chunk>,2*model::micCount> micChunk{};
   std::array<std::array<float,micRing>,2*model::micCount> micDelay{};
   std::array<std::array<float,chunk>,2> mechChunk{};
@@ -70,7 +71,7 @@ struct Engine::Impl {
   int micAt=0;
   bool micWanted[2*model::micCount]{};
   bool mechWanted[2]{};
-  double sampleRate=48000,gain=.7,width=.75;
+  double sampleRate=48000,gain=.7,width=Parameters{}.width;
   double smooth=0;
   protocodus::dsp::filters::DcBlocker dcL,dcR;
   std::uint64_t clock=0; // samples processed since reset, asleep or not
@@ -203,8 +204,8 @@ struct Engine::Impl {
     if(wasActive||!piano.silent())silentDrain=output.DelaySamples();
     else silentDrain=std::max(0,silentDrain-frames);
     const int late=output.DelaySamples();
-    const int writeAt=micAt&2047,firstW=std::min(frames,2048-writeAt);
-    const int readAt=(micAt-late)&2047,firstR=std::min(frames,2048-readAt);
+    const int writeAt=micAt&(micRing-1),firstW=std::min(frames,micRing-writeAt);
+    const int readAt=(micAt-late)&(micRing-1),firstR=std::min(frames,micRing-readAt);
     if(mics){
       for(int c=0;c<2*model::micCount;++c)if(mics[c]){
         auto& line=micDelay[c];const float* src=micChunk[c].data();float* dst=mics[c];
@@ -229,12 +230,12 @@ struct Engine::Impl {
         if(firstR<frames)std::copy_n(line.data(),frames-firstR,dst+firstR);
       }
     }
-    micAt=(micAt+frames)&2047;
+    micAt=(micAt+frames)&(micRing-1);
     for(int i=0;i<frames;++i){
       width=protocodus::dsp::control::SettlingGlide(width,static_cast<double>(set.width),smooth);
       gain=protocodus::dsp::control::SettlingGlide(gain,static_cast<double>(set.gain),smooth);
       const double l=scale*pianoLeft[i],r=scale*pianoRight[i];
-      // The pairs' own image at the default width; narrower towards mono.
+      // The pairs' own image at Width 0.75; narrower towards mono, wider above.
       const double mid=(l+r)*.5,side=(l-r)*.5*width/.75;
       const double outL=mid+side,outR=mid-side;
       // Remove DC before measuring stereo peaks and applying the output gain.

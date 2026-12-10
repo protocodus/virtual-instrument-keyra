@@ -1869,7 +1869,9 @@ struct Piano::Impl {
   static constexpr double harpLineSeconds[harpLines]{.0053,.0079,.0113,.0157,.0211,.0277,.0353,.0419};
   int harpDelay[harpLines]{},harpAt=0;
   bool harpActive=false;
-  int harpQuiet=0;              // samples since a line last took in anything above harpStill
+  static constexpr float harpStill=1e-10f;
+  int harpQuiet=0;              // samples, in whole chunks, since a line last took in anything above harpStill
+  bool harpHeard=false,harpWild=false; // since the last boundary: a line took in something above harpStill; something not finite or beyond 1e12
   float harpRing[harpLines][harpRingSize]{};
   Float4 harpLpState[2]{},harpGainNow[2]{},harpGainTarget[2]{};
   float harpLoopLpA=0.f,harpLoopLpB=0.f,harpGainSlew=0.f,harpDrive=0.f,harpSympMix=0.f;
@@ -5182,7 +5184,7 @@ struct Piano::Impl {
     mainWooshBp.z1=mainWooshBp.z2=0.;
     mainWooshRng=math::Random(0x13579bdfu);
     math::MemSet(harpRing,0,sizeof(harpRing));
-    harpAt=0;harpActive=false;harpQuiet=0;harpLpState[0]=harpLpState[1]=Float4::Splat(0.f);
+    harpAt=0;harpActive=false;harpQuiet=0;harpHeard=harpWild=false;harpLpState[0]=harpLpState[1]=Float4::Splat(0.f);
     harpInHp.z1=harpInHp.z2=harpInLp.z1=harpInLp.z2=0.;
     harpGainNow[0]=harpGainNow[1]=harpGainTarget[0]=harpGainTarget[1]=Float4::Splat(0.f);harpSympMix=0.f;
     std::fill_n(lastStrikeClock,keyCount,0);
@@ -5476,11 +5478,17 @@ struct Piano::Impl {
       if(fastAbs(mainWooshBp.z1)<still)mainWooshBp.z1=0.;if(fastAbs(mainWooshBp.z2)<still)mainWooshBp.z2=0.;
       aimHarp(false);
       if(harpActive){
-        constexpr float harpStill=1e-10f;
         if(fastAbs(harpInHp.z1)<harpStill)harpInHp.z1=0.;if(fastAbs(harpInHp.z2)<harpStill)harpInHp.z2=0.;
         if(fastAbs(harpInLp.z1)<harpStill)harpInLp.z1=0.;if(fastAbs(harpInLp.z2)<harpStill)harpInLp.z2=0.;
         harpLpState[0]=math::FlushTiny(harpLpState[0]);
         harpLpState[1]=math::FlushTiny(harpLpState[1]);
+        // A mix on its way to nothing stops there, not among the denormals.
+        if(harpSympMix<1e-6f&&controls.sympathetic*(1.f-harpDamper())<=0.f)harpSympMix=0.f;
+        // Counted here, in whole chunks, so that the host's blocks do not
+        // decide when the cloud sleeps. Every line is longer than a chunk, so
+        // a value beyond anything a bridge gives is cleared before it is read.
+        harpQuiet=harpWild?harpRingSize+1:harpHeard?0:harpQuiet+chunk;
+        harpHeard=harpWild=false;
         // Asleep once nothing above harpStill has entered a line for longer
         // than the longest line holds: no sample still in a ring can be heard.
         if(harpQuiet>harpRingSize){
@@ -5521,7 +5529,7 @@ struct Piano::Impl {
       airAt=0;airTail=0;pureMechAirTail=0;airActive=false;pureMechAirActive=false;
       extDcX[0]=extDcX[1]=extDcY[0]=extDcY[1]=0.;
       mainWooshEnv=mainWooshTarget=mainWooshChord=0.f;mainWooshBp.z1=mainWooshBp.z2=0.;
-      math::MemSet(harpRing,0,sizeof(harpRing));harpAt=0;harpActive=false;harpQuiet=0;harpLpState[0]=harpLpState[1]=Float4::Splat(0.f);
+      math::MemSet(harpRing,0,sizeof(harpRing));harpAt=0;harpActive=false;harpQuiet=0;harpHeard=harpWild=false;harpLpState[0]=harpLpState[1]=Float4::Splat(0.f);
       harpInHp.z1=harpInHp.z2=harpInLp.z1=harpInLp.z2=0.;
       std::fill_n(lastStrikeClock,keyCount,0);std::fill_n(hasLastStrike,keyCount,false);std::fill_n(pendingRestrikeComp,keyCount,0.f);
       rest();}
@@ -6677,11 +6685,11 @@ struct Piano::Impl {
         harpLpState[0]=lpS0;harpLpState[1]=lpS1;
         harpSympMix=sMix;
         const float wroteMax=std::max(std::max(wrote[0],wrote[1]),std::max(wrote[2],wrote[3]));
-        // Not finite, or beyond anything a bridge gives it: the lines are cleared rather than left to circulate.
-        if(!(wroteMax<1e12f)){
-          math::MemSet(harpRing,0,sizeof(harpRing));harpLpState[0]=harpLpState[1]=Float4::Splat(0.f);
-          harpInHp.z1=harpInHp.z2=harpInLp.z1=harpInLp.z2=0.;harpQuiet=harpRingSize+1;
-        }else harpQuiet=wroteMax>1e-10f?0:harpQuiet+(frames-harpStart);
+        // boundary() puts the cloud to sleep, and to rest at once if a line
+        // took in an infinity or more than any bridge gives it (FlushTiny
+        // has already written a NaN as nothing).
+        if(!(wroteMax<1e12f))harpWild=true;
+        else if(wroteMax>harpStill)harpHeard=true;
       }
     }
     // Zero the whole ring, not just the delay line's length: its last
