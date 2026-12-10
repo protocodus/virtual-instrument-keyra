@@ -818,7 +818,7 @@ void designStrings(Tables& t,int body) noexcept {
     k.hammerCore=(d.upright?k.feltCore:throughThree(i,1.45e-3,.96e-3,.88e-3))*(1.-.15*tenorFocus);
     k.strike=clamp(throughThree(i,d.strike,d.strike,.0625)*(1.-.06*tenorFocus),.05,.125);
     // Gentle high-velocity flare across the compass, tapering out in the top octave.
-    k.topRise=topRise*mix(.70,1.,cosineRamp(i/39.))*(mix(1.,0.,cosineRamp((i-63.)/20.))+(d.upright?0.:.28*cosineRamp((i-76.)/11.)));
+    k.topRise=topRise*mix(d.upright?.70:.82,1.,cosineRamp(i/39.))*(mix(1.,0.,cosineRamp((i-63.)/20.))+(d.upright?0.:.28*cosineRamp((i-76.)/11.)));
     // The string's own losses, without the bridge's: the fundamental's,
     // slow at the bottom and faster up the keyboard; what each kHz above the
     // fundamental adds, hardly anything in the long bass strings; and a
@@ -3000,13 +3000,15 @@ struct Piano::Impl {
     // dynamics exponent slightly in the upper register so every octave A0..C8
     // shares a consistent ~20-24 dB dynamic span across all five bodies.
     const double hiReg=cosineRamp((index-51.)/27.);
-    const double floor=softest+.062*hiReg;
+    const double dynAboveHalf=clamp((controls.dynamics-.5)/.5,0.,1.);
+    const double floor=softest-.020*dynAboveHalf*(1.-hiReg)+.062*hiReg;
     const double dynEase=(upright?.14:.10)*hiReg*clamp(controls.dynamics/.5,0.,1.);
     const double lowMidReg=1.-cosineRamp((index-24.)/22.);
-    const double dynMid=clamp(controls.dynamics/.5,0.,1.)*(1.-.22*clamp((controls.dynamics-.5)/.5,0.,1.));
+    const double dynMid=clamp(controls.dynamics/.5,0.,1.);
     const double dynWide=(upright?.17:.25)*lowMidReg*dynMid;
-    const double dynEff=std::max(0.,static_cast<double>(controls.dynamics)-dynEase+dynWide);
-    const double strikeSpeed=hammerSpeed(velocity,dynEff,key.topRise,floor)*math::Pow(.68,-1.36*dynWide);
+    const double dynExtra=(upright?.14:.26)*dynAboveHalf*(1.-hiReg);
+    const double dynEff=std::max(0.,static_cast<double>(controls.dynamics)-dynEase+dynWide+dynExtra);
+    const double strikeSpeed=hammerSpeed(velocity,dynEff,key.topRise,floor)*math::Pow(.68,-1.36*(dynWide+dynExtra));
     const double restrikeComp=static_cast<double>(pendingRestrikeComp[index]);
     c.velocity=strikeSpeed*(upright?math::Sqrt(1-.5*soft):(1-.18*soft))*(1-.15*controls.felt)*(1.-.05*restrikeComp);
     // Start just touching the closest string of the unison so no string begins embedded.
@@ -3129,7 +3131,7 @@ struct Piano::Impl {
   // Piecewise-smooth 2-layer Stulov felt: compliant outer wool nap (pp warmth/intimacy)
   // transitions C1-smoothly onto firmer inner core (ff overtone bite).
   static KEYRA_FORCE_INLINE void evalTwoLayerFelt(double x,double power,double p,double pPlus3,double invCore,double& felt,double& dFelt) noexcept {
-    constexpr double napSoft=.82,napKnee=.45,invNapKnee=1./napKnee,coreCoeff=1.12;
+    constexpr double napSoft=.68,napKnee=.45,invNapKnee=1./napKnee,coreCoeff=1.24;
     const double uC=x*invCore;
     double layer=1.,rLayerPrime=0.;
     if(uC<napKnee){
@@ -3142,7 +3144,7 @@ struct Piano::Impl {
     dFelt=power*(p*layer+rLayerPrime+pPlus3*u3);
   }
   static KEYRA_FORCE_INLINE double evalTwoLayerFeltValue(double x,double p,double invCore) noexcept {
-    constexpr double napSoft=.82,napKnee=.45,invNapKnee=1./napKnee,coreCoeff=1.12;
+    constexpr double napSoft=.68,napKnee=.45,invNapKnee=1./napKnee,coreCoeff=1.24;
     const double uC=x*invCore;
     double layer=1.;
     if(uC<napKnee){
@@ -4600,7 +4602,7 @@ struct Piano::Impl {
       // into bankUp (partials 13-28), keeping the gate invariant to Tuning/Stretch.
       const bool hasDuplex=table->design.duplex&&i>=duplexFrom;
       bankHasDuplex[i]=hasDuplex;bankSpeaking[i]=hasDuplex?bankPartials:bankSlots;
-      const bool hasUpper=!hasDuplex&&key.partials>bankSlots&&key.hertz*key.ratio[bankSlots-1]<table->crossover;
+      const bool hasUpper=!hasDuplex&&key.partials>bankSlots&&key.hertz*key.ratio[bankSlots-1]<3.5*table->crossover;
       bankUpperActive[i]=hasUpper;
       const auto clearSlot=[](float& re,float& im,float& in,float& out,float& cs,float& sn,float& op,float& dp,float& nap){
         re=im=in=out=0;cs=1;sn=0;op=dp=nap=0;
@@ -4664,7 +4666,7 @@ struct Piano::Impl {
         bankOpen[at]=static_cast<float>(math::Exp(-loss/sampleRate));
         bankDamped[at]=bankOpen[at];
         bankNap[at]=0.f;
-        const double amount=3.6*controls.duplex;
+        const double amount=4.2*controls.duplex;
         if(amount==0&&bankIn[at]!=0&&(bankRe[at]!=0||bankIm[at]!=0)){
           // A kick first changes velocity. Stopping its drive before the
           // next boundary must let it coast even if it has yet to pull on
@@ -8649,17 +8651,17 @@ void Piano::prepare(double sampleRate){
     }
     p.harpDelay[k]=prime;
   }
-  p.harpInHp=filters::Design(Shape::HighPass,180.,.7071067811865476,0.,p.sampleRate);
-  p.harpInLp=filters::Design(Shape::LowPass,std::min(4200.,.45*p.sampleRate),.7071067811865476,0.,p.sampleRate);
+  p.harpInHp=filters::Design(Shape::HighPass,95.,.7071067811865476,0.,p.sampleRate);
+  p.harpInLp=filters::Design(Shape::LowPass,std::min(5800.,.45*p.sampleRate),.7071067811865476,0.,p.sampleRate);
   {
-    const double lpPole=math::Exp(-2*pi*std::min(9000.,.45*p.sampleRate)/p.sampleRate);
+    const double lpPole=math::Exp(-2*pi*std::min(11500.,.45*p.sampleRate)/p.sampleRate);
     p.harpLoopLpA=static_cast<float>(1.-lpPole);
     p.harpLoopLpB=static_cast<float>(lpPole);
   }
   p.harpGainSlew=static_cast<float>(1.-math::Exp(-1./(.008*p.sampleRate)));
-  p.harpLossOpen=6.90775527898/12.0;
+  p.harpLossOpen=6.90775527898/13.5;
   p.harpLossDamp=6.90775527898/.015;
-  p.harpDrive=.34f;
+  p.harpDrive=.46f;
   p.extDcR=math::Exp(-2*pi*20./p.sampleRate);
   p.prepareRoom();
   p.select();
