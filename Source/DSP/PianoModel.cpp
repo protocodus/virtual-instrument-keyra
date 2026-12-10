@@ -493,7 +493,7 @@ constexpr double keyboardWidth=1.23;    // m, centred on the board's edge
 // model cast-iron pinblock mass loading so low-mid pedalled bloom stays warm
 // without broadband hammer impulses plucking unrelated midrange chromatic strings.
 constexpr double frameGive=1.20e-7,frameCorner=300,frameEndCorner=260;
-constexpr double bankBridgeShare=.87;
+constexpr double bankBridgeShare=.92;
 // Low-band cross-bridge sympathetic coupling: FEM real transfer mobility from
 // mode 0 up to lowCrossTop, beam-loaded by lowCrossShare, combined in a two-band
 // passive split with the local plate mobility high-passed at lowCrossTop.
@@ -5251,14 +5251,16 @@ struct Piano::Impl {
 
   // Asleep: nothing sounds and nothing is computed until wake().
   void rest() noexcept {answering=2*controls.sympathetic;quiet=true;quietChunks=0;phase=0;bankFlushPhase=0;loud=0;retuneVoices=retuneBank=false;}
+  static KEYRA_FORCE_INLINE double harpOpenCurve(double p) noexcept {return clamp((p-.12)/.55,0.,1.);}
   // What moved while it slept is where it now stands.
   void wake() noexcept {
     quietChunks=0;
     if(!quiet)return;
     quiet=false;answering=2*controls.sympathetic;
-    pedalSmooth=pedal;harpSympMix=controls.sympathetic;
+    pedalSmooth=pedal;
+    harpSympMix=static_cast<float>(controls.sympathetic*harpOpenCurve(pedalSmooth));
     {
-      const double on=1.-clamp((pedalSmooth-.12)/.88,0.,1.);
+      const double on=1.-harpOpenCurve(pedalSmooth);
       const double d=on*on,loss=mix(harpLossOpen,harpLossDamp,d);
       for(int k=0;k<harpLines;++k)
         harpGainTarget[k>>2].v[k&3]=harpGainNow[k>>2].v[k&3]=static_cast<float>(math::Exp(-loss*harpDelay[k]/sampleRate));
@@ -5457,10 +5459,11 @@ struct Piano::Impl {
       if(fastAbsf(mainWooshEnv)<still)mainWooshEnv=0.f;
       if(fastAbs(mainWooshBp.z1)<still)mainWooshBp.z1=0.;if(fastAbs(mainWooshBp.z2)<still)mainWooshBp.z2=0.;
       {
-        const double on=1.-clamp((pedalSmooth-.12)/.88,0.,1.);
+        const double on=1.-harpOpenCurve(pedalSmooth);
         const double d=on*on,loss=mix(harpLossOpen,harpLossDamp,d);
         for(int k=0;k<harpLines;++k)harpGainTarget[k>>2].v[k&3]=static_cast<float>(math::Exp(-loss*harpDelay[k]/sampleRate));
         if(harpActive){
+          if((pedalSmooth<=.12f||controls.sympathetic<=0.f)&&harpSympMix<1e-6f)harpSympMix=0.f;
           constexpr float harpStill=1e-10f;
           if(fastAbs(harpInHp.z1)<harpStill)harpInHp.z1=0.;if(fastAbs(harpInHp.z2)<harpStill)harpInHp.z2=0.;
           if(fastAbs(harpInLp.z1)<harpStill)harpInLp.z1=0.;if(fastAbs(harpInLp.z2)<harpStill)harpInLp.z2=0.;
@@ -6609,13 +6612,13 @@ struct Piano::Impl {
       }
     }
     if(controls.sympathetic>0.f||harpActive){
-      const float pedalOpen=clampf((pedalSmooth-.12f)/.88f,0.f,1.f);
-      bool hasBridgeIn=harpActive;
-      if(!hasBridgeIn&&pedalOpen>0.f){
-        for(int p=0;p<points&&!hasBridgeIn;++p)
-          for(int s=0;s<frames;++s)if(bridged[p][s]!=0.f){hasBridgeIn=true;break;}
+      const float pedalOpen=static_cast<float>(harpOpenCurve(pedalSmooth));
+      int harpStart=harpActive?0:frames;
+      if(!harpActive&&pedalOpen>0.f){
+        for(int p=0;p<points;++p)
+          for(int s=0;s<harpStart;++s)if(bridged[p][s]!=0.f){harpStart=s;break;}
       }
-      if(hasBridgeIn){
+      if(harpStart<frames){
         harpActive=true;
         const float sympTgt=controls.sympathetic*pedalOpen;
         const Float4 lpA=Float4::Splat(harpLoopLpA),lpB=Float4::Splat(harpLoopLpB),slew4=Float4::Splat(harpGainSlew);
@@ -6624,7 +6627,7 @@ struct Piano::Impl {
         const Float4 gTgt0=harpGainTarget[0],gTgt1=harpGainTarget[1];
         const int d0=harpDelay[0],d1=harpDelay[1],d2=harpDelay[2],d3=harpDelay[3];
         const int d4=harpDelay[4],d5=harpDelay[5],d6=harpDelay[6],d7=harpDelay[7];
-        for(int s=0;s<frames;++s){
+        for(int s=harpStart;s<frames;++s){
           double sumB=0.;
           for(int p=0;p<points;++p)sumB+=static_cast<double>(bridged[p][s]);
           sMix+=harpGainSlew*(sympTgt-sMix);
@@ -6659,17 +6662,7 @@ struct Piano::Impl {
         }
         harpGainNow[0]=gNow0;harpGainNow[1]=gNow1;
         harpLpState[0]=lpS0;harpLpState[1]=lpS1;
-        harpSympMix=sMix<1e-6f&&sympTgt<=0.f?0.f:sMix;
-        if(sympTgt<=0.f&&harpSympMix==0.f){
-          bool ringAny=false;
-          for(int k=0;k<harpLines&&!ringAny;++k)
-            for(int s=0;s<harpRingSize;s+=32)if(fastAbsf(harpRing[k][s])>1e-12f){ringAny=true;break;}
-          if(!ringAny){
-            math::MemSet(harpRing,0,sizeof(harpRing));
-            harpActive=false;harpLpState[0]=harpLpState[1]=Float4::Splat(0.f);
-            harpInHp.z1=harpInHp.z2=harpInLp.z1=harpInLp.z2=0.;
-          }
-        }
+        harpSympMix=sMix;
       }
     }
     // Zero the whole ring, not just the delay line's length: its last
@@ -8669,7 +8662,7 @@ void Piano::prepare(double sampleRate){
     }
     p.harpDelay[k]=prime;
   }
-  p.harpInHp=filters::Design(Shape::HighPass,95.,.7071067811865476,0.,p.sampleRate);
+  p.harpInHp=filters::Design(Shape::HighPass,165.,.7071067811865476,0.,p.sampleRate);
   p.harpInLp=filters::Design(Shape::LowPass,std::min(5800.,.45*p.sampleRate),.7071067811865476,0.,p.sampleRate);
   {
     const double lpPole=math::Exp(-2*pi*std::min(11500.,.45*p.sampleRate)/p.sampleRate);
@@ -8677,9 +8670,9 @@ void Piano::prepare(double sampleRate){
     p.harpLoopLpB=static_cast<float>(lpPole);
   }
   p.harpGainSlew=static_cast<float>(1.-math::Exp(-1./(.008*p.sampleRate)));
-  p.harpLossOpen=6.90775527898/13.5;
+  p.harpLossOpen=6.90775527898/6.5;
   p.harpLossDamp=6.90775527898/.015;
-  p.harpDrive=.46f;
+  p.harpDrive=.30f;
   p.extDcR=math::Exp(-2*pi*20./p.sampleRate);
   p.prepareRoom();
   p.select();

@@ -4282,17 +4282,22 @@ int main(){
     // Physical-model elevation regression checks:
     // 1. Pedal-gated diffuse open-harp cloud & direct mic stem invariance.
     {
-      auto runC6Harp=[&](float symp,bool releasePedal){
+      auto runC6Harp=[&](float symp,bool releasePedal,float pedalLvl=1.f){
         Controls c=bare();c.body=Body::concertGrand;c.sympathetic=symp;c.room=.6f;c.roomHeard=true;
-        b.start(c);piano.setPedal(1.f);piano.holdDamper(keyOf(84),true);
+        b.start(c);piano.setPedal(pedalLvl);piano.holdDamper(keyOf(84),true);
         piano.strike(keyOf(84),100.f/127.f);b.run(.15);piano.holdDamper(keyOf(84),false);
         b.run(1.85);if(releasePedal)piano.setPedal(0.f);b.run(1.60);
         return b.take;
       };
       const Take on=runC6Harp(.5f,false),dry=runC6Harp(0.f,false),off=runC6Harp(.5f,true);
+      const Take half=runC6Harp(.5f,false,.35f),halfDry=runC6Harp(0.f,false,.35f);
+      const Take liftOn=runC6Harp(.5f,false,.695f),liftDry=runC6Harp(0.f,false,.695f);
       const double liftDb=on.db(1.5,3.5)-dry.db(1.5,3.5);
+      const double halfLiftDb=half.db(1.5,3.5)-halfDry.db(1.5,3.5);
+      const double pedalLiftDb=liftOn.db(1.5,3.5)-liftDry.db(1.5,3.5);
       const double dropDb=off.db(1.5,2.0)-off.db(2.15,2.65);
-      check(on.finite()&&liftDb>=1.5&&dropDb>=14.0,"pedal-gated open-harp cloud lifts C6 sustain and drops on pedal release");
+      std::cout<<"Open-harp C6 lift: half(0.35) -> "<<halfLiftDb<<" dB, pedal=0.695 -> "<<pedalLiftDb<<" dB, pedal=1 -> "<<liftDb<<" dB, offDrop="<<dropDb<<" dB\n";
+      check(on.finite()&&halfLiftDb>=0.&&halfLiftDb<=pedalLiftDb&&liftDb>=1.5&&pedalLiftDb>=1.5&&dropDb>=14.0,"pedal-gated open-harp cloud scales monotonically through half-pedal and lifts C6 sustain at 0.695 and 1.0");
 
       const int frames=48000;
       auto renderStem=[&](bool automateMain){
