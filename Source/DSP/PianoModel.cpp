@@ -3020,13 +3020,13 @@ struct Piano::Impl {
     // dynamics exponent slightly in the upper register so every octave A0..C8
     // shares a consistent ~20-24 dB dynamic span across all five bodies.
     const double hiReg=cosineRamp((index-51.)/27.);
-    const double dynAboveHalf=clamp((controls.dynamics-.5)/.5,0.,1.);
-    const double floor=softest-.020*dynAboveHalf*(1.-hiReg)+.062*hiReg;
+    const double dynAboveHalf=cosineRamp((controls.dynamics-.5)/.5);
+    const double floor=std::max(.005,softest-.028*dynAboveHalf*(1.-hiReg)+.062*hiReg);
     const double dynEase=(upright?.14:.10)*hiReg*clamp(controls.dynamics/.5,0.,1.);
     const double lowMidReg=1.-cosineRamp((index-24.)/22.);
     const double dynMid=clamp(controls.dynamics/.5,0.,1.);
     const double dynWide=(upright?.17:.25)*lowMidReg*dynMid;
-    const double dynExtra=(upright?.14:.26)*dynAboveHalf*(1.-hiReg);
+    const double dynExtra=(upright?.24:.42)*dynAboveHalf*(1.-hiReg);
     const double dynEff=std::max(0.,static_cast<double>(controls.dynamics)-dynEase+dynWide+dynExtra);
     const double strikeSpeed=hammerSpeed(velocity,dynEff,key.topRise,floor)*math::Pow(.68,-1.36*(dynWide+dynExtra));
     const double restrikeComp=static_cast<double>(pendingRestrikeComp[index]);
