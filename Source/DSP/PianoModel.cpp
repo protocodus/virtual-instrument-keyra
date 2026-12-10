@@ -1476,15 +1476,14 @@ void designBoard(Tables& t,int body){
     if(firstModeScale!=1.f)for(int ch=0;ch<2;++ch)for(int part=0;part<2;++part){
       t.direct[mic][ch][part][0]*=firstModeScale;t.floor[mic][ch][part][0]*=firstModeScale;t.diffuse[mic][ch][part][0]*=firstModeScale;
       for(int stop=0;stop<lidStops;++stop)t.lid[stop][mic][ch][part][0]*=firstModeScale;}
-    // Smooth Concert Grand spectral trim matching B290/Piano V3 balance:
-    // eases 180-280 Hz boxiness, restores 420 Hz warmth, and opens >1.2 kHz singing partials.
+    // Broad Concert Grand modal contour (~0.52-oct sigma Gaussians yield net ~-2.3 dB around 205 Hz
+    // and +1.2 dB around 505 Hz vs B290/Piano V3 balance), paired with the 5.8 kHz post-circuit shelf.
     if(body==static_cast<int>(Body::concertGrand)){
       for(int k=0;k<t.modes;++k){
         const double f=t.modeHertz[k];
-        const double l2=math::Log2(std::max(f,20.)/225.)/.38;
-        const double l4=math::Log2(std::max(f,20.)/420.)/.40;
-        const double hi=cosineRamp((f-1200.)/1400.);
-        const double db=-1.8*math::Exp(-.5*l2*l2)+1.2*math::Exp(-.5*l4*l4)+.5*hi;
+        const double l2=math::Log2(std::max(f,20.)/215.)/.52;
+        const double l4=math::Log2(std::max(f,20.)/460.)/.52;
+        const double db=-2.4*math::Exp(-.5*l2*l2)+1.4*math::Exp(-.5*l4*l4);
         const float s=static_cast<float>(math::Pow(10.,db/20.));
         for(int ch=0;ch<2;++ch)for(int part=0;part<2;++part){
           t.direct[mic][ch][part][k]*=s;t.floor[mic][ch][part][k]*=s;t.diffuse[mic][ch][part][k]*=s;
@@ -1502,8 +1501,7 @@ void designBoard(Tables& t,int body){
       if(f>=.5*t.crossover&&f<=.95*t.crossover){hiSum+=math::Log(std::max(level[bin],1e-30)/radiated(f));++hiCount;}
     }
     const double hiRaw=hiCount>0?math::Exp(hiSum/hiCount):anchor[mic];
-    const double hiClamp=body==static_cast<int>(Body::concertGrand)?.12:.1;
-    hiAnchor[mic]=anchor[mic]*clamp(hiRaw/std::max(anchor[mic],1e-30),math::Pow(10.,-.1),math::Pow(10.,hiClamp));
+    hiAnchor[mic]=anchor[mic]*clamp(hiRaw/std::max(anchor[mic],1e-30),math::Pow(10.,-.1),math::Pow(10.,.1));
     {
       constexpr double refSr=48000.;
       const double lfLo=std::max(64.,d.dipoleHertz); // match runtime lfHp cutoff (e.g. 80 Hz Baby, 90 Hz Upright)
@@ -1748,6 +1746,15 @@ KEYRA_FORCE_INLINE Double2 runBiquadTwo(const BiquadCoeffsTwo& c,BiquadStateTwo&
   s.z1=math::MulSub(math::MulAdd(s.z2,c.b1,x),c.a1,y);
   s.z2=math::MulSub(c.b2*x,c.a2,y);
   return y;
+}
+inline BiquadCoeffs highShelfBiquad(double f0,double Q,double gainDb,double sr) noexcept {
+  const double safeSr=std::max(sr,8000.);
+  const double w0=2.*pi*clamp(f0,10.,.45*safeSr)/safeSr;
+  const double cw=math::Cos(w0),sw=math::Sin(w0);
+  const double A=math::Pow(10.,gainDb/40.),alpha=sw/(2.*std::max(Q,1e-4)),sq=2.*math::Sqrt(A)*alpha;
+  const double invA0=1./((A+1.)-(A-1.)*cw+sq);
+  return {A*((A+1.)+(A-1.)*cw+sq)*invA0,(-2.*A*((A-1.)+(A+1.)*cw))*invA0,
+          A*((A+1.)+(A-1.)*cw-sq)*invA0,(2.*((A-1.)-(A+1.)*cw))*invA0,((A+1.)-(A-1.)*cw-sq)*invA0};
 }
 // A microphone's own circuit after what its capsule hears, one a channel.
 // The model's radiation is the far field's, and its pairs are levelled flat
@@ -2160,6 +2167,7 @@ struct Piano::Impl {
     BiquadState hfInputHp[hfZones][2]{};
     BiquadState lfHp[outs]{},lfLp[outs]{};
     protocodus::dsp::microphones::Microphone circuit[micCount][2]{};
+    BiquadState bodyVoicing[micCount][2]{};
     bool computed[micCount]{};
     void clear(int besideFloats=points*besideMaxStride) noexcept {
       math::MemSet(boardRe,0,sizeof(boardRe));math::MemSet(boardIm,0,sizeof(boardIm));
@@ -2178,6 +2186,7 @@ struct Piano::Impl {
       math::MemSet(lfHp,0,sizeof(lfHp));
       math::MemSet(lfLp,0,sizeof(lfLp));
       for(auto& pair:circuit)for(auto& c:pair)c.Clear();
+      math::MemSet(bodyVoicing,0,sizeof(bodyVoicing));
       for(bool& was:computed)was=false;
     }
     void flushTiny(int modes,float still,int firstMic,int endMic) noexcept {
@@ -2201,6 +2210,10 @@ struct Piano::Impl {
         }
         circuit[m][0].FlushTiny(still);
         if(m!=micTube)circuit[m][1].FlushTiny(still);
+        for(int ch=0;ch<(m==micTube?1:2);++ch){
+          if(fastAbs(bodyVoicing[m][ch].z1)<still)bodyVoicing[m][ch].z1=0;
+          if(fastAbs(bodyVoicing[m][ch].z2)<still)bodyVoicing[m][ch].z2=0;
+        }
       }
       for(int c=roomOut;c<outs;++c){
         if(fastAbs(lfHp[c].z1)<still)lfHp[c].z1=0;
@@ -2217,6 +2230,8 @@ struct Piano::Impl {
   // Only receivers that have been connected since silence need advancing.
   static constexpr int mainReceiver=micCount;
   Radiation radiation[micCount+1];
+  bool bodyVoicingOn=false;
+  BiquadCoeffs bodyVoicingCoeff{};
   // A stem can follow the mix until the first different bridge input or
   // first missed block. Only clearing both receivers restores that history.
   bool sameBoard[micCount]{};
@@ -5232,8 +5247,15 @@ struct Piano::Impl {
     crossIn=(1-travelLeak)*crossLeak/(crossLeak-travelLeak);
     crossOut=(1-travelLeak)*travelLeak/(crossLeak-travelLeak);
     for(int p=0;p<points;++p)for(int q=0;q<points;++q)cross[p][q]=static_cast<float>(lowCrossShare*table->bridgeCross[p][q]);
-    for(Radiation& path:radiation)for(int m=0;m<micCount;++m)for(auto& c:path.circuit[m])
-      designCircuit(c,m,table->micDistance[m],table->mic[m].cardioid,math::Sqrt(table->micLevel[micClose]/table->micLevel[m]),sampleRate);
+    const bool wasBodyVoicingOn=bodyVoicingOn;
+    bodyVoicingOn=(controls.body==Body::concertGrand);
+    // +2.6 dB high shelf at 5800 Hz opens Concert Grand treble sustain toward B290/Piano V3 without triggering C7/C8 wood limits.
+    if(bodyVoicingOn)bodyVoicingCoeff=highShelfBiquad(5800.,0.707,+2.6,sampleRate);
+    for(Radiation& path:radiation){
+      for(int m=0;m<micCount;++m)for(auto& c:path.circuit[m])
+        designCircuit(c,m,table->micDistance[m],table->mic[m].cardioid,math::Sqrt(table->micLevel[micClose]/table->micLevel[m]),sampleRate);
+      if(!wasBodyVoicingOn&&bodyVoicingOn)math::MemSet(path.bodyVoicing,0,sizeof(path.bodyVoicing));
+    }
     prepareBoardForBody();tuneBoard();tuneBank();mixMics();snapMix();
     liftStepVal=static_cast<float>(std::min(1.,chunk/(.015*sampleRate)));
     for(int i=0;i<keyCount;++i){
@@ -5540,6 +5562,7 @@ struct Piano::Impl {
       if(stemHeard[m])activeStems[stemCount++]=m;
       if(mixRadiation.computed[m]&&!mixHeard[m]){
         for(auto& c:mixRadiation.circuit[m])c.Clear();
+        math::MemSet(mixRadiation.bodyVoicing[m],0,sizeof(mixRadiation.bodyVoicing[m]));
         std::fill_n(mixRadiation.roomBondState[m],3,0.f);
         std::fill_n(mixRadiation.roomTopState[m],2,0.f);
         for(int ch=0;ch<2;++ch){
@@ -7068,6 +7091,7 @@ struct Piano::Impl {
       dst.earlyShelfIn[c]=src.earlyShelfIn[c];
       dst.earlyShelfState[c]=src.earlyShelfState[c];
       dst.circuit[m][ch]=src.circuit[m][ch];
+      dst.bodyVoicing[m][ch]=src.bodyVoicing[m][ch];
     }
     std::copy_n(src.roomBondState[m],3,dst.roomBondState[m]);
     std::copy_n(src.roomTopState[m],2,dst.roomTopState[m]);
@@ -8403,6 +8427,7 @@ struct Piano::Impl {
       }
       auto& c0=path.circuit[m][0];auto& c1=path.circuit[m][1];
       const float rShare=roomShare[m];
+      const bool bv=bodyVoicingOn;
       if(left){
         const double lvl=levelNow[m];
         if(sharedStems&&sharedStems[m]){
@@ -8410,8 +8435,12 @@ struct Piano::Impl {
           float* m0=mics?mics[c0Idx]:nullptr;
           float* m1=mics?mics[c1Idx]:nullptr;
           for(int s=0;s<frames;++s){
-            const double a=c0.Process(o0[s]+earlyCh[0][s]+rShare*roomL[s]);
-            const double b=m==micTube?a:c1.Process(o1[s]+earlyCh[1][s]+rShare*roomR[s]);
+            double a=c0.Process(o0[s]+earlyCh[0][s]+rShare*roomL[s]);
+            double b=m==micTube?a:c1.Process(o1[s]+earlyCh[1][s]+rShare*roomR[s]);
+            if(bv){
+              a=runBiquad(bodyVoicingCoeff,path.bodyVoicing[m][0],a);
+              b=m==micTube?a:runBiquad(bodyVoicingCoeff,path.bodyVoicing[m][1],b);
+            }
             sumL[s]+=lvl*a;sumR[s]+=lvl*b;
             const float directL=static_cast<float>(a),directR=static_cast<float>(b);
             if(floatMagBits(directL)>maxBusPressureBits||floatMagBits(directR)>maxBusPressureBits)stemExceeded=true;
@@ -8421,8 +8450,12 @@ struct Piano::Impl {
           }
         }else{
           for(int s=0;s<frames;++s){
-            const double a=c0.Process(o0[s]+earlyCh[0][s]+rShare*roomL[s]);
-            const double b=m==micTube?a:c1.Process(o1[s]+earlyCh[1][s]+rShare*roomR[s]);
+            double a=c0.Process(o0[s]+earlyCh[0][s]+rShare*roomL[s]);
+            double b=m==micTube?a:c1.Process(o1[s]+earlyCh[1][s]+rShare*roomR[s]);
+            if(bv){
+              a=runBiquad(bodyVoicingCoeff,path.bodyVoicing[m][0],a);
+              b=m==micTube?a:runBiquad(bodyVoicingCoeff,path.bodyVoicing[m][1],b);
+            }
             sumL[s]+=lvl*a;sumR[s]+=lvl*b;
           }
         }
@@ -8431,8 +8464,12 @@ struct Piano::Impl {
         float* m0=mics?mics[c0Idx]:nullptr;
         float* m1=mics?mics[c1Idx]:nullptr;
         for(int s=0;s<frames;++s){
-          const double a=c0.Process(o0[s]+earlyCh[0][s]+rShare*roomL[s]);
-          const double b=m==micTube?a:c1.Process(o1[s]+earlyCh[1][s]+rShare*roomR[s]);
+          double a=c0.Process(o0[s]+earlyCh[0][s]+rShare*roomL[s]);
+          double b=m==micTube?a:c1.Process(o1[s]+earlyCh[1][s]+rShare*roomR[s]);
+          if(bv){
+            a=runBiquad(bodyVoicingCoeff,path.bodyVoicing[m][0],a);
+            b=m==micTube?a:runBiquad(bodyVoicingCoeff,path.bodyVoicing[m][1],b);
+          }
           const float directL=static_cast<float>(a),directR=static_cast<float>(b);
           if(floatMagBits(directL)>maxBusPressureBits||floatMagBits(directR)>maxBusPressureBits)stemExceeded=true;
           localLoud=std::max(localLoud,std::max(fastAbsf(directL),fastAbsf(directR)));
@@ -8522,8 +8559,12 @@ struct Piano::Impl {
       double l=0,r=0;
       bool stemExceeded=false;
       for(int m=firstMic;m<endMic;++m)if(heard[m]){
-        const double a=path.circuit[m][0].Process(o[2*m][s]+early[2*m]+roomShare[m]*roomHeard[m][0]);
-        const double b=m==micTube?a:path.circuit[m][1].Process(o[2*m+1][s]+early[2*m+1]+roomShare[m]*roomHeard[m][1]);
+        double a=path.circuit[m][0].Process(o[2*m][s]+early[2*m]+roomShare[m]*roomHeard[m][0]);
+        double b=m==micTube?a:path.circuit[m][1].Process(o[2*m+1][s]+early[2*m+1]+roomShare[m]*roomHeard[m][1]);
+        if(bodyVoicingOn){
+          a=runBiquad(bodyVoicingCoeff,path.bodyVoicing[m][0],a);
+          b=m==micTube?a:runBiquad(bodyVoicingCoeff,path.bodyVoicing[m][1],b);
+        }
         if(left){l+=levelNow[m]*a;r+=levelNow[m]*b;}
         else{
           // The direct receiver keeps ringing through disconnection. Its
