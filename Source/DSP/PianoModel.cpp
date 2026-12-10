@@ -1247,7 +1247,8 @@ void designBoard(Tables& t,int body){
         const int s0=taps.uniform()<.5?-1:1;
         const int s1=(e<2)?s0:(e==2?-s0:(taps.uniform()<.5?-1:1));
         diffSign[0][p][e]=s0;
-        diffSign[1][p][e]=(!d.upright&&mic==micClose)?(e==4?-s0:s0):s1;
+        // Alternate L/R on tap e==3 for mid/bass bridge points (p>=5) to widen HF diffuse; keep p<5 dry field aligned.
+        diffSign[1][p][e]=(!d.upright&&mic==micClose)?((p>=5&&e==3)?-s0:s0):s1;
         const double jitterScale=(e<2)?.00025:.00055;
         diffChOffset[0][p][e]=jitterScale*taps.uniform();
         diffChOffset[1][p][e]=jitterScale*taps.uniform();
@@ -5076,7 +5077,8 @@ struct Piano::Impl {
          const double mid=math::Sqrt(1+shared),sideMix=math::Sqrt(1-shared);
          roomOwn[m]=static_cast<float>((mid+sideMix)*.5);
          roomCross[m]=static_cast<float>((mid-sideMix)*.5);
-       }else roomBond[m]=static_cast<float>(1-math::Exp(-2*pi*std::min(.45*sampleRate,((!table->design.upright&&m==micClose)?1.15:1.9)*343/(2*pi*apart))/sampleRate));}}
+       // Lower grand Close roomBond multiplier (1.15 -> 0.85) so 100-400 Hz room tail retains natural stereo width.
+       }else roomBond[m]=static_cast<float>(1-math::Exp(-2*pi*std::min(.45*sampleRate,((!table->design.upright&&m==micClose)?0.85:1.9)*343/(2*pi*apart))/sampleRate));}}
     const int samples=roomDesign.gliding;
     const double invN=samples>0?1./static_cast<double>(samples):0.;
     for(int c=0;c<2*micCount;++c)for(int w=0;w<earlyWalls;++w){earlyTarget[c][w]=early[c][w];earlyGainTarget[c][w]=gain[c][w];
