@@ -7109,8 +7109,9 @@ checks of `Keyra.PianoModel` taken on the recorded D#6, F#6, A6 and C7 as
 they are taken on the model. The upright's Helsinki recordings were not on
 the machine, so nothing that moves only the upright was changed.
 
-**Round 1, what was wrong.** The harp cloud had its own pedal curve and
-ignored Felt Mute and the dampers' fall (the all-max matrix failure); the
+**Round 1, what was wrong.** The harp cloud opened on a pedal curve of its
+own, before any damper left its string, and ignored Felt Mute (the all-max
+matrix failure); the
 contact solver's Sherman-Morrison step carried one factor twice (no
 measurable change once fixed); Felt Nocturne's microphone levels were
 outside the plug-in's range (the macOS failure); the editor test ran
