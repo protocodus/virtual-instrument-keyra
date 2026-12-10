@@ -296,6 +296,12 @@ if(BUILD_TESTING)
     add_executable(KeyraParameterExtremesTests Tests/parameter_extremes.cpp)
     target_link_libraries(KeyraParameterExtremesTests PRIVATE KeyraDSP)
     add_test(NAME Keyra.ParameterExtremes COMMAND KeyraParameterExtremesTests)
+    # The long suites start longest first. In registration order, two at a
+    # time, ParameterExtremes waited for Engine and the sanitized tier took 25
+    # minutes on a slow CI runner; this way the same two slots take 21.
+    set_tests_properties(Keyra.ParameterExtremes PROPERTIES COST 3)
+    set_tests_properties(Keyra.PianoModel PROPERTIES COST 2)
+    set_tests_properties(Keyra.Engine PROPERTIES COST 1)
 
     # U4/U8 input fuzzing, one harness built twice. KeyraDspFuzzReplay (any
     # compiler, FuzzHarness.h's main) replays the fixed crashes committed in

@@ -216,7 +216,22 @@ jobs:
       - name: Unit and fuzz tiers
         run: ctest --test-dir build-sanitize -L '^(unit|fuzz)$' --no-tests=error --output-on-failure --parallel 2
 
-      # U4: a short fixed-seed libFuzzer run over coverage-instrumented DSP.
+  # U4: a short fixed-seed libFuzzer run over coverage-instrumented DSP. Its
+  # own job, as main-build's fuzz-long is: behind the sanitized unit tier it
+  # ran that job past its 30 minutes whenever the runner was a slow one.
+  fuzz-short:
+    name: Fuzz the DSP for two minutes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+      UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+
       - name: Build the libFuzzer target
         run: >-
           cmake -S . -B build-fuzz -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
