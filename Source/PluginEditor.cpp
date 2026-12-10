@@ -49,7 +49,7 @@ constexpr std::array<const char*, 26> hints {{
 }};
 // Each view's knobs, left to right.
 constexpr std::array<const char*, 4> viewHints {{
-    "The hammers and strings: hardness, age, unison detune, stretch, dynamics, practice felt and felt mute.",
+    "The hammers and strings: hardness, dynamics, practice felt, felt mute, string age, unison detune and stretch.",
     "The case: lid, soundboard, sympathetic and duplex resonance, mechanics and output.",
     "Where the piano is heard from: four microphone pairs, a tube microphone, the room and the stereo width. "
     "\u00d8 inverts a microphone's polarity.",
@@ -64,7 +64,7 @@ struct ViewKnobs {
     constexpr size_t operator[](size_t i) const noexcept { return knobs[i]; }
 };
 constexpr std::array<ViewKnobs, 4> views {{
-    { { 8, 9, 10, 11, 12, 22, 3 }, 7 },
+    { { 8, 12, 22, 3, 9, 10, 11 }, 7 },
     { { 13, 14, 15, 16, 7, 0 }, 6 },
     { { 17, 18, 19, 20, 23, 21, 1 }, 7 },
     { { 24, 25 }, 2 }
@@ -503,8 +503,8 @@ void KeyraAudioProcessorEditor::resized()
         tabs[i].setBounds(330 + static_cast<int>(i) * 80, 138, 80, 21);
     controls[tuningIndex].setBounds(794, 100, 112, 28);
     body.setBounds(74, 100, 166, 28);
-    temperament.setBounds(252, 100, 156, 28);
-    program.setBounds(490, 99, 214, 30);
+    program.setBounds(308, 99, 206, 30);
+    temperament.setBounds(580, 100, 154, 28);
     for (int i = 0; i < 3; ++i) {
         const auto x = 90 + i * 282;
         pedals[static_cast<size_t>(i)].setBounds(x, 341, 70, 83);
@@ -542,7 +542,7 @@ void KeyraAudioProcessorEditor::paint(juce::Graphics& g)
         g.fillRect(42, 32, 896, 496);
     }
     text(g, "KEYRA", { 70, 52, 300, 50 }, 43, ink, juce::Justification::centredLeft, true);
-    text(g, "PRESET", { 420, 102, 62, 25 }, 12, muted, juce::Justification::centredRight);
+    text(g, "PRESET", { 250, 102, 52, 25 }, 12, muted, juce::Justification::centredRight);
     text(g, "PROTOCODUS", { 718, 54, 188, 24 }, 15, ink, juce::Justification::centredRight, true);
     text(g, "A4", { 740, 101, 46, 25 }, 12, muted, juce::Justification::centredRight);
     // The rule under the header parts around the views' tabs.

@@ -1287,7 +1287,7 @@ void designBoard(Tables& t,int body){
                                       first.seconds+static_cast<float>(diffBaseSec[p][e]+diffChOffset[ch][p][e])};
         }}
     }
-    if(!d.upright&&mic==micClose){
+    if(mic==micClose){
       // Finite-aperture board radiation aligns Close-mic HF L/R arrival time and
       // bounds extreme near-field L/R gain skew so treble keys (p < 5) stay free of comb nulls.
       const auto compactTap=[](HfTap& a,HfTap& b){
@@ -1429,8 +1429,8 @@ void designBoard(Tables& t,int body){
     // Keep single-mode stereo L/R diffraction within +/-4.5 dB on spaced mics,
     // conserving |L|^2 + |R|^2 modal power and L/R phase.
     if(mic!=micTube){
-      constexpr double maxLrRatio=1.68;
       for(int k=0;k<t.modes;++k){
+        const double maxLrRatio=(mic==micClose&&t.modeHertz[k]>=400.&&t.modeHertz[k]<1350.)?1.45:1.68;
         const math::Complex l(direct[0][0][k],direct[0][1][k]),r(direct[1][0][k],direct[1][1][k]);
         const double mL=math::Abs(l),mR=math::Abs(r),hi=std::max(mL,mR),lo=std::min(mL,mR);
         if(hi<=maxLrRatio*lo||hi<=1e-12)continue;
@@ -1495,6 +1495,28 @@ void designBoard(Tables& t,int body){
     for(int ch=0;ch<2;++ch)for(int part=0;part<2;++part)for(int k=0;k<t.modes;++k)
       heard[ch][part][k]=t.direct[mic][ch][part][k]+spec.floor*t.floor[mic][ch][part][k]
                          +spec.lid*t.lid[lidStops-1][mic][ch][part][k]+t.diffuse[mic][ch][part][k];
+    if(mic==micClose){
+      constexpr double maxCloseLrRatio=1.45;
+      for(int k=0;k<t.modes;++k){
+        if(t.modeHertz[k]<400.||t.modeHertz[k]>=1350.)continue;
+        const double mL=math::Hypot(heard[0][0][k],heard[0][1][k]);
+        const double mR=math::Hypot(heard[1][0][k],heard[1][1][k]);
+        const double hi=std::max(mL,mR),lo=std::min(mL,mR);
+        if(hi<=maxCloseLrRatio*lo||hi<=1e-12)continue;
+        const double total2=mL*mL+mR*mR;
+        const double targetLo=math::Sqrt(total2/(1.+maxCloseLrRatio*maxCloseLrRatio)),targetHi=maxCloseLrRatio*targetLo;
+        const double g[2]={mL>=mR?targetHi/std::max(mL,1e-12):targetLo/std::max(mL,1e-12),
+                           mR>mL?targetHi/std::max(mR,1e-12):targetLo/std::max(mR,1e-12)};
+        for(int ch=0;ch<2;++ch)for(int part=0;part<2;++part){
+          const float gf=static_cast<float>(g[ch]);
+          t.direct[mic][ch][part][k]*=gf;
+          t.floor[mic][ch][part][k]*=gf;
+          t.diffuse[mic][ch][part][k]*=gf;
+          for(int stop=0;stop<lidStops;++stop)t.lid[stop][mic][ch][part][k]*=gf;
+          heard[ch][part][k]*=g[ch];
+        }
+      }
+    }
     anchor[mic]=response(heard,level,mic==micTube);
     double hiSum=0;int hiCount=0;
     for(int bin=0;bin<bins;++bin){
@@ -1534,12 +1556,12 @@ void designBoard(Tables& t,int body){
     // <120 Hz thump, bit-exact |L| and |R| per mode, and intact direct/diffuse
     // balance on Live/Distant).
     if(mic!=micTube){
-      constexpr double maxApart=130.*pi/180.,maxCloseApart=20.*pi/180.;
+      constexpr double maxApart=130.*pi/180.,maxCloseMidApart=130.*pi/180.,maxCloseApart=20.*pi/180.;
       for(int k=0;k<t.modes;++k){
         if(t.modeHertz[k]<400.)continue;
         const math::Complex l(heard[0][0][k],-heard[0][1][k]),r(heard[1][0][k],-heard[1][1][k]);
         const double apart=math::Arg(r*math::Conj(l));
-        if(!d.upright&&mic==micClose&&t.modeHertz[k]>=1350.){
+        if(mic==micClose&&t.modeHertz[k]>=1350.){
           if(math::Abs(apart)>maxCloseApart){
             const double excess=apart>0?(apart-maxCloseApart):(apart+maxCloseApart);
             const double cs=math::Cos(excess),ss=math::Sin(excess);
@@ -1555,7 +1577,8 @@ void designBoard(Tables& t,int body){
           }
           continue;
         }
-        if(math::Abs(apart)<=maxApart)continue;
+        const double limit=(mic==micClose)?maxCloseMidApart:maxApart;
+        if(math::Abs(apart)<=limit)continue;
         for(int part=0;part<2;++part){
           t.direct[mic][1][part][k]=-t.direct[mic][1][part][k];
           t.floor[mic][1][part][k]=-t.floor[mic][1][part][k];
@@ -3029,7 +3052,7 @@ struct Piano::Impl {
     const double lowMidReg=1.-cosineRamp((index-24.)/22.);
     const double dynMid=clamp(controls.dynamics/.5,0.,1.);
     const double dynWide=(upright?.17:.25)*lowMidReg*dynMid;
-    const double dynExtra=(upright?.24:.32)*dynAboveHalf*(1.-hiReg);
+    const double dynExtra=(upright?.24:.32)*dynAboveHalf*(1.-.65*hiReg);
     const double dynEff=std::max(0.,static_cast<double>(controls.dynamics)-dynEase+dynWide+dynExtra);
     const double strikeSpeed=hammerSpeed(velocity,dynEff,key.topRise,floor)*math::Pow(.68,-1.36*(dynWide+dynExtra));
     const double restrikeComp=static_cast<double>(pendingRestrikeComp[index]);
@@ -5635,8 +5658,9 @@ struct Piano::Impl {
         const double sv=clamp(static_cast<double>(v.strikeVel),0.,1.);
         const double woodVelW=.04+.10*sv+1.06*sv*sv;
         const double capoWoodVelW=.18+.67*sv*sv;
+        const double capoBodyScale=clamp(math::Pow(table->design.boardY/1.55,1.6),.35,1.);
         const double woodBase=knockArm*capoW*woodKeyW*woodVelW;
-        const double capoWoodBase=knockArm*capoW*capoWoodKeyW*capoWoodVelW;
+        const double capoWoodBase=knockArm*capoW*capoWoodKeyW*capoWoodVelW*capoBodyScale;
         const double rawMixPull=clamp(pull[i]<0
           ?static_cast<double>(voicing[i])*(1.+static_cast<double>(mixAttackChange[i]))
           :static_cast<double>(pull[i])+static_cast<double>(pullAttackChange[i]),0.,5.0);
