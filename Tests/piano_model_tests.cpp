@@ -4187,7 +4187,7 @@ int main(){
     check(fs6F2<=-13.5,"Concert Grand F#6 tames metallic F2 ring (<= -13.5 dB rel F1)");
     check(a6Wood>=-21.&&a6Wood<=-12.&&c7Wood>=-21.&&c7Wood<=-12.,
           "Concert Grand A6/C7 keep warm 80-1000 Hz case/soundboard body (-21..-12 dB rel F1)");
-    check(c8Wood<-11.,"Concert Grand C8 keeps 80-1000 Hz body controlled (< -11 dB rel F1)");
+    check(c8Wood>=-7.&&c8Wood<=0.,"Concert Grand C8 matches real-grand 80-1000 Hz woody body (-7..0 dB rel F1)");
     {
       // 1) A6 Weinreich prompt drop (90-130 ms rel 0-30 ms post-onset) at ff (vel=115).
       Controls c;c.body=Body::concertGrand;c.roomHeard=true;c.room=.6f;c.mechanics=.175f;c.detune=.3f;c.stretch=1.f;
