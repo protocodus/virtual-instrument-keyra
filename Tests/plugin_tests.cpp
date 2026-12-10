@@ -752,6 +752,14 @@ void editorViewsThemeAndPresets()
 int main()
 {
     try {
+#if JUCE_LINUX || JUCE_BSD
+        // JUCE installs its X error handlers only for a standalone app
+        // (juce_XWindowSystem_linux.cpp); a plug-in has its host's. Without
+        // them Xlib's own handler exits the process on the BadAtom a display
+        // with no window manager (xvfb on CI) answers a desktop window's
+        // state queries with, as the About box's are.
+        juce::JUCEApplicationBase::createInstance = []() -> juce::JUCEApplicationBase* { return nullptr; };
+#endif
         juce::ScopedJuceInitialiser_GUI initialise;
         mechanicsStateCompatibility();
         mechanicsEditorMapping();

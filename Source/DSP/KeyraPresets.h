@@ -59,7 +59,7 @@ inline constexpr std::array<Preset, 15> factoryPresets {{
     { "Parlor Grand", model::Body::parlorGrand, 0.f, 0.f, .3f, 1.f, .75f, 1.f, .5f, .5f, .5f, { 1.f, 0.f, 0.f, 0.f }, .2f, .75f, 0.f },
     { "Baby Grand", model::Body::babyGrand, .1f, .15f, .35f, 1.f, .75f, 1.f, .5f, .5f, .5f, { .83f, .62f, 0.f, 0.f }, .15f, .75f, 0.f },
     { "Upright", model::Body::upright, 0.f, .2f, .4f, 1.f, .75f, 1.f, .5f, .5f, 0.f, { 1.f, 0.f, 0.f, 0.f }, .15f, .75f, 0.f },
-    { "Felt Nocturne", model::Body::concertGrand, -.3f, .1f, .3f, 1.f, .65f, .5f, .55f, .5f, .3f, { 1.16f, 1.16f, .87f, .35f, .87f }, .35f, .65f, .6f },
+    { "Felt Nocturne", model::Body::concertGrand, -.3f, .1f, .3f, 1.f, .65f, .5f, .55f, .5f, .3f, { 1.0f, 1.0f, .75f, .30f, .75f }, .35f, .65f, .6f },
     { "Open Strings", model::Body::concertGrand, 0.f, 0.f, .35f, 1.f, .80f, 1.f, .7f, 1.f, 1.f, { .42f, .42f, .67f, 0.f }, .7f, .9f, 0.f },
     { "Distant Hall", model::Body::concertGrand, -.1f, 0.f, .3f, 1.f, .80f, 1.f, .6f, .6f, .5f, { 0.f, .2f, .44f, .64f }, .9f, .9f, 0.f },
     { "Warm Walnut", model::Body::parlorGrand, -.5f, .25f, .35f, 1.f, .75f, .5f, .6f, .6f, .4f, { .7f, .7f, .3f, 0.f }, .25f, .7f, 0.f },
@@ -70,6 +70,36 @@ inline constexpr std::array<Preset, 15> factoryPresets {{
     { "Prepared Bolt", model::Body::concertGrand, 0.f, .1f, .3f, 1.f, .80f, 1.f, .65f, .7f, .5f, { .8f, .4f, .3f, 0.f }, .5f, .8f, 0.f, model::Preparation::bolt, .65f, .27f },
     { "Plucked Grand", model::Body::concertGrand, .2f, 0.f, .25f, 1.f, .85f, 1.f, .6f, .75f, .6f, { .72f, .32f, .20f, 0.f }, .5f, .75f, 0.f, model::Preparation::plucked, .75f, .14f }
 }};
+
+// Every front end clamps these to its controls' ranges, so a value outside
+// one plays differently in the plug-in, the Rack device and the demos.
+constexpr bool validFactoryPresets() {
+  const auto unit = [](float v) { return v >= 0.f && v <= 1.f; };
+  for (const auto& p : factoryPresets) {
+    if (p.hammer < -1.f || p.hammer > 1.f) return false;
+    for (const float v : { p.age, p.detune, p.dynamics, p.lid, p.soundboard, p.sympathetic, p.duplex,
+                           p.room, p.width, p.felt, p.prepAmount })
+      if (!unit(v)) return false;
+    if (p.stretch < 0.f || p.stretch > 2.f || p.prepPosition < .08f || p.prepPosition > .5f) return false;
+    for (const float v : p.mic) if (!unit(v)) return false;
+  }
+  return true;
+}
+static_assert(validFactoryPresets(), "a factory preset holds a value outside its control's range");
+// A new instance is its first program: the first preset and the engine's
+// defaults are one sound.
+constexpr bool firstPresetIsDefault() {
+  const Parameters d {};
+  const Preset& p = factoryPresets[0];
+  if (p.body != d.body || p.hammer != d.hammer || p.age != d.age || p.detune != d.detune || p.stretch != d.stretch
+      || p.dynamics != d.dynamics || p.lid != d.lid || p.soundboard != d.soundboard || p.sympathetic != d.sympathetic
+      || p.duplex != d.duplex || p.room != d.room || p.width != d.width || p.felt != d.felt
+      || p.preparation != d.preparation || p.prepAmount != d.prepAmount || p.prepPosition != d.prepPosition)
+    return false;
+  for (int i = 0; i < model::micCount; ++i) if (p.mic[i] != d.mic[i]) return false;
+  return true;
+}
+static_assert(firstPresetIsDefault(), "the first factory preset must equal keyra::Parameters' defaults");
 
 inline Parameters withPreset(Parameters parameters, const Preset& preset) noexcept {
   parameters.body = preset.body;

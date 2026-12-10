@@ -59,11 +59,14 @@ struct Engine::Impl {
   static_assert(std::size(pascalScale)==model::bodyCount,"pascalScale must have one entry per Body");
   std::array<float,chunk> pianoLeft{},pianoRight{};
   // Each microphone's own output through a chunk, held back by the output
-  // stage's look-ahead (ForteOutput::maxDelay < 2048) to meet the mix.
+  // stage's look-ahead to meet the mix: a chunk is written to the ring and
+  // then read back at that delay, so the two together must fit it.
+  static constexpr int micRing=2048;
+  static_assert(ForteOutput::maxDelay+chunk<=micRing,"the microphone ring holds the output stage's delay and a chunk");
   std::array<std::array<float,chunk>,2*model::micCount> micChunk{};
-  std::array<std::array<float,2048>,2*model::micCount> micDelay{};
+  std::array<std::array<float,micRing>,2*model::micCount> micDelay{};
   std::array<std::array<float,chunk>,2> mechChunk{};
-  std::array<std::array<float,2048>,2> mechDelay{};
+  std::array<std::array<float,micRing>,2> mechDelay{};
   int micAt=0;
   bool micWanted[2*model::micCount]{};
   bool mechWanted[2]{};

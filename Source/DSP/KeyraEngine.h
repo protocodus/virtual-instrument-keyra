@@ -26,13 +26,14 @@ struct Parameters {
   // Each microphone's polarity inverted.
   bool invert[model::micCount]{};
   // The size of the room the microphones and the action's sound ring in: 0
-  // a small room (0.34 s), 0.5 0.89 s, 0.6 default (1.08 s), 1 a hall's
-  // 2.33 s (model::Controls).
-  float room=.6f;
+  // a small room (0.34 s), 0.5 the default (0.89 s), 0.6 1.08 s, 1 a hall's
+  // 2.33 s (model::Controls). The defaults here are the first factory
+  // preset's (KeyraPresets.h checks it), so a new instance is its program 0.
+  float room=.5f;
   // Whether the microphones hear the room: for tests' dry measures only.
   bool roomHeard=true;
   // The stereo image: .75 as the pairs hear it, 0 mono.
-  float width=.75f;
+  float width=.82f;
   float tuning=440.f;
   model::Temperament temperament=model::Temperament::equal;
   // A practice felt between hammers and strings, from the next strike; felt
