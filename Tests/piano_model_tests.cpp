@@ -4218,6 +4218,18 @@ int main(){
       check(a6MfWood>=-22.0&&a6MfWood<=-11.5&&c7MfWood>=-22.0&&c7MfWood<=-11.5,
             "Concert Grand A6/C7 keep coherent 80-1000 Hz body at mf (-22..-11.5 dB rel F1)");
 
+      // 2b) Undamped F#6/G6 staccato tails decay cleanly instead of multi-second ringing.
+      for(int midi:{90,91}){
+        Controls sc;sc.body=Body::concertGrand;sc.roomHeard=true;sc.room=.6f;sc.mechanics=.175f;sc.detune=.3f;sc.stretch=1.f;
+        std::fill_n(sc.mic,keyra::model::micCount,0.f);sc.mic[keyra::model::micClose]=1.f;
+        const int sk=keyOf(midi);
+        b.start(sc);piano.holdDamper(sk,true);piano.strike(sk,100.f/127.f);b.run(.10);
+        piano.holdDamper(sk,false);b.run(3.15);
+        const double drop3s=b.take.db(3.0,3.2)-b.take.db(0.,.10);
+        std::cout<<"Staccato undamped MIDI "<<midi<<" at 3.0-3.2 s rel atk: "<<drop3s<<" dB\n";
+        check(drop3s<=-42.0,"Concert Grand undamped F#6/G6 staccato tail settles cleanly (<= -42 dB by 3 s)");
+      }
+
       // 3) Close mic dry F6..C7 (MIDI 89..96) stereo/mono field stability.
       double maxAbsIld=0.,worstMonoLoss=0.;
       for(int midi=89;midi<=96;++midi){

@@ -765,8 +765,8 @@ void designStrings(Tables& t,int body) noexcept {
     // upright (no G#7-C8 turn-off), preventing pp contact-time blowup (t_c/T)
     // and restoring natural C7-C8 H1/H2/H3 across pp..ff without glare.
     const double tenorFocus=d.upright?0.:(cosineRamp((i-9.)/6.)*mix(1.,0.,cosineRamp((i-30.)/8.)));
-    const double c6a6=d.upright?0.:(cosineRamp((i-57.)/6.)*mix(1.,0.,cosineRamp((i-70.)/4.)));
-    const double c6Peak=d.upright?0.:(cosineRamp((i-57.)/6.)*mix(1.,0.,cosineRamp((i-66.)/5.)));
+    const double c6a6=d.upright?0.:(cosineRamp((i-57.)/6.)*mix(1.,0.,cosineRamp((i-68.)/5.)));
+    const double dampedC6=d.upright?0.:(cosineRamp((i-57.)/6.)*mix(1.,0.,cosineRamp((i-65.)/4.)));
     const double trebleExpDelta=d.upright
       ?(-.38*cosineRamp((i-46.)/18.)-.86*cosineRamp((i-63.)/24.))
       :(-.42*cosineRamp((i-46.)/18.)-.88*cosineRamp((i-63.)/24.));
@@ -833,13 +833,14 @@ void designStrings(Tables& t,int body) noexcept {
     const double dAlto1=((i-53.)/6.0),dAlto2=((i-67.)/4.5);
     const double altoTrebleLoss=d.upright?0.:(.03*acrossWeight*math::Exp(-.5*dAlto1*dAlto1)+.015*math::Exp(-.5*dAlto2*dAlto2));
     const double uprightMid=d.upright?clamp((i-26)/10.,0.,1.)*clamp((62-i)/10.,0.,1.):0.;
-    k.loss1=d.stringLossScale*(1.+.06*uprightMid+.02*tenorFocus)*(.12*math::Exp(.013*i)+1.38*math::Pow(trebleCurve,1.45)+altoTrebleLoss);
+    const double undampedTrebleLoss=d.upright?0.:.30*cosineRamp((i-67.)/3.)*mix(1.,0.,cosineRamp((i-74.)/6.));
+    k.loss1=d.stringLossScale*(1.+.06*uprightMid+.02*tenorFocus)*(.12*math::Exp(.013*i)+1.38*math::Pow(trebleCurve,1.45)+altoTrebleLoss+undampedTrebleLoss);
     k.loss2=d.stringLossScale*.72*(1.+.06*uprightMid)*(.08+.42*clamp((i-12)/40.,0,1));
     // Treble quadratic HF loss damps sustained F2/F3 metallic ring across F#6-E7
     // while tapering back to 1.30x at B7-C8 so top fundamentals keep 0.5..2.6c shimmer.
     const double trebleLoss3=mix(1.,2.90,cosineRamp((i-54.)/18.))*mix(1.,1.30/2.90,cosineRamp((i-78.)/8.));
     k.loss3=1.2e-9*(d.upright?1.:trebleLoss3);
-    k.acrossLossScale=1.-.36*c6a6-.20*c6Peak;
+    k.acrossLossScale=1.-.40*dampedC6;
     // The top keys have no dampers: theirs is what Mute's felt takes.
     k.damper=mix(22,150,std::min(1.,i/static_cast<double>(d.undamped)));
     for(int m=0;m<maxK;++m)k.damperFelt[m]=damperFelt(d,i,k.length,m+1);
@@ -874,10 +875,10 @@ void designStrings(Tables& t,int body) noexcept {
       // more than theirs.
       // Preserve grand treble Weinreich two-stage bell knee (richer horizontal aftersound drive + lighter bridge coupling).
       const double topEnd=clamp((i-51)/36.,0,1);
-      k.across[j]=static_cast<float>((d.upright?mix(.30,.48,topEnd)+.14*r.uniform():mix(.30,.25,topEnd)+.08*r.uniform())*(1.-.25*c6a6));
+      k.across[j]=static_cast<float>((d.upright?mix(.30,.48,topEnd)+.14*r.uniform():mix(.30,.25,topEnd)+.08*r.uniform())*(1.-.18*dampedC6));
       const double dAltoShare=((i-52.)/7.0);
       const double altoShare=1.-acrossWeight*.16*math::Exp(-.5*dAltoShare*dAltoShare);
-      const double acrossDrive=d.acrossScale*altoShare*(d.upright?mix(.46,.16,topEnd):mix(.46,.42,topEnd))*(1.+1.00*c6a6)*(.75+.25*r.uniform());
+      const double acrossDrive=d.acrossScale*altoShare*(d.upright?mix(.46,.16,topEnd):mix(.46,.42,topEnd))*(1.+.65*dampedC6+1.25*c6a6)*(.75+.25*r.uniform());
       const double signDraw=r.uniform()<.5?-1.:1.;
       k.acrossDrive[j]=static_cast<float>(acrossDrive*signDraw);
     }
