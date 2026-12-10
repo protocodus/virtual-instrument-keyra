@@ -1472,6 +1472,22 @@ void designBoard(Tables& t,int body){
     if(firstModeScale!=1.f)for(int ch=0;ch<2;++ch)for(int part=0;part<2;++part){
       t.direct[mic][ch][part][0]*=firstModeScale;t.floor[mic][ch][part][0]*=firstModeScale;t.diffuse[mic][ch][part][0]*=firstModeScale;
       for(int stop=0;stop<lidStops;++stop)t.lid[stop][mic][ch][part][0]*=firstModeScale;}
+    // Smooth Concert Grand spectral trim matching B290/Piano V3 balance:
+    // eases 180-280 Hz boxiness, restores 420 Hz warmth, and opens >1.2 kHz singing partials.
+    if(body==static_cast<int>(Body::concertGrand)){
+      for(int k=0;k<t.modes;++k){
+        const double f=t.modeHertz[k];
+        const double l2=math::Log2(std::max(f,20.)/225.)/.38;
+        const double l4=math::Log2(std::max(f,20.)/420.)/.40;
+        const double hi=cosineRamp((f-1200.)/1400.);
+        const double db=-1.8*math::Exp(-.5*l2*l2)+1.2*math::Exp(-.5*l4*l4)+.5*hi;
+        const float s=static_cast<float>(math::Pow(10.,db/20.));
+        for(int ch=0;ch<2;++ch)for(int part=0;part<2;++part){
+          t.direct[mic][ch][part][k]*=s;t.floor[mic][ch][part][k]*=s;t.diffuse[mic][ch][part][k]*=s;
+          for(int stop=0;stop<lidStops;++stop)t.lid[stop][mic][ch][part][k]*=s;
+        }
+      }
+    }
     for(int ch=0;ch<2;++ch)for(int part=0;part<2;++part)for(int k=0;k<t.modes;++k)
       heard[ch][part][k]=t.direct[mic][ch][part][k]+spec.floor*t.floor[mic][ch][part][k]
                          +spec.lid*t.lid[lidStops-1][mic][ch][part][k]+t.diffuse[mic][ch][part][k];
@@ -1482,7 +1498,8 @@ void designBoard(Tables& t,int body){
       if(f>=.5*t.crossover&&f<=.95*t.crossover){hiSum+=math::Log(std::max(level[bin],1e-30)/radiated(f));++hiCount;}
     }
     const double hiRaw=hiCount>0?math::Exp(hiSum/hiCount):anchor[mic];
-    hiAnchor[mic]=anchor[mic]*clamp(hiRaw/std::max(anchor[mic],1e-30),math::Pow(10.,-.1),math::Pow(10.,.1));
+    const double hiClamp=body==static_cast<int>(Body::concertGrand)?.12:.1;
+    hiAnchor[mic]=anchor[mic]*clamp(hiRaw/std::max(anchor[mic],1e-30),math::Pow(10.,-.1),math::Pow(10.,hiClamp));
     {
       constexpr double refSr=48000.;
       const double lfLo=std::max(64.,d.dipoleHertz); // match runtime lfHp cutoff (e.g. 80 Hz Baby, 90 Hz Upright)
@@ -3112,8 +3129,9 @@ struct Piano::Impl {
         const double fcHi=mix(mix(2800.,4600.,u),mix(5000.,6800.,topU),topW);
         fb.bpLo=filters::Design(Shape::BandPass,std::min(.44*sampleRate,fcLo),mix(1.3,1.2,topW),0.,sampleRate);
         fb.bpHi=filters::Design(Shape::BandPass,std::min(.44*sampleRate,fcHi),mix(1.2,1.5,topW),0.,sampleRate);
-        fb.loGain=static_cast<float>(mix(1.0,.55*topVel,topW)*softScale*compassScale*rateNorm);
-        fb.hiGain=static_cast<float>(mix(.55*mix(.30,.80,vNorm),.65*topVelHi,topW)*softScale*compassScale*rateNorm);
+        // Scale pp felt-on-wire burst with vNorm^2 below topW to avoid soft-chord attack puff.
+        fb.loGain=static_cast<float>(mix(.22+.78*vNorm*vNorm,.55*topVel,topW)*softScale*compassScale*rateNorm);
+        fb.hiGain=static_cast<float>(mix(.55*(.08+.72*vNorm*vNorm),.65*topVelHi,topW)*softScale*compassScale*rateNorm);
         fb.rimScale=static_cast<float>(mix(4.5e-5,7.5e-5,topW));
         fb.airScale=static_cast<float>(mix(9.0e-5,4.8e-4,topW));
         fb.envDecay=static_cast<float>(math::Exp(-1./(mix(.003,.0042,topW)*sampleRate)));
