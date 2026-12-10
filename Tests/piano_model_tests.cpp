@@ -667,6 +667,7 @@ int main(){
     // met; a hard blow after a soft one meets a string that hardly moves, and
     // adds what it adds at rest. (Solved from rest, as through 2.18.1, the
     // first read within 0.6 dB of the blow at rest at every moment.)
+    c.dynamics=.5f;
     for(const int midi:{33,60}){
       const int key=keyOf(midi);const double period=1/(440*std::pow(2.,(midi-69)/12.));
       const auto played=[&](float first,double wait,float second){
@@ -786,7 +787,7 @@ int main(){
     // Upright 23.8 dB / pp->p 9.2 dB; improves Helsinki Upright treble C6-C8
     // train partial_db 6.87->6.09 dB and level_db 4.41->3.82 dB).
     for(const Body body:{Body::concertGrand,Body::upright}){
-      Controls c=bare();c.body=body;c.mechanics=keyra::defaultMechanicsGain;
+      Controls c=bare();c.body=body;c.dynamics=.5f;c.mechanics=keyra::defaultMechanicsGain;
       const auto level=[&](int velocity){b.start(c);piano.holdDamper(keyOf(100),true);piano.strike(keyOf(100),velocity/127.f);b.run(.5);
         return b.take.db(0,.5);};
       const double pp=level(24),p=level(48),ff=level(122);
@@ -3935,7 +3936,7 @@ int main(){
       }
       // 3. Balanced pp->ff dynamic span and strictly monotonic intermediate velocity steps across registers.
       for(Body body:{Body::concertGrand,Body::upright}){
-        Controls c=bare();c.body=body;c.mechanics=keyra::defaultMechanicsGain;
+        Controls c=bare();c.body=body;c.dynamics=.5f;c.mechanics=keyra::defaultMechanicsGain;
         for(int midi:{33,60,96,108}){
           double prev=-400.,v20=0.,v127=0.;
           bool mono=true;

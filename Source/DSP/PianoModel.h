@@ -63,7 +63,7 @@ struct Controls {
   float stretch=1;
   // How far apart the softest and the hardest blow are: 0 a narrow, even
   // touch, 1 the widest.
-  float dynamics=.5f;
+  float dynamics=.75f;
   // The lid (an upright's top): 0 closed, .5 the short stick, 1 open.
   float lid=1;
   // How long the soundboard rings: 0 heavily damped, 1 lively.

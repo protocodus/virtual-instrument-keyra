@@ -13,7 +13,7 @@ struct Parameters {
   // the unisons' spread, 0 pure to 1 a bar piano; the tuner's stretch, 0
   // equal temperament, 1 the strings' own, 2 twice that; the span between
   // the softest and the hardest blow, 0 narrow to 1 wide.
-  float hammer=0.f, age=0.f, detune=.3f, stretch=1.f, dynamics=.5f;
+  float hammer=0.f, age=0.f, detune=.3f, stretch=1.f, dynamics=.75f;
   // The lid, 0 closed, .5 the short stick, 1 open; how long the soundboard
   // rings; how strongly the open strings and the duplex scales answer.
   float lid=1.f, soundboard=.5f, sympathetic=.5f, duplex=.5f;
