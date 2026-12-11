@@ -29,9 +29,9 @@ shipping engine.
 | 1 | Concert Grand | [01-concert-grand.wav](Docs/audio/01-concert-grand.wav) | 11.2 s | -1.5 dBFS |
 | 4 | Baby Grand | [04-baby-grand.wav](Docs/audio/04-baby-grand.wav) | 9.7 s | -6.6 dBFS |
 | 5 | Upright | [05-upright.wav](Docs/audio/05-upright.wav) | 11.6 s | -3.7 dBFS |
-| 6 | Felt Nocturne | [06-felt-nocturne.wav](Docs/audio/06-felt-nocturne.wav) | 10.7 s | -16.7 dBFS |
+| 6 | Felt Nocturne | [06-felt-nocturne.wav](Docs/audio/06-felt-nocturne.wav) | 10.7 s | -16.9 dBFS |
 | 7 | Open Strings | [07-open-strings.wav](Docs/audio/07-open-strings.wav) | 11.7 s | -1.5 dBFS |
-| 8 | Distant Hall | [08-distant-hall.wav](Docs/audio/08-distant-hall.wav) | 10.8 s | -3.4 dBFS |
+| 8 | Distant Hall | [08-distant-hall.wav](Docs/audio/08-distant-hall.wav) | 10.8 s | -4.0 dBFS |
 | 9 | Warm Walnut | [09-warm-walnut.wav](Docs/audio/09-warm-walnut.wav) | 11.1 s | -10.3 dBFS |
 | 12 | Pop Upright | [12-pop-upright.wav](Docs/audio/12-pop-upright.wav) | 11.6 s | -1.5 dBFS |
 
@@ -1418,7 +1418,7 @@ it.
 ## Downloads
 
 <!-- build-download-begin -->
-**[Download main build 221](https://github.com/protocodus/virtual-instrument-keyra/actions/runs/48679114033/artifacts/16472766791)**, built from [`d3aa573846ee`](https://github.com/protocodus/virtual-instrument-keyra/commit/d3aa573846eefef078a308921ca2f6409e050d51). It holds the macOS, Windows and Linux packages, `SHA256SUMS` and `BUILD.txt`.
+**[Download main build 223](https://github.com/protocodus/virtual-instrument-keyra/actions/runs/48789278585/artifacts/16528445767)**, built from [`a9e43aa73806`](https://github.com/protocodus/virtual-instrument-keyra/commit/a9e43aa7380617b17bdabce4a521768c3235e0b4). It holds the macOS, Windows and Linux packages, `SHA256SUMS` and `BUILD.txt`.
 <!-- build-download-end -->
 
 ---
