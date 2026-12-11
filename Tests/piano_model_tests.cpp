@@ -524,7 +524,20 @@ int main(){
       check(peak(corrected)<.5*peak(steady),"the tube's first arrival avoids its settled pickup-null boost");
       check(std::abs(corrected.db(.06,.4)-steady.db(.06,.4))<1,"the tube keeps its measured held-note voicing");
       const Take repeated=play(-1,true);
-      check(std::abs(corrected.db(.19,.195)-repeated.db(.19,.195))<2,
+      // Velocity 1 is a blow since 3.2.0 (softestSpeed: 0.93 m/s on this
+      // key, where it was 0.01 and added nothing), so the restruck note holds
+      // the older stroke and the new blow. The older stroke is at its own
+      // level when the two together make what is heard: the soft blow alone
+      // is played on the silent key and added as power. (The bound is as it
+      // was, 2 dB; against the older stroke alone the new blow reads 3.2.)
+      b.start(c);piano.pullKey(key,-1);piano.setPedal(.8f);piano.holdDamper(key,true);
+      b.run(.19);piano.strike(key,1/127.f);b.run(.21);
+      const Take softAlone=b.take;
+      const double olderDb=corrected.db(.19,.195),softDb=softAlone.db(.19,.195);
+      const double bothDb=10*std::log10(std::pow(10.,olderDb/10)+std::pow(10.,softDb/10));
+      std::cout<<"Tube soft restrike (body "<<body<<", key "<<key<<") at 190-195 ms: older stroke "<<olderDb<<" dB, soft blow alone "<<softDb
+               <<" dB, together "<<bothDb<<" dB, restruck "<<repeated.db(.19,.195)<<" dB\n";
+      check(std::abs(bothDb-repeated.db(.19,.195))<2,
             "a very soft restrike leaves the older ringing stroke at its own level");
       piano.pullKey(key,-1);
     }
@@ -4181,13 +4194,29 @@ int main(){
     measureTreble(93,a6F2,a6Wood);
     measureTreble(96,c7F2,c7Wood);
     measureTreble(108,c8F2,c8Wood);
+    // C8's knock in the first 20 ms, by the same measure (the take is C8's).
+    const double c8F0=b.take.pitch(440.*std::pow(2.,(108-69)/12.)*1.015,.02,.25,60.);
+    const double c8Onset=bandShareDb(b.take,80.,1000.,0.,.02)-bandShareDb(b.take,.88*c8F0,1.14*c8F0,0.,.02);
+    std::cout<<"C8 knock, first 20 ms (vel=115): 80-1000 Hz "<<c8Onset<<" dB rel F1\n";
     std::cout<<"Treble body/ring (vel=115, Close+Room=0.6): "
              <<"F#6(F2="<<fs6F2<<",wood="<<fs6Wood<<") "
              <<"A6(wood="<<a6Wood<<") C7(wood="<<c7Wood<<") C8(wood="<<c8Wood<<") dB\n";
     check(fs6F2<=-13.5,"Concert Grand F#6 tames metallic F2 ring (<= -13.5 dB rel F1)");
     check(a6Wood>=-21.&&a6Wood<=-12.&&c7Wood>=-21.&&c7Wood<=-12.,
           "Concert Grand A6/C7 keep warm 80-1000 Hz case/soundboard body (-21..-12 dB rel F1)");
-    check(c8Wood>=-7.&&c8Wood<=0.,"Concert Grand C8 matches real-grand 80-1000 Hz woody body (-7..0 dB rel F1)");
+    // The Salamander's C8 by this measure (layers 14 to 16, velocities 109
+    // to 124): -6 dB in the first 20 ms and -1 to +1 dB from 40 to 250 ms,
+    // the later the higher because its fundamental has fallen by then, a
+    // first drop the model's top strings do not make (README, Known gaps).
+    // Through 3.1.0 this check held 40-250 ms to -7..0 dB, which the top
+    // keys' wood met by knocking 12 dB over the recording at the onset
+    // (+5.8 dB), with single notes at the output's ceiling. The knock is set
+    // on the recording's softer layers now (PianoModel.cpp, capoWoodKeyW)
+    // and reads -0.4 dB here, so the onset is held under the fundamental
+    // and the later window, 11 dB under the recording until the strings
+    // make that drop, keeps a floor only.
+    check(c8Onset<=1.,"Concert Grand C8's knock stays under its fundamental in the first 20 ms (recorded -6 dB)");
+    check(c8Wood>=-14.&&c8Wood<=0.,"Concert Grand C8 keeps an 80-1000 Hz body under its fundamental after the knock (-14..0 dB rel F1)");
     {
       // 1) A6 Weinreich prompt drop (90-130 ms rel 0-30 ms post-onset) at ff (vel=115).
       Controls c;c.body=Body::concertGrand;c.roomHeard=true;c.room=.6f;c.mechanics=.175f;c.detune=.3f;c.stretch=1.f;

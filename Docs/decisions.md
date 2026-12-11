@@ -7167,3 +7167,81 @@ the ring's constant. `KeyVoicing.h` written again, `pascalScale` re-pinned
 **Not heard.** A is `4ba4c29`, B is 3.1.0, level-matched at Room 0.5 and
 Width 0.82, a treble phrase and a pedalled one. The owner's verdict is
 still owed.
+
+## 2026-12-11 — 3.2.0: every key at every velocity, before release
+
+**Asked.** The owner asked for Keyra to be finished for release: the model
+scanned for what is still wrong in it, every piano calibrated note by note
+and velocity layer by velocity layer for outliers and quirks, the
+microphones refined where they need it, and a new version built.
+
+**The measure.** No listening verdict: the pass was measured. Every key of
+the five pianos was played alone at seventeen velocities through the
+default sound (7,480 notes), then at three velocities through each other
+microphone pair alone, and read for level, peak, balance, brightness, both
+decays, pitch, the release and anything before the onset or after the
+tail; the Salamander's and the Helsinki upright's layers were read beside
+them (`Tools/benchmark_recordings.py`, and each layer's fundamental against
+the eighth's).
+
+**Found and changed.**
+- *The softest velocities were under any blow.* Velocity 1 was 0.009 m/s at
+  the default Dynamics. The slowest blow is now 0.2 m/s on the grands'
+  bass, from the let-off: an estimate from regulation practice, not a
+  measurement, and 0.3 m/s would have brought the recorded softest layers
+  3 dB nearer, which was not taken.
+- *Soft treble blows nearly vanished.* With one slowest speed on every key
+  the treble's softest notes fell 20 dB further than the bass's, and 26 to
+  32 dB under the recorded grand's. The cause is the felt law at small
+  compressions, which the recordings' louder layers fitted. Two answers
+  were open: stiffen the treble felt's first tenths of a millimetre (the
+  physical one, which no measurement here pins and which moves every
+  layer's colour), or raise the slowest blow up the treble until every
+  key's velocity 1 stands as far under its velocity 64 as the bass's. The
+  second was taken, as the one that needs no invented felt: its three
+  numbers (0.2, 0.28 for the upright, 0.95 at the top) are read off the
+  model's own keys for one span, 22 dB. It is a velocity law, not physics,
+  and the README lists the felt among the Known gaps.
+- *The catch after a soft blow* came up to 1.25 s late on a grand; its
+  hammer now falls under gravity too.
+- *The top keys' knock* was scaled by the voicing pull, against How it
+  works; it is not now, and the top share is set on the recorded C8.
+
+**Measured and left.** The left and right balance from key to key (as the
+recorded grand's); the treble unisons' beating (the recorded grand's
+Detune); the concert grand's C♯4 and its like, whose double decay is a
+string on a board mode; the dynamics at the default Dynamics of 0.75,
+wider than the recorded grand's by the owner's choice: from the second
+layer up the model still stands 4.5 dB under at the soft end and 3.5 over
+at the loud.
+
+**The microphones.** Each pair alone was swept at velocities 24, 64 and
+112 on every piano (6,600 notes). The strings of every key stand within
+1.8 dB of each pair's even scale (`KeyraLevels`). The whole note at
+velocity 64, room and knock included, lies 0.3 to 0.4 dB rms from its
+neighbours through Close, XY and the Tube (single keys to 1.7 dB, the baby
+grand's and the upright's Tube to 3.7), and 1.0 and 1.4 dB rms through Live
+and Distant (single keys to 4 and 6 dB), where most of what is heard is the
+room, which is not voiced and scatters less than a diffuse field does for
+single tones. At velocity 24 single keys from A3 to D5 stand 3 to 7 dB
+under their neighbours through any one pair, a different key through each:
+a soft note is its fundamental alone, and one pull for each key voices its
+half-velocity sound. No pair showed a peak, a tail, a balance (key to key
+3 to 5 dB through every stereo pair, as through Close) or anything before
+the onset apart from the others', and the Tube is mono throughout. No
+microphone model was changed.
+
+**Two checks restated** (`Keyra.PianoModel`, the reasons beside them). The
+tube's "a very soft restrike leaves the older stroke at its own level"
+played velocity 1 as the restrike, which is a blow now: the restruck note is
+held to the older stroke and the soft blow together, within the same 2 dB.
+The concert grand's C8 was held to -7..0 dB of 80 to 1000 Hz against its
+fundamental from 40 to 250 ms, the recording's figure, which 3.1.0 met with
+a knock 12 dB over the recording's in the first 20 ms; the knock is held
+under the fundamental at the onset now (6 dB over the recording's there),
+and the later window, which wants the top strings' first drop (Known
+gaps), keeps a floor.
+
+**Not heard.** The owner's verdict on 3.1.0 against `4ba4c29` is still
+owed, and so is one on 3.2.0's soft end against 3.1.0's. By the project's
+rule the candidate stands until the owner says otherwise.

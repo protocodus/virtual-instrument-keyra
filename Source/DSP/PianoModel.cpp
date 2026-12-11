@@ -526,6 +526,46 @@ constexpr double lowCrossTop=250,lowCrossShare=.8;
 // smooth u^4 high-velocity flare replaces the sharp u^8 surge so intermediate
 // velocity steps stay even across the entire compass.
 constexpr double softest=.04,topRise=.22;
+// The softest blow. The power above knows no slowest hammer: with the wider
+// exponents of 3.0.6 and after, the default Dynamics put velocity 1 at
+// 0.009 m/s and velocity 8 at 0.05. A grand's hammer needs sqrt(2 g h) =
+// 0.2 m/s at the let-off only to rise the last h = 2 mm to its string (the
+// usual regulation: an estimate from practice, not a measurement), and one
+// leaving at 0.25 m/s still arrives at 0.15, so no key places a blow far
+// under that. Velocity 1 stood 82 dB under velocity 64 on the strings and
+// velocity 8 some 55, the catch came over a second after the blow, and the
+// softest recorded layers, the Salamander's first (velocity 14) and the
+// Helsinki upright's first (15), stood 19 dB under their pianos' others.
+//
+// softestBlow is the grands' slowest blow, velocity 1, added to the law's
+// speed as an energy (a blow of 0.6 m/s gains 0.5 dB, one of 2 m/s 0.04).
+// At it the grands' keys from A0 to C4 stand 20 to 24 dB under their own
+// velocity 64. That span is then held for every key, measured on the model's
+// own keys through Close (88 keys by 17 velocities of each piano):
+//   - up the treble the same speed leaves less and less on the string, as
+//     the felt's contact outlasts the string's period: under 0.8 m/s C6's
+//     and C7's fundamentals fall 4 to 5 dB for each dB of hammer speed where
+//     A2's falls 1.1, and with 0.2 m/s on every key they stood 32 and 26 dB
+//     under the Salamander's first layer against its eighth (that layer's
+//     fundamental lies 7 to 20 dB under the eighth's on every key from A1
+//     to C8, so a real grand's softest notes are even up the scale; a
+//     voicer hardens a treble hammer's crown for it, which the felt law
+//     here, fitted to the louder layers, does not hold: README, Known
+//     gaps). softestTreble is the speed the top keys need for the bass's
+//     22 dB, and the curve between is the keys' own (within 1.0 dB of speed
+//     rms over the five pianos);
+//   - the upright's keys need 0.28 m/s for it in the bass.
+// The Salamander's first layer then lies 7 dB from the recorded level where
+// its second lies 4.5 (19 and 8 before), the Helsinki upright's first 3.5
+// (19): Docs/validation/grand- and upright-softest-blow-benchmark-2026-12-11.
+// From C7 up the soft layers now stand as far over the recorded grand's as
+// the loud ones always did (5 to 8 dB: the keys are voiced even here, and
+// the recorded top octave is quieter), which the same reports list.
+constexpr double softestBlow=.2,softestUpright=.28,softestTreble=.95,gravity=9.81;
+double softestSpeed(int key,bool upright) noexcept {
+  const double treble=softestTreble*math::Pow(cosineRamp(key/90.),1.5);
+  return math::Hypot(upright?softestUpright:softestBlow,treble);
+}
 double dynamicsPower(double dynamics) noexcept {return .44+1.36*dynamics;}
 double hammerSpeed(double velocity,double dynamics,double rise,double floor=softest) noexcept {
   const double u=(velocity+floor)/(1+floor),u2=u*u,u4=u2*u2;
@@ -2343,9 +2383,7 @@ struct Piano::Impl {
   Biquad frameTravel[points];    // the blow to the string ends' travel at each keyboard place, metres
   filters::BiquadCascade2 frameKnock[points];  // the blow's lean on the capo bar to the edge's places, above knockHertz
   Biquad trebleWoodHp,trebleWoodLp; // 65-320 Hz grand treble capo-to-soundboard wood impulse
-  Biquad stemWoodHp[micCount],stemWoodLp[micCount];
   Biquad capoWoodHp,capoWoodLp; // 280-900 Hz top-octave woody case/capo body
-  Biquad stemCapoWoodHp[micCount],stemCapoWoodLp[micCount];
 
   // The ideal string's pitch against the key's in equal temperament: the
   // string's stiffness raises its first partial, which is the one tuned.
@@ -3054,7 +3092,8 @@ struct Piano::Impl {
     const double dynWide=(upright?.17:.25)*lowMidReg*dynMid;
     const double dynExtra=(upright?.24:.32)*dynAboveHalf*(1.-.65*hiReg);
     const double dynEff=std::max(0.,static_cast<double>(controls.dynamics)-dynEase+dynWide+dynExtra);
-    const double strikeSpeed=hammerSpeed(velocity,dynEff,key.topRise,floor)*math::Pow(.68,-1.36*(dynWide+dynExtra));
+    const double lawSpeed=hammerSpeed(velocity,dynEff,key.topRise,floor)*math::Pow(.68,-1.36*(dynWide+dynExtra));
+    const double strikeSpeed=math::Hypot(lawSpeed,softestSpeed(index,upright));
     const double restrikeComp=static_cast<double>(pendingRestrikeComp[index]);
     c.velocity=strikeSpeed*(upright?math::Sqrt(1-.5*soft):(1-.18*soft))*(1-.15*controls.felt)*(1.-.05*restrikeComp);
     // Start just touching the closest string of the unison so no string begins embedded.
@@ -3489,7 +3528,12 @@ struct Piano::Impl {
         if(departed){
           const float mCatch=cachedStrikeMechanicsGain;
           const Design& d=table->design;const double back=-c.velocity;
-          const double delay=sampleRate*(d.catchSeconds+d.catchRun/back)*c.late;
+          // A grand's hammer falls to the backcheck: catchRun at the speed it
+          // left with and under gravity, which tells only on slow blows (at
+          // 1.4 m/s 7.7 ms for 7.9, at 0.1 m/s 38 ms for 110). An upright's
+          // comes back sideways on its spring, left at its own speed.
+          const double run=d.upright?d.catchRun/back:(math::Sqrt(back*back+2*gravity*d.catchRun)-back)/gravity;
+          const double delay=sampleRate*(d.catchSeconds+run)*c.late;
           if((mCatch>0.f||mechBusEnabled)&&delay<=std::numeric_limits<int>::max()-s){
             if(catchIn[c.key]<0&&catchAt[c.key][0]==0&&catchAt[c.key][1]==0&&catchAt[c.key][2]==0&&catchAt[c.key][3]==0)++catches;
             catchIn[c.key]=s+static_cast<int>(delay);
@@ -5231,9 +5275,7 @@ struct Piano::Impl {
     for(double& x:frameAt)x=0;
     for(auto& place:frameKnock)place.Clear();
     trebleWoodHp.z1=trebleWoodHp.z2=trebleWoodLp.z1=trebleWoodLp.z2=0.;
-    for(int m=0;m<micCount;++m)stemWoodHp[m].z1=stemWoodHp[m].z2=stemWoodLp[m].z1=stemWoodLp[m].z2=0.;
     capoWoodHp.z1=capoWoodHp.z2=capoWoodLp.z1=capoWoodLp.z2=0.;
-    for(int m=0;m<micCount;++m)stemCapoWoodHp[m].z1=stemCapoWoodHp[m].z2=stemCapoWoodLp[m].z1=stemCapoWoodLp[m].z2=0.;
     for(int i=0;i<keyCount;++i){bankAwake[i]=false;bankEnergy[i]=0;}
     lifts=0;
     // Silence takes the microphones' mix at once.
@@ -5404,11 +5446,7 @@ struct Piano::Impl {
     for(const auto& place:frameKnock)
       frameRings=frameRings||fastAbs(place.z1[0])+fastAbs(place.z1[1])+fastAbs(place.z2[0])+fastAbs(place.z2[1])>still;
     frameRings=frameRings||fastAbs(trebleWoodHp.z1)+fastAbs(trebleWoodHp.z2)+fastAbs(trebleWoodLp.z1)+fastAbs(trebleWoodLp.z2)>still;
-    for(int m=0;m<micCount;++m)
-      frameRings=frameRings||fastAbs(stemWoodHp[m].z1)+fastAbs(stemWoodHp[m].z2)+fastAbs(stemWoodLp[m].z1)+fastAbs(stemWoodLp[m].z2)>still;
     frameRings=frameRings||fastAbs(capoWoodHp.z1)+fastAbs(capoWoodHp.z2)+fastAbs(capoWoodLp.z1)+fastAbs(capoWoodLp.z2)>still;
-    for(int m=0;m<micCount;++m)
-      frameRings=frameRings||fastAbs(stemCapoWoodHp[m].z1)+fastAbs(stemCapoWoodHp[m].z2)+fastAbs(stemCapoWoodLp[m].z1)+fastAbs(stemCapoWoodLp[m].z2)>still;
     for(float& x:agraffeLp){if(fastAbsf(x)<still)x=0;frameRings=frameRings||x!=0;sounding=sounding||x!=0;}
     for(auto& sv:shankPool){
       if(!sv.active)continue;
@@ -5637,7 +5675,7 @@ struct Piano::Impl {
       stemDiverged[m]=!sameBoard[m]||!mixHeard[m];
       if(stemDiverged[m])math::MemCopy(stemStruck[m],struck,sizeof(struck));
     }
-    double blowAt[points][chunk],trebleWoodIn[chunk],stemWoodIn[micCount][chunk],capoWoodIn[chunk],stemCapoWoodIn[micCount][chunk];
+    double blowAt[points][chunk],trebleWoodIn[chunk],capoWoodIn[chunk];
     // What reaches the board's edge at each of its places, and last at all
     // of them alike: the blows' lean on the capo bar (rim) and the mechanics
     // (mechRim, projected through the shared 2-channel mechBoard).
@@ -5649,32 +5687,34 @@ struct Piano::Impl {
       if(!v.active)continue;
       OwnMotion& own=ownMotion[i];
       if(v.forcing){const float near=static_cast<float>(1-table->keys[i].strike);
-        if(!leaned){math::MemSet(blowAt,0,sizeof(blowAt));math::MemSet(trebleWoodIn,0,sizeof(trebleWoodIn));for(int j=0;j<stemCount;++j)math::MemSet(stemWoodIn[activeStems[j]],0,sizeof(stemWoodIn[0]));math::MemSet(capoWoodIn,0,sizeof(capoWoodIn));for(int j=0;j<stemCount;++j)math::MemSet(stemCapoWoodIn[activeStems[j]],0,sizeof(stemCapoWoodIn[0]));math::MemSet(leans,0,sizeof(leans));math::MemSet(agraffeLeans,0,sizeof(agraffeLeans));leaned=true;}
+        if(!leaned){math::MemSet(blowAt,0,sizeof(blowAt));math::MemSet(trebleWoodIn,0,sizeof(trebleWoodIn));math::MemSet(capoWoodIn,0,sizeof(capoWoodIn));math::MemSet(leans,0,sizeof(leans));math::MemSet(agraffeLeans,0,sizeof(agraffeLeans));leaned=true;}
         int place;float share;placeOf(i,place,share);
         const double capoW=cosineRamp((i-capoFrom+3)/6.),agraffeW=1-capoW;
         const double capoTaper=mix(1.,.82,cosineRamp((i-77.)/10.));
         const double woodKeyW=cosineRamp((i-54.)/12.);
-        const double capoWoodKeyW=.18*cosineRamp((i-67.)/8.)+1.00*cosineRamp((i-81.)/6.);
+        // The top keys' share is set on the Salamander's C8: with .25 what
+        // its first 20 ms hold from 180 to 1200 Hz against the fundamental's
+        // stands within 2 dB of the recording's at layers 4, 8 and 12 and
+        // 7 dB over at the sixteenth (the A7's 4 to 14 dB over: the recorded
+        // knock grows less with the blow than this one). 3.1.0's 1.00 stood
+        // 6 to 13 dB over on C8 and 18 to 26 on A7, and single notes from
+        // A7 up reached the output's ceiling at velocity 127 where every
+        // other key peaks 3 dB and more under it.
+        const double capoWoodKeyW=.18*cosineRamp((i-67.)/8.)+.25*cosineRamp((i-81.)/6.);
         const double sv=clamp(static_cast<double>(v.strikeVel),0.,1.);
         const double woodVelW=.04+.10*sv+1.06*sv*sv;
         const double capoWoodVelW=.18+.67*sv*sv;
         const double capoBodyScale=clamp(math::Pow(table->design.boardY/1.55,1.6),.35,1.);
         const double woodBase=knockArm*capoW*woodKeyW*woodVelW;
         const double capoWoodBase=knockArm*capoW*capoWoodKeyW*capoWoodVelW*capoBodyScale;
-        const double rawMixPull=clamp(pull[i]<0
-          ?static_cast<double>(voicing[i])*(1.+static_cast<double>(mixAttackChange[i]))
-          :static_cast<double>(pull[i])+static_cast<double>(pullAttackChange[i]),0.,5.0);
-        const double woodArm=woodBase*rawMixPull;
-        const double capoWoodArm=capoWoodBase*rawMixPull;
-        double stemWoodArm[micCount]{},stemCapoWoodArm[micCount]{};
-        for(int j=0;j<stemCount;++j){
-          const int mic=activeStems[j];
-          const double rawStemPull=clamp(pull[i]<0
-            ?static_cast<double>(stemVoicing[mic][i])*(1.+static_cast<double>(attackVoicing[mic][i].change))
-            :static_cast<double>(pull[i])+static_cast<double>(pullAttackChange[i]),0.,5.0);
-          stemWoodArm[j]=woodBase*rawStemPull;
-          stemCapoWoodArm[j]=capoWoodBase*rawStemPull;
-        }
+        // The wood answers the blow, not the strings: a key's voicing pull
+        // evens what its strings give the microphones and leaves the knock
+        // alone, as KeyraLevels measures it (a key's sound less the blow's).
+        // Through 3.1.0 the pull scaled the wood too, so a key whose strings
+        // lie in a microphone's null had its knock raised with them: the
+        // concert grand's A7 through the close pair held 18 to 26 dB more
+        // knock against its fundamental than the Salamander's.
+        const double woodArm=woodBase,capoWoodArm=capoWoodBase;
         const bool addWoodBody=!table->design.upright&&(woodBase>0.||capoWoodBase>0.);
         const float capoArm=static_cast<float>(knockArm*capoW*capoTaper),agraffeArm=static_cast<float>(clamp((i-4)/24.,.25,1.)*.13*knockArm*agraffeW);
         for(int s=0;s<frames;++s){const float lean=near*v.force[3][s];
@@ -5683,10 +5723,6 @@ struct Piano::Impl {
           if(addWoodBody){
             trebleWoodIn[s]+=woodArm*lean64;
             capoWoodIn[s]+=capoWoodArm*lean64;
-            for(int j=0;j<stemCount;++j){
-              stemWoodIn[activeStems[j]][s]+=stemWoodArm[j]*lean64;
-              stemCapoWoodIn[activeStems[j]][s]+=stemCapoWoodArm[j]*lean64;
-            }
           }
           own.nearEnd[s]=static_cast<float>(own.moveNear(runBiquad(own.frame,frameGive*lean)));
           leans[place][s]+=capoArm*(1-share)*lean;leans[place+1][s]+=capoArm*share*lean;
@@ -5845,7 +5881,7 @@ struct Piano::Impl {
       add(struck,mixChange);
     }
     if(frameRings){math::MemSet(rim,0,sizeof(rim));rimmed=true;
-      if(!leaned){math::MemSet(trebleWoodIn,0,sizeof(trebleWoodIn));for(int j=0;j<stemCount;++j)math::MemSet(stemWoodIn[activeStems[j]],0,sizeof(stemWoodIn[0]));math::MemSet(capoWoodIn,0,sizeof(capoWoodIn));for(int j=0;j<stemCount;++j)math::MemSet(stemCapoWoodIn[activeStems[j]],0,sizeof(stemCapoWoodIn[0]));math::MemSet(leans,0,sizeof(leans));math::MemSet(agraffeLeans,0,sizeof(agraffeLeans));}
+      if(!leaned){math::MemSet(trebleWoodIn,0,sizeof(trebleWoodIn));math::MemSet(capoWoodIn,0,sizeof(capoWoodIn));math::MemSet(leans,0,sizeof(leans));math::MemSet(agraffeLeans,0,sizeof(agraffeLeans));}
       const float aLp=static_cast<float>(agraffePole),aDrive=1.f-aLp;
       for(int p=0;p<points;++p){
         float alp=agraffeLp[p];
@@ -5860,8 +5896,8 @@ struct Piano::Impl {
       }
       if(!table->design.upright){
         // Coherent 65-320 Hz grand treble capo-to-soundboard wood impulse into p=2
-        // plus 280-900 Hz top-octave woody case/bridge body into p=0..1, keeping
-        // active direct stems isolated from main-mix mic fader/polarity changes.
+        // plus 280-900 Hz top-octave woody case/bridge body into p=0..1, the same
+        // for the mix and for each direct stem.
         constexpr float trebleWoodGain=36.0f,capoWoodGain=350.0f;
         float mainWf[chunk],mainCwf[chunk];
         for(int s=0;s<frames;++s){
@@ -5872,24 +5908,11 @@ struct Piano::Impl {
         }
         for(int j=0;j<stemCount;++j){
           const int mic=activeStems[j];
-          float stemWf[chunk],stemCwf[chunk];
-          bool differs=false;
-          for(int s=0;s<frames;++s){
-            const double ws=runBiquad(stemWoodLp[mic],runBiquad(stemWoodHp[mic],stemWoodIn[mic][s]));
-            const double cws=runBiquad(stemCapoWoodLp[mic],runBiquad(stemCapoWoodHp[mic],stemCapoWoodIn[mic][s]));
-            stemWf[s]=trebleWoodGain*static_cast<float>(ws);
-            stemCwf[s]=capoWoodGain*static_cast<float>(cws);
-            if(stemWf[s]!=mainWf[s]||stemCwf[s]!=mainCwf[s])differs=true;
-          }
-          if(!stemDiverged[mic]&&differs){
-            math::MemCopy(stemStruck[mic],struck,sizeof(struck));
-            stemDiverged[mic]=true;
-          }
           if(stemDiverged[mic])
             for(int s=0;s<frames;++s){
-              stemStruck[mic][2][s]+=stemWf[s];
-              stemStruck[mic][0][s]+=.55f*stemCwf[s];
-              stemStruck[mic][1][s]+=.45f*stemCwf[s];
+              stemStruck[mic][2][s]+=mainWf[s];
+              stemStruck[mic][0][s]+=.55f*mainCwf[s];
+              stemStruck[mic][1][s]+=.45f*mainCwf[s];
             }
         }
         for(int s=0;s<frames;++s){
@@ -5898,7 +5921,7 @@ struct Piano::Impl {
           struck[1][s]+=.45f*mainCwf[s];
         }
       }}
-    else{for(auto& place:frameKnock)place.Clear();trebleWoodHp.z1=trebleWoodHp.z2=trebleWoodLp.z1=trebleWoodLp.z2=0.;for(int m=0;m<micCount;++m)stemWoodHp[m].z1=stemWoodHp[m].z2=stemWoodLp[m].z1=stemWoodLp[m].z2=0.;capoWoodHp.z1=capoWoodHp.z2=capoWoodLp.z1=capoWoodLp.z2=0.;for(int m=0;m<micCount;++m)stemCapoWoodHp[m].z1=stemCapoWoodHp[m].z2=stemCapoWoodLp[m].z1=stemCapoWoodLp[m].z2=0.;}
+    else{for(auto& place:frameKnock)place.Clear();trebleWoodHp.z1=trebleWoodHp.z2=trebleWoodLp.z1=trebleWoodLp.z2=0.;capoWoodHp.z1=capoWoodHp.z2=capoWoodLp.z1=capoWoodLp.z2=0.;}
     // What the case gives the room of the knock.
     alignas(32) float cased[chunk]{};
     if(rimmed)for(int p=0;p<points;++p)for(int s=0;s<frames;++s)cased[s]+=caseSound*rim[p][s];
@@ -8680,10 +8703,8 @@ void Piano::prepare(double sampleRate){
     for(auto& place:p.frameKnock){place.Set(0,hp0);place.Set(1,hp1);}}
   p.trebleWoodHp=filters::Design(Shape::HighPass,65.,.7071067811865476,0.,p.sampleRate);
   p.trebleWoodLp=filters::Design(Shape::LowPass,320.,.7071067811865476,0.,p.sampleRate);
-  for(int m=0;m<micCount;++m){p.stemWoodHp[m]=p.trebleWoodHp;p.stemWoodLp[m]=p.trebleWoodLp;}
   p.capoWoodHp=filters::Design(Shape::HighPass,280.,.7071067811865476,0.,p.sampleRate);
   p.capoWoodLp=filters::Design(Shape::LowPass,900.,.7071067811865476,0.,p.sampleRate);
-  for(int m=0;m<micCount;++m){p.stemCapoWoodHp[m]=p.capoWoodHp;p.stemCapoWoodLp[m]=p.capoWoodLp;}
   p.sympTiltG=static_cast<float>(1.-math::Exp(-2*pi*450./p.sampleRate));
   p.sympHaloMaxTail=static_cast<int>(math::Lround(.030*p.sampleRate));
   for(int pt=0;pt<points;++pt){

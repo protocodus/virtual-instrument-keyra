@@ -50,6 +50,18 @@ committed; `Docs/decisions.md` records the verdicts. The
 
 ## Version history
 
+### 3.2.0 — 2026-12-11 — the soft end of every key, and the top keys' knock
+
+A pass over every key of the five pianos at seventeen velocities (7,480 single notes through the default sound, then every key through each microphone pair alone), read beside the Salamander grand's and the Helsinki upright's layers. Three things were wrong, all at the edges of the keyboard and of the dynamics. From velocity 56 up no key's level moves by more than 1.5 dB against its velocity 64; at velocity 64 the keys from C7 up are 1.1 to 1.6 dB louder than in 3.1.0 (A7 2.3), at velocity 127 every key is within 0.9 dB.
+
+- **The softest blows sound.** At the default Dynamics velocity 1 was a blow of 0.009 m/s and velocity 8 one of 0.05: on the strings 82 and 55 dB under velocity 64, under the action's own noise, where a hammer needs 0.2 m/s only to rise the last 2 mm from the let-off. The softest blow is now 0.2 m/s on the grands' bass and 0.28 on the upright's, and rises up the treble to 0.95 m/s at the top, where the felt's contact outlasts the string's period and the same speed leaves 20 dB less (C6's fundamental fell 4 to 5 dB for each dB of hammer speed under 0.8 m/s, A2's 1.1). It is set on the model's own keys: velocity 1 stands 21 to 22 dB under velocity 64 from A0 to B5 and 20 to 24 from C6 up on every piano (medians; single keys 18 to 28), where it stood 44 to 51 and 34 to 37. The Salamander's softest layer, whose fundamental lies 7 to 20 dB under its eighth's on every key measured from A1 to C8, stood 19 dB from the model's level and stands 7; the Helsinki upright's stood 19 and stands 3.5. A session that plays velocities under about 48 is louder there, by 3 dB at velocity 24 from A0 to B5 and 8 to 9 from C6 up.
+- **The catch after a soft blow.** A grand's hammer falls from its string under gravity as well as by its rebound, so the thump of the catch comes some 60 ms after a blow that barely rebounds; it came up to 1.25 s after, as a knock of its own. The upright's is as it was.
+- **The top keys' knock is not voiced.** The wood under a blow from A5 up was scaled by its key's voicing pull, which evens what the strings give the microphones: A7, whose strings lie in a null of the close pair, played its knock 18 to 26 dB over the Salamander's against its fundamental, and single notes from A7 to C8 reached the output's ceiling at velocity 127 where every other key peaks 3 dB and more under it. The knock now answers the blow alone, as How it works says, and the top keys' share is set on the recorded C8 (its first 20 ms within 2 dB of the recording's at three layers, 7 dB over at the loudest, and A7's 4 to 14 dB over, where 3.1.0 stood 6 to 13 and 18 to 26 dB over). At velocity 127 those keys peak 4 to 9 dB lower on the concert grand and 1 to 5 on the other grands.
+- **Also in this version**, on `main` since 3.1.0 without a number (`95edaee`): the close pair holds a board mode's left and right within 3.2 dB from 400 to 1350 Hz, the upright's close pair takes the grands' compact high band, the wider dynamics above a Dynamics of 0.5 keep a third of their width at the top of the treble, where they had none, and the capo wood follows the board's size.
+- **Against 3.1.0 on the recordings** (`Tools/benchmark_recordings.py`, train and dev): the grand's partial levels 9.95 → 9.08 and 9.46 → 9.10 dB, attack 7.81 → 7.19 and 7.29 → 7.00, sustain 9.76 → 9.18 and 8.68 → 8.45, level 5.28 → 4.25 and 4.76 → 4.41; the upright's partials 8.32 → 7.45 and 8.18 → 7.19, attack 7.81 → 6.92 and 8.77 → 7.71, level 6.05 → 3.53 and 5.40 → 2.81. Worse: C8's partials, early level and sustain by 0.9 to 1.5 dB with the smaller knock, the level of A5, C7, D♯7 and A7 by 1.0 to 2.9 dB (their soft layers now stand as far over the recorded top octave as their loud ones did), the dev treble's decay by 0.2 dB/s, and the rise time of five bass and tenor notes by 3 to 7 ms; on the upright F♯5's noise and early level by 1.5 to 1.8 dB and three notes' rise time. Every regression is in [the grand's](Docs/validation/grand-softest-blow-benchmark-2026-12-11.md) and [the upright's](Docs/validation/upright-softest-blow-benchmark-2026-12-11.md) reports.
+- **Levels.** `KeyVoicing.h` written again and `pascalScale` re-pinned: every piano's default sound reads −9.00 VU, every preset within 1.5 dB of it and every key within 1.8 dB of the even scale in every pair (`KeyraLevels --check`).
+- **Left as it is, having been measured.** Neighbouring keys' left and right balance through the close pair steps by 3.5 to 4.3 dB on average, as the Salamander's does (4.5); the concert grand's C♯4, whose second decay sets in 20 dB down, is read as a string meeting a board mode, as single keys of a piano do, and not as a fault.
+
 ### 3.1.0 — 2026-12-10 — the review of what followed 3.0.7: a treble nearer the recorded grand, and a harp that follows the dampers
 
 3.0.7 was followed on `main` by fourteen audible commits without a version: the open-harp cloud under the pedal, the two-layer felt, the tenor's focus, the grand treble from C6 up, the wider dynamics at a default Dynamics of 0.75, the Concert Grand's contour and Close image. 3.1.0 is that work after a review in three rounds, each patch kept only where a measurement holds it up.
@@ -1445,7 +1457,13 @@ sixteen velocity layers, with the force kept where the felt is 1 mm in.
 that Dynamics sets: 1 at 0.5, where the notes' levels stand within 2 dB of
 the Salamander's layers from velocity 31 up (2.6 dB under them below it) and
 within 2 dB of a Disklavier's notes (MAPS, ENSTDkCl). The softest key still
-strikes, at 0.28 m/s. The top velocities fly faster than that, by the eighth
+strikes: the law's speed adds, as an energy, to a slowest blow of 0.2 m/s on
+a grand's bass (what a hammer needs to rise the last 2 mm from the let-off,
+an estimate from regulation practice) and 0.28 on the upright's, rising to
+0.95 m/s at the top key, which holds velocity 1 some 21 to 23 dB under
+velocity 64 on every key of every piano (measured on the model's own keys:
+the treble's felt gives soft blows less than a voiced hammer does, Known
+gaps). The top velocities fly faster than that, by the eighth
 power of the velocity: 4 % at 96, 13 % at 112 and 35 % at 127, a blow of
 6.75 m/s, from middle C up; below it the rise fades with the key to none at
 A0 (5.7 m/s at C2, 5.0 at A0), which the owner chose by ear against the
@@ -1502,8 +1520,9 @@ radiates near the bridge only.
 **The knocks under a note.** Recorded notes hold two knocks under their
 fundamental, and so does the model. The thump, under about 350 Hz, is the
 action catching the hammer as it comes back off the string: 14 ms and the
-time the hammer takes over 11 mm at the speed it rebounds with, so later
-after a soft blow, and at once on the upright. Its momentum goes through the
+time the hammer takes over 11 mm at the speed it rebounds with, a grand's
+falling under gravity as well, so later after a soft blow (by some 60 ms at
+most), and at once on the upright. Its momentum goes through the
 key into the keybed, and the case hands it to the board's edge, three
 quarters of it along the whole edge and the rest at the key's own place. The
 knock, above 180 Hz, comes with the blow: from A5 up directly onto the
@@ -1675,7 +1694,7 @@ is what the board and the microphones give it.
 | String age | 0 to 1 | Old strings lose their upper partials' sustain, wound ones most, and beat against themselves: at 1 the partials' loss is 60 times a new plain string's and 120 times a new wound one's |
 | Detune | 0 to 1 | How far apart a unison's strings are tuned: pure at 0, 6 cents of spread at 1, a bar piano (on a grand, half that from C5 up). 0.3 by default |
 | Stretch | 0 to 2 | The tuner's stretch. At 1, octaves are tuned on the strings' own partials (4:2 from A3 up; down a grand's bass 6:3 by A2 and 8:4 from A1, the upright's 4:2 throughout; Railsback's curve); 0 is equal temperament |
-| Dynamics | 0 to 1 | The span of hammer speeds from the softest to the hardest blow, 6.75 m/s at full velocity from middle C up (5.0 at A0): 13 dB at 0, 28 dB at 0.5, where the speed follows the velocity up to the top velocities' rise, and 43 dB at 1 |
+| Dynamics | 0 to 1 | The span of hammer speeds from the softest to the hardest blow, and how the velocities between are spread over it. At middle C: 13 dB at 0, 26 dB at 0.5, 27 at the default 0.75 and 28 at 1 (32 dB at A0 and 15 at C8 by default). Above 0.5 the slowest blow bounds the span (How it works, Velocity) and Dynamics goes on taking the middle velocities down: velocity 64 strikes at 2.5 m/s at 0.5, 1.9 at 0.75 and 1.4 at 1 |
 | Lid | 0 to 1 | Closed, the short stick at 0.5, open; an upright's top |
 | Soundboard | 0 to 1 | How long the board rings: its loss halves from 0.5 to 1 and doubles to 0 |
 | Sympathetic, Duplex | 0 to 1 | How strongly the open strings and the duplex scales answer |
@@ -1779,6 +1798,18 @@ is written independently of it.
   1.2 lower in the bass moved the slope by 2 to 3 dB only, and a slower
   fortissimo took the forte with it, so neither was kept (3.1.0).
 
+- **The treble's felt under a slow blow.** Under 0.8 m/s the fundamental of
+  a key from A4 up falls 2 to 5 dB for each dB of hammer speed (A2's falls
+  1.1), since the felt law, whose steepness is fitted to the Salamander's
+  layers from the second up, has the hammer lie on the string for longer
+  than its period: with a slowest blow of 0.2 m/s on every key, C6's and
+  C7's fundamentals at the Salamander's softest layer stood 32 and 26 dB
+  under the recorded ones, against the eighth layer's. A treble hammer's
+  hardened crown is not modelled. Instead the slowest blow rises up the
+  treble (How it works, Velocity), so the softest notes are even in level
+  but struck faster than a player's, and from C6 up the lowest sixteen
+  velocities lie within 4 dB (2.5 in the bass).
+
 - **Soft blows are darker than the recording at the default Dynamics.** At
   Dynamics 0.75 the sixth layer stands 9 to 17 dB under the Salamander from
   1 to 2 kHz between A0 and B2; at 0.5 it is 3 to 4 dB under.
@@ -1786,7 +1817,12 @@ is written independently of it.
 - **The top treble's first drop is too slow.** The recorded A6 and C7 fall
   14 to 19 dB at their fundamental from the first 30 ms to 90-130 ms; the
   model's fall 4.9 and 4.3 dB. `Keyra.PianoModel` holds A6 to at least
-  4.8 dB.
+  4.8 dB. Under a top key that leaves the knock short beside the string:
+  from 40 to 250 ms the recorded C8 holds as much from 80 to 1000 Hz as at
+  its fundamental, the model's 11 dB less, while in the first 20 ms the
+  knock stands 6 dB over the recorded one at the loud layers (12 dB over
+  through 3.1.0), and A7's 4 to 14 dB over: the recorded knock grows less
+  with the blow than the model's.
 
 - **The upright was not scored for 3.1.0.** The Helsinki 1967 recordings
   were not on the machine that built it. Its strings and hammers are
