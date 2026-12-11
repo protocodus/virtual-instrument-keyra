@@ -55,7 +55,7 @@ struct Engine::Impl {
   model::Piano piano;
   // Pascals at the microphones to the output's units, for each piano: what
   // puts its typical playing at -9 VU on Reason's meter (Tools/KeyraLevels.cpp).
-  static constexpr double pascalScale[]{.207518,.221728,.200642,.221961,.221371};
+  static constexpr double pascalScale[]{.209552,.207748,.189749,.208996,.194749};
   static_assert(std::size(pascalScale)==model::bodyCount,"pascalScale must have one entry per Body");
   std::array<float,chunk> pianoLeft{},pianoRight{};
   // Each microphone's own output through a chunk, held back by the output
@@ -113,10 +113,17 @@ struct Engine::Impl {
     lastStrikeVelocity[key]=static_cast<float>(vel);
     lastStrikeFrame[key]=clock;
     // No two strikes land alike: each moves the blow's level by a draw of
-    // spread touchSpreadDb (four uniform draws summed, within 3.5 spreads).
+    // spread touchSpreadDb (four uniform draws summed, within 2*sqrt(3)
+    // spreads). The spread narrows so that its widest draw still fits under
+    // the hardest blow: clipped there, the top velocities only ever landed
+    // softer, and velocity 127 sounded like 100 to 120 on about half its
+    // strikes (3.3.1). So 127 is always the hardest blow, and every other
+    // velocity keeps its intended level on average.
     double draw=0.;
     for(int k=0;k<4;++k)draw+=touchRng.Uniform()-.5;
-    const double touchDb=steady?0.:touchSpreadDb*protocodus::dsp::math::Sqrt(3.)*draw;
+    const double spreadDb=std::min(touchSpreadDb,
+        model::touchHeadroomDb(static_cast<float>(vel),set.dynamics)/(2*protocodus::dsp::math::Sqrt(3.)));
+    const double touchDb=steady?0.:spreadDb*protocodus::dsp::math::Sqrt(3.)*draw;
     const std::uint32_t strikeWord=steady?0u:static_cast<std::uint32_t>(touchRng.Next());
     const std::uint32_t strikeChance=steady?0u:(strikeWord?strikeWord:1u);
     piano.holdDamper(key,true);

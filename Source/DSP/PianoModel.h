@@ -125,6 +125,9 @@ double temperamentCents(Temperament temperament,int key) noexcept;
 // The velocity whose blow is `decibels` harder than `velocity`'s at these
 // Dynamics: a player's uneven touch is so many dB of hammer speed.
 float touched(float velocity,float decibels,float dynamics) noexcept;
+// How many dB harder than `velocity`'s the hardest blow (velocity 1) is at
+// these Dynamics: the room an uneven touch has above it.
+float touchHeadroomDb(float velocity,float dynamics) noexcept;
 
 // Allocation-free, bounded and C++17 after prepare().
 class Piano {

@@ -226,6 +226,23 @@ int main(){
     check(steady<.05,"steady strikes land alike");
   }
   {
+    // The hardest key strike is always the hardest blow: a player's uneven
+    // touch narrows at the top rather than clipping there, where it only
+    // ever landed softer and velocity 127 sounded like 100 to 120 on about
+    // half its strikes (3.3.1).
+    const auto landing=[&](bool steady,int strikes){
+      e.setSteadyStrikesForMeasurement(steady);auto p=strings();p.body=keyra::model::Body::babyGrand;
+      b.start(p);double low=1e9,high=-1e9;
+      for(int k=0;k<strikes;++k){const double t=b.now();e.noteOn(72,1.f);b.run(.3);e.noteOff(72);b.run(.7);
+        const double level=b.take.db(t,t+.3);low=std::min(low,level);high=std::max(high,level);}
+      e.setSteadyStrikesForMeasurement(true);
+      return std::pair<double,double>{low,high};
+    };
+    const auto hardest=landing(true,1),varied=landing(false,10);
+    std::cout<<"ten velocity-127 C5s land "<<hardest.first-varied.first<<" to "<<hardest.first-varied.second<<" dB under the steady one\n";
+    check(varied.first>hardest.first-.5&&varied.second<hardest.first+.5,"velocity 127 always lands the hardest blow");
+  }
+  {
     // A key belongs to every channel that holds it; its damper falls when
     // the last lets go.
     b.start(strings());e.noteOn(60,.7f,1);b.run(1);const double down=b.take.db(.8,1.0);

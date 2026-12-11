@@ -50,6 +50,11 @@ committed; `Docs/decisions.md` records the verdicts. The
 
 ## Version history
 
+### 3.3.1 — 2026-12-11 — velocity 127 is always the hardest blow
+
+- **The hardest strike no longer lands soft at random.** Each strike's level moves by a player's uneven touch (spread 2.17 dB), but at the top of the range that draw was clipped at the hardest blow, so it could only ever land softer: on about half the strikes at velocity 127 a note sounded like velocity 100 to 120, 1 to 7 dB under the one before (the baby grand's C5 at 127 landed anywhere from 0 to 6.8 dB under its hardest blow). The spread now narrows near the top so that its widest draw still fits under the hardest blow: velocity 127 always lands it (ten C5s within 0.1 dB, `Keyra.Engine`), every velocity keeps its intended level on average, and from velocity 68 down the spread is as before. Above it the variation is smaller, to none at 127.
+- **Output re-pinned.** Without the clipping, typical playing stands 0.1 to 1.1 dB louder on the meter, so `pascalScale` is re-pinned and every piano's default sound is back at −9 VU (`KeyraLevels --check`). Steady measurement strikes are unchanged, so the recording benchmarks, which take each render's level out, read as for 3.3.0.
+
 ### 3.3.0 — 2026-12-11 — the softest blows voiced, preparations over the whole pot, mixes with their room
 
 A second pass before release over every key of the five pianos at seventeen velocities (7,480 single notes through the default sound on 3.2.0 and again on this version), each key's level read against the even line through its neighbours. One thing was wrong there, at the soft end; nothing in the default sound moves from velocity 64 up. The two preparations and the five pairs' fit in a mix were measured after it, key by key, and each had one thing to mend.
