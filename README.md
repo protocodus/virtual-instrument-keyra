@@ -50,6 +50,19 @@ committed; `Docs/decisions.md` records the verdicts. The
 
 ## Version history
 
+### 3.3.0 — 2026-12-11 — the softest blows voiced, preparations over the whole pot, mixes with their room
+
+A second pass before release over every key of the five pianos at seventeen velocities (7,480 single notes through the default sound on 3.2.0 and again on this version), each key's level read against the even line through its neighbours. One thing was wrong there, at the soft end; nothing in the default sound moves from velocity 64 up. The two preparations and the five pairs' fit in a mix were measured after it, key by key, and each had one thing to mend.
+
+- **Soft notes are as even as loud ones.** Each key's strings pull on the board by what brings the key onto an even scale through the microphones that are up, and that pull was measured at half velocity alone. A slow hammer leaves little but the fundamental, which the board and each pair answer in their own way, so the scale was less even the softer it was played: from velocity 56 up a key stood 0.4 to 0.7 dB (rms) from the line through its neighbours, at velocity 16 and under 1.1 to 1.5 dB, and single keys 3.5 to 5.6 dB off (the parlor grand's G3, the baby grand's F♯4, the concert grand's B3), which 3.2.0 measured and left. `KeyVoicing.h` now holds what every pair, and every two together, hear of each key's softest blow as well (`keySoft`), and a key's pull goes over from the one to the other as its hammer slows, along the logarithm of the hammer's speed. At velocities 1 to 16 the keys now stand 0.4 to 0.6 dB (rms) from their neighbours on the five pianos (1.1 to 1.5), and the furthest key 1.3 to 1.9 dB on the grands and 2.1 on the upright (3.5 to 5.6). It is a change of single keys against their neighbours: no velocity's mean level over the keys moves by more than 0.02 dB, a single key by up to 6.3 dB at velocity 1 and 1.0 at velocity 56, and every key still grows louder with every velocity. A session that plays softly hears single keys a few dB louder or quieter than in 3.2.0.
+- **Every pair and every mix.** The softest blows are evened for each microphone pair alone and for the mix that is set, as the voiced blows are, since each pair hears a different pattern (a pair's softest blows follow the close pair's with a correlation of 0.3 to 0.7). `KeyraLevels --check` now holds the softest blows of every key to an even scale too: within 1.6 dB for every pair alone and 2.0 dB for the three mixes it plays (3 to 9 dB off without the table), but for one key, the Studio Grand's G♯5 through all five pairs at 2.6 dB; its limit is 3 dB.
+- **Against 3.2.0 on the recordings** (`Tools/benchmark_recordings.py`, train and dev, the Salamander grand): the means stand where they stood (partial levels 9.08 and 9.11 dB, attack 7.18 and 7.00, sustain 9.18 and 8.45, level 4.25 → 4.26 and 4.41 → 4.44). Worse: A1's rise time by 1.4 ms and C3's level by 0.5 dB. The Helsinki upright, 158 notes, stands where it stood too (partial levels 7.45 and 7.19 dB, attack 6.92 → 6.91 and 7.71 → 7.72, sustain 9.62 → 9.61 and 9.33 → 9.32, level 3.53 and 2.81 → 2.83), its rise time 0.14 ms nearer on train. Worse there: D3's and C2's noise by 0.9 and 0.5 dB, A♯3's and C3's level by 0.6 and 0.5 dB. Every regression is in [the grand's report](Docs/validation/grand-soft-voicing-benchmark-2026-12-11.md) and [the upright's](Docs/validation/upright-soft-voicing-benchmark-2026-12-11.md). Both play the unprepared default sound, which the preparations' and the mixes' changes leave bit for bit as it was.
+- **Bolt comes on over the whole of Amount.** The bolt's mass grew in proportion to Amount, so a twentieth of the pot had already moved the concert grand's spectrum 11.8 dB (rms over semitone bands against the unprepared note, the median of 30 keys at velocity 80) of the 15.9 dB the whole pot moves it, and had lowered the bolted strings' partials by 52 cents. The mass now grows by equal ratios, over three decades from the lightest bolt an active preparation has had since 3.0.5 to the same heaviest: 1.9 dB and 2 cents at a twentieth, 2.6 dB and 5 cents at a quarter, 7.3 dB and 32 cents at half, 14.5 dB and 168 cents at three quarters, 15.9 dB and 661 cents at the end, and alike on the upright (2.7, 7.6, 15.6 and 16.6 dB from a quarter on). The rattle is as it was. `Prepared Bolt` stands at 93 % for the mass it had at 65 % (1.1 against 1.2 times the string's), within 0.2 dB of its level; a session saved with Bolt under 100 % has a lighter bolt at the same Amount.
+- **Plucked goes from the blow to the pluck over the whole of Amount.** 3.2.0 crossed the hammer over to the plectrum in the first half of the pot and only pulled harder over the second. Its mute took the blow first, so the note fell 8 to 12 dB by a sixth of the pot (single keys 18.8 dB), and at the end stood 8 dB over the unprepared note at velocity 80 and 16 dB at velocity 40. The blow now gives way to the pluck at equal power from one end to the other, and the mute comes on with Amount's sixth power. At a quarter, half, three quarters and the whole of the pot a register's median stands within 3.2 dB of the unprepared note at velocities 80 and 120 on the concert grand and within 4.2 dB on the upright; a whole pluck stands 1 to 7 dB over a soft blow at velocity 40, since a plectrum's pull now follows the speed the hammer would have had (from velocity 40 to 80 a pluck grew 5.6 dB where a blow grows 12.5). Four things had to change with it. The hammer keeps its own point on the string: through the shape the blow shared with the pluck a treble hammer found the string four times as yielding and the note fell 8 dB at half Amount. Each force keeps its strength through the shared shape. The plectrum leaves a unison's strings within a twelfth of their period, where a fixed 0.4 ms either way set neighbouring treble keys 4 to 7 dB apart. And the blow's felt noise goes over to the plectrum's tick with Amount, so the pot's last step is no jump. `Plucked Grand` is the whole pluck at 100 % (75 % before), its three pairs raised by 2.9 dB (−9.5 VU); a session saved with Plucked under 100 % plays a mix of blow and pluck where it played a pluck from 50 % on.
+- **A mix with its room.** How the five pairs fit was measured on every key of the five pianos (velocity 64, each pair's own output). No pair repeats another: two pairs' outputs follow each other with a correlation of −0.18 to +0.36, all arrive within 2 ms, and under 150 Hz their partials add (phase cosine +0.18 to +0.87 in every combination on every piano), so the bass of a mix is that of its pairs together (all five: 5.9 dB over their powers at 57 Hz). Each has its own image and room: left and right follow each other by 0.4 to 0.7 on Close, 0.6 to 0.8 on XY, 0.3 to 0.5 on Live, 0.1 to 0.3 on Distant, and Tube is one capsule; a released note leaves a tail 50 to 56 dB under the note on Close and Tube, 44 to 47 on Live, 38 to 42 on Distant. Above 500 Hz two pairs' partials are unrelated, and on single treble keys of one strong partial they cancel, by 5 to 17 dB on the worst key of two pairs at unity, as spaced microphones do. The mix's voicing has always brought such a key back to its neighbours' level, and brought the room, which is not cancelled, up with it: with all five pairs up the Studio Grand's F♯6 stood 10.0 dB over its neighbours (the other four pianos' furthest keys 2.8 to 3.7 dB from theirs). The voicing now counts the room the mix hears (`roomOfDistant`): that key stands 2.8 dB over, and the Studio Grand's keys 1.27 dB (rms) from their neighbours with all five up, from 1.66; the other four pianos stand where they stood (0.96 to 1.17 dB, from 0.96 to 1.16). A pair alone, any mix without the room and the default sound are bit for bit as before. No microphone model changed.
+- **Levels.** `KeyVoicing.h` written again; `pascalScale` stands (every piano's default sound reads −9.00 VU within 0.01 dB), every preset within 1.5 dB of it and every key within 1.8 dB of the even scale in every pair at half velocity (`KeyraLevels --check`).
+- **Left as it is, having been measured.** Some fifteen of the 440 keys' unisons, most above C5, die through a beat 20 to 29 dB deep; by register the model's median beat is the recorded grand's, and two rules that would have flattened the deepest were dropped (Known gaps). Live and Distant alone stand 1.1 to 1.8 dB (rms) from key to key with their room, as in 3.2.0: a room answers single keys ten times apart in power, as rooms do. Between a quarter and three quarters of Plucked's Amount the blow and the pluck are about equally strong and add as waves, so single keys stand up to 6 dB under and 6 dB over their blow there at velocities 80 and 120 (Known gaps).
+
 ### 3.2.0 — 2026-12-11 — the soft end of every key, and the top keys' knock
 
 A pass over every key of the five pianos at seventeen velocities (7,480 single notes through the default sound, then every key through each microphone pair alone), read beside the Salamander grand's and the Helsinki upright's layers. Three things were wrong, all at the edges of the keyboard and of the dynamics. From velocity 56 up no key's level moves by more than 1.5 dB against its velocity 64; at velocity 64 the keys from C7 up are 1.1 to 1.6 dB louder than in 3.1.0 (A7 2.3), at velocity 127 every key is within 0.9 dB.
@@ -1541,15 +1554,21 @@ stand 3.7 to 4.5 dB apart and single keys up to 12 dB off.
 microphone pair, and every two pairs together, since pairs in a mix add as
 waves, against a smooth line through the keys, and writes
 `Source/DSP/KeyVoicing.h`. Each key's strings pull on the board by what
-brings the key onto that line in the mix that is set. A 15 dB guard limits
-compensation when microphones cancel. A single pickup can use its full
+brings the key onto that line in the mix that is set. A 20 dB guard limits
+compensation when microphones cancel, and the pull counts the room the mix
+hears, which does not cancel with them (3.3.0). A single pickup can use its full
 measured correction, including 16.6 dB at C7 on the upright Tube. Each pair's line is set at the close pair's level without the
 room, averaged over the keys, which keeps the pairs balanced where the
 board's modes alone do not. What the bridge hands the open strings is each
 key's pull at the default mix, the close pair and the default Room, whatever the
 mix that is set: the voicing evens what the microphones hear, not what the
 strings do (2.16.1). The table is measured at the default Lid and
-Soundboard and at half velocity; the knocks under a note are not voiced.
+Soundboard and at two blows: half velocity, which sets each key's pull, and
+the softest, where a note is little but its fundamental and the board
+answers it differently. What the softest blow still lacks of an even scale
+comes on as the hammer slows from the one to the other, along the logarithm
+of its speed (3.3.0); a harder blow still ringing keeps its own. The knocks
+under a note are not voiced.
 
 **Sympathetic strings and duplex scales.** Every string whose damper is
 lifted, by its key, the sostenuto or the pedal, answers what is played:
@@ -1707,7 +1726,7 @@ is what the board and the microphones give it.
 | A4 tuning | 415 to 466 Hz | Concert pitch |
 | Temperament | eight | Equal, Pythagorean, Just, Meantone 1/4, Werckmeister III, Kirnberger III, Vallotti, or Kellner (Bach), anchored at A4 |
 | Preparation | Off, Bolt, Plucked | Prepared piano modification coupled to the strings |
-| Prep amount | 0 to 1 (`0.1%` min active) | Depth of the bolt coupling mass or plectrum pull (`0.1%..100%` when `Bolt` or `Plucked` is active; `Off` stays dry bit-exact) |
+| Prep amount | 0 to 1 (`0.1%` min active) | `Bolt`: the bolt's mass, by equal ratios over three decades up to 1.8 times the string's. `Plucked`: from the hammer's blow to the plectrum's pluck at equal power, the whole pluck at 1 (`0.1%..100%` when `Bolt` or `Plucked` is active; `Off` stays dry bit-exact) |
 | Prep position | 0.08 to 0.50 | Placement along the speaking length (`8%` near the bridge to `50%` midpoint) |
 | Mechanics | 0 to 2 | How loud the action plays |
 | Output | 0 to 1 | The output level |
@@ -2018,6 +2037,45 @@ is written independently of it.
   0.9 to 1.6 dB apart, and with the unisons' Detune at 1, 0.7 dB. At the
   default panel the furthest key stands 1.1 dB off (the concert grand's C8,
   where the frame's knock is part of the sound), the others within 1.0 dB.
+  The softest blows are voiced at the default Dynamics and from two
+  measured blows, with a line in the hammer speed's logarithm between them
+  (3.3.0): between the two, at velocity 32 to 40, the keys stand 0.4 to
+  0.8 dB (rms) from their neighbours (3.2.0: 0.6 to 1.0), a little further
+  than at either measured blow (0.4 to 0.6), and the Studio
+  Grand's G♯5 through all five pairs at once stands 2.6 dB from the softest
+  blows' even scale, the furthest of any key in any preset's mix.
+- **Deep beats in single treble unisons.** Some fifteen of the 440 keys,
+  most above C5, die through a beat 20 to 29 dB deep in the aftersound (the
+  upright's G♯5 and the concert grand's A♯6, 28 dB), where a unison's slow
+  modes and its strings' sideways motions happen to cancel. By register the
+  median beat is the Salamander's (C5 to B5: 3 to 7 dB against 5 to 9; C6
+  to C7: 8 to 10 against 9 to 12), whose deepest is 17.7 dB among some
+  thirteen notes measured above C5, too few to tell its tail from the
+  model's. Breaking a symmetric trichord harder moved the nulls to other
+  keys, and unequal sideways amplitudes took the medians from the
+  recording's, so neither was kept (3.3.0).
+- **Live and Distant alone are less even.** With their room, single keys
+  stand 1.1 to 1.8 dB (rms) from their neighbours and up to 4 to 6 dB at
+  velocity 64, where Close, XY and the Tube stand 0.4 to 0.9: most of what
+  those pairs hear is the room, which is not voiced.
+- **Single treble keys in a mix of pairs.** Above 500 Hz two pairs hear a
+  key's partials unrelated in phase, and a treble key of one strong partial
+  comes out of two pairs at unity up to 5 to 17 dB under their powers (the
+  worst key of each two pairs), as it does between spaced microphones. The
+  mix's voicing brings the key back to its neighbours' level, counting the
+  room by one figure for all keys (3.3.0), where a room answers single keys
+  ten times apart in power: with all five pairs up a piano's keys stand 0.96
+  to 1.27 dB (rms) from their neighbours and single keys 3 to 5 dB, and such
+  a key is more room and less string than its neighbours. Invert moves the
+  cancelling to other keys.
+- **Half-plucked single keys.** Between a quarter and three quarters of
+  Plucked's Amount a key's blow and its pluck are about equally strong, some
+  5 ms apart, and add as waves: a register keeps its level within 3 to 4 dB
+  over the pot, and single keys stand up to 6 dB under and 6 dB over their
+  blow (30 keys of the concert grand and the upright at velocities 80 and
+  120). A whole pluck stands 1 to 7 dB over the softest blows and 2 dB under
+  to 4 over the loudest, by register: a plectrum's pull follows the hammer's
+  speed, and a soft hammer gives a string less than its speed.
 - **Slow bass onsets.** The lowest octaves take longer to rise than recorded
   grands do, and 2.10.0's sound beside the board's modes made the grand's
   A0 to C2 slower still: against the Salamander their rise is off by 25 to

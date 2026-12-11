@@ -7245,3 +7245,164 @@ gaps), keeps a floor.
 **Not heard.** The owner's verdict on 3.1.0 against `4ba4c29` is still
 owed, and so is one on 3.2.0's soft end against 3.1.0's. By the project's
 rule the candidate stands until the owner says otherwise.
+
+## 2026-12-11 — 3.3.0: the softest blows voiced, before release
+
+**Asked.** The owner asked for a fresh pass to finish Keyra for release,
+apart from the one that made 3.2.0: the model scanned for what is still
+wrong in it, every piano calibrated note by note and velocity layer by
+velocity layer for outliers and quirks, the microphones refined where they
+need it, a cleanup, and a new version built.
+
+**The measure.** No listening verdict: the pass was measured. Every key of
+the five pianos alone at seventeen velocities through the default sound
+(7,480 notes) on 3.2.0 and again on the candidate, each key's level read
+against the even line through its neighbours (the median of five, then a
+line fitted about each key: `evenScale`), with the peak, anything before
+the onset, clicks, and the level's rise from each velocity to the next;
+the aftersound's beats on every key beside the Salamander's; each other
+microphone pair alone at velocities 16, 64 and 112; the Salamander
+benchmark on both engines (`Tools/benchmark_recordings.py`), and the
+Helsinki upright's on the owner's Mac, where its recordings are.
+
+**Found and changed.**
+- *The softest blows were not voiced.* 3.2.0 measured this and left it
+  ("one pull for each key voices its half-velocity sound"). From velocity
+  56 up a key stood 0.4 to 0.7 dB (rms) from the line through its
+  neighbours, at velocity 16 and under 1.1 to 1.5 dB, and
+  single keys 3.5 to 5.6 dB off (the parlor grand's G3, the baby grand's
+  F♯4, the concert grand's B3): a slow hammer leaves little but the
+  fundamental, which the board and each microphone pair answer in their
+  own way, and each key's one pull was measured at half velocity. Each
+  pair hears a different pattern (its softest blows correlate 0.3 to 0.7
+  with the close pair's), so it could not be put into the hammer's speed:
+  that would even one pair and not the next. `KeyVoicing.h` now holds the
+  softest blow's products too (`keySoft`), and a key's pull goes from its
+  voiced value to the softest blow's as the hammer slows, along the
+  logarithm of its speed, which the unevenness followed to 0.07 of itself
+  at the six velocities between. At velocities 1 to 16 the keys stand 0.4 to
+  0.6 dB (rms) from their neighbours now and no key further than 2.1 dB
+  (the upright; 1.3 to 1.9 on the grands). From velocity 64 up nothing moves, and
+  no velocity's mean level over the keys moves by more than 0.02 dB.
+- *What the measurement had to match.* A first table, one trim for each
+  pair, evened pairs alone and left mixes 3 to 6.5 dB off, since pairs add
+  as waves: the table holds the fifteen products, as the voiced blow's
+  does. And a top key in a null of the Tube read 4.8 dB over what it
+  plays: its softest blow leaves as much in the open strings beside it as
+  in its own, and the open strings take the close pair's pull whatever
+  pair is up, where the tool gave them the Tube's. `pullKey` takes the
+  open strings' pull apart now, and the softest blows are measured as the
+  voiced instrument plays them.
+
+**Measured and left.**
+- *Deep beats in single treble unisons.* Some fifteen of the 440 keys die
+  through a null of 20 to 29 dB in the aftersound (the upright's G♯5 and
+  the concert grand's A♯6, 28 dB), where a unison's slow modes and its
+  strings' sideways motions happen to cancel. By register the model's
+  median beat is the Salamander's (C5 to B5: 3 to 7 dB against 5 to 9; C6
+  to C7: 8 to 10 against 9 to 12), and the Salamander's deepest, 17.7 dB,
+  is one of some thirteen notes measured above C5, which does not tell its
+  tail from the model's. Two rules were tried and dropped: breaking a
+  symmetric trichord by 40 % where it is broken by 20 moved the nulls to
+  other keys, and unequal sideways amplitudes (1, 0.45, 0.25) took the
+  medians from the recording's. The beats are each key's own draw, as a
+  piano's are.
+- *The upright from velocity 40 to 56* stands 0.04 to 0.07 dB (rms)
+  further from its even line than in 3.2.0 (one key 1.9 dB off where the
+  furthest stood 1.4), the price of the line in the speed's logarithm
+  between two measured blows.
+- *The Studio Grand through all five pairs at once* holds one key (G♯5)
+  2.6 dB from the softest blows' even scale, so that check's window is
+  3 dB where the voiced blow's is 2; every pair alone stands within 1.6
+  and the other mixes within 2.0.
+- *Live and Distant alone*, room included: 1.1 to 1.8 dB (rms) from key
+  to key and single keys 4 to 6 dB at velocity 64, where Close, XY and the
+  Tube stand 0.4 to 0.9. Most of what those two pairs hear is the room,
+  which is not voiced (3.2.0, the same figures). No microphone model was
+  changed.
+
+**The preparations, asked during the pass** ("the range of parameters
+should be smooth and the amount of destruction should be slow over the
+whole range of the pots"; the owner's "piezo" was read as Plucked, there
+being no other mode). Measured on 30 keys of the concert grand, every
+third, at velocities 40, 80 and 120 over 22 steps of Amount and 13 of
+Position, against the unprepared note: the spectrum's distance (rms over
+semitone bands), the level, the bolted partial's pitch, clicks, anything
+before the onset. Nothing was unbounded or early in any render.
+
+- *Bolt.* The mass was `1.8 * Amount`: 11.8 dB of the pot's 15.9 dB of
+  distance by a twentieth of it, the partial 52 cents down there. Now
+  geometric over `boltDecades = 3`: 2.6 dB and 5 cents at a quarter, 7.3
+  and 32 at half, 14.5 and 168 at three quarters. Two and a half decades
+  moved more by the middle (3.4 dB at a quarter, 12.0 at half) but began
+  three times as heavy as 3.0.5's minimum depth, and the test that holds
+  Amount 0 to a subtle difference failed on it; three decades begin
+  exactly there. The distance grows fastest between a half and three
+  quarters, where the bolted strings' partials leave the measure's
+  semitone bands; the pitch itself moves by equal ratios. The rattle still
+  comes on in proportion.
+- *Plucked.* The blow crossed to the pluck over the first half of the pot
+  and the pull grew over the second; the mute, at full strength from the
+  start, took the blow, so the note fell 8 to 12 dB by 15 % and ended 8 dB
+  (velocity 80) to 16 dB (velocity 40) over the unprepared note. Now the
+  cosine and the sine of Amount over the whole pot, the mute by Amount's
+  sixth power (by the cube a treble blow was still 6 dB down at half), the
+  pull by the hammer's speed (`pluckNewtons = 3.8`; 2.7 set a whole pluck
+  level with the blow at a Position of 0.3 but left `Plucked Grand`, at
+  0.14, 6 dB under the other presets with its pairs at their most).
+  The treble still fell 8 dB at half Amount: both forces entered by one
+  shape, a mix of the hammer's and the plectrum's, and the hammer's
+  contact was solved on a string that yielded four times as much. The
+  contact keeps the hammer's own shape (`blowShape`), and each force is
+  weighed so that it enters as strongly as through its own shape. Weighed
+  by the fundamental alone the bass fell 3 dB more at half Amount; by all
+  partials alike the treble rose 5 dB there; a partial now counts by its
+  number's inverse and by `1/(1 + (f/2 kHz)^2)`. A second drive, each
+  force by its own shape, would need no weighing and was left: it is a
+  change to the unison's inner loop on the day of a release.
+- *Left.* Where the blow and the pluck are equally strong they add as
+  waves, some 5 ms apart, and single keys stand up to 6 dB under or over
+  (Known gaps). Letting the plectrum go when the string swings its way
+  would add them in phase for keys of one partial; it needs the string's
+  phase at a sample the contact does not hold once the hammer has left.
+
+**The pairs in a mix, asked during the pass** ("ensure the mics fit
+nicely together by phase, mic character and position, so they do not
+phase cancel or send duplicated signal"). Measured at velocity 64 on every
+key of the five pianos, each pair's own output and their sums: correlation
+between pairs, the phase between two pairs' partials by frequency, arrival
+times, left against right, the release tail, the partials' balance against
+Close. Found: no duplicates (−0.18 to +0.36), arrivals within 2 ms, the
+bass adding in every combination (the wiring by `MicSpec::side`), each
+pair its own width and room, the middle of the spectrum alike in all
+pairs, which is the voicing's doing and by design, and the pairs unlike
+under 100 Hz and above 6.4 kHz. And single treble keys cancelling between
+pairs, by 5 to 17 dB on the worst key of two pairs, which the mix's
+voicing levels.
+
+- *Changed.* That levelling pulled the room up with the key (the Studio
+  Grand's F♯6 10.0 dB over its neighbours with all five pairs up). The
+  voicing now holds the key's level with the room counted:
+  `(1 + room/individual) / (1 + room/heard)` on the pull's power, the room
+  being `roomOfDistant = 0.7` of what the distant pair hears, by each
+  pair's share of it. Measured, the room is 0.7 of the distant pair's
+  strings on the concert grand and 0.9 to 1.0 on the others in the median,
+  but 0.1 to 0.3 on a tenth of the keys and 2.3 to 4.7 on another: the
+  lower figure, since a key taken down too far is thin. Of the 19 keys it
+  moves by more than 1 dB on three pianos, 11 come nearer their
+  neighbours and 7 go further, by 1 to 2 dB; the gain is the one key.
+- *Left.* The cancelling itself. It is what spaced pairs do on a tone of
+  one partial, Invert moves it to other keys, and taking it out would mean
+  giving the pairs one phase above 500 Hz, which is the difference between
+  them. A table of the room per key would level what the one figure does
+  not; a room's answer to a held tone is its own from key to key.
+
+**Cleanup.** `KeyraLevels` takes its even scale and both measured
+velocities from the model, where it kept copies; a second array that
+always equalled the first, and a comment that said the pairs were measured
+with their room, are gone.
+
+**Not heard.** No verdict on 3.3.0's soft notes, its preparations or its
+mixes against 3.2.0's, and the
+ones owed on 3.2.0 and 3.1.0 stand. By the project's rule the candidate
+stands until the owner says otherwise.

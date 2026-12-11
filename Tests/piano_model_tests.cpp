@@ -1818,6 +1818,33 @@ int main(){
       check(solo.finite()&&repluck.finite()&&solo.db(0.,.4)>-45.&&afterRelease>-45.,"plucked mode rings cleanly and finite");
       check(atHold<beforeRing-3.&&afterRelease>atHold+3.,"plectrum pre-mutes ringing string strictly before release snap");
     }
+    // 3.3.0: both preparations come on over the whole of Amount. 3.2.0's bolt
+    // had most of its mass by a tenth of the pot, and its plucked note fell 8
+    // to 12 dB by a sixth of it and ended up to 16 dB over the blow.
+    {
+      using keyra::model::Preparation;
+      const auto prepared=[&](Preparation prep,float amount,int midi,float velocity){
+        Controls c=bare();c.preparation=prep;c.prepAmount=amount;c.prepPosition=.3f;
+        b.start(c);piano.holdDamper(keyOf(midi),true);piano.strike(keyOf(midi),velocity);b.run(1.0);return b.take;};
+      const auto boltCents=[&](float amount){
+        const Take bolted=prepared(Preparation::bolt,amount,60,.85f);
+        double best=200.,top=-400.;
+        for(double f=140.;f<=260.;f*=std::pow(2.,15./1200.)){const double t=bolted.tone(f,.2,.7);if(t>top){top=t;best=f;}}
+        return 1200.*std::log2(bolted.pitch(best,.2,.7,25.)/261.63);};
+      const double threeQuarters=boltCents(.75f),whole=boltCents(1.f);
+      std::cout<<"Bolt C4 lowered partial: "<<threeQuarters<<" cents at Amount 0.75, "<<whole<<" at 1\n";
+      check(whole<-400.&&threeQuarters<-60.&&threeQuarters>.5*whole,"the bolt's mass grows through the last quarter of Amount");
+      double deepest=0.,highest=0.;
+      for(const int midi:{36,60,84})for(const float velocity:{.35f,.7f}){
+        const double blow=prepared(Preparation::none,0.f,midi,velocity).db(0.,1.);
+        for(const float amount:{.125f,.25f,.375f,.5f,.625f,.75f,.875f,1.f}){
+          const double change=prepared(Preparation::plucked,amount,midi,velocity).db(0.,1.)-blow;
+          deepest=std::min(deepest,change);highest=std::max(highest,change);
+        }
+      }
+      std::cout<<"Plucked C2, C4, C6 over Amount against the blow: "<<deepest<<" to "<<highest<<" dB\n";
+      check(deepest>-8.&&highest<8.,"a note stays within 8 dB of its blow as Amount turns it into a pluck");
+    }
     // Commit 8.5: Block-size invariance for Bolt buzz & Plucked pre-mute, zero-amount identity, and Tack stress sweep.
     {
       using keyra::model::Preparation;
@@ -1849,7 +1876,7 @@ int main(){
           check(maxDiff(ref,renderAtBlock(prep,bs,dbl))<1e-5,
                 "prepared bolt and plucked modes are host-block-size invariant");
       }
-      // Hybrid Plucked (< 50% combines felt hammer and plectrum) must also stay block-size invariant.
+      // Hybrid Plucked (under 100 % combines felt hammer and plectrum) must also stay block-size invariant.
       for(const float amt:{0.f,.25f}){
         const auto renderPluckAt=[&](int blockSize){
           Controls c=bare();c.preparation=Preparation::plucked;c.prepAmount=amt;c.prepPosition=.14f;
@@ -2007,6 +2034,45 @@ int main(){
               isUpright?"upright C6/C7 settled close-mic level reflects smooth scaleTrimDb"
                        :"concert grand C6/C7 settled close-mic level reflects smooth scaleTrimDb");
       }
+    }
+
+    // The softest blow's voicing (KeyVoicing.h, keySoft): the key the concert
+    // grand's close pair pulls furthest at the softest blow, below the
+    // technician's trim, against the same blows with only the voiced blow's
+    // pull.
+    {
+      using namespace keyra::model;
+      const int body=static_cast<int>(Body::concertGrand);
+      double level[keyCount],curve[keyCount];
+      for(int k=0;k<keyCount;++k)
+        level[k]=10*std::log10(keyEven[body][k][micClose]/keyHeard[body][k][0]*keySoft[body][k][0]);
+      evenScale(level,curve);
+      int k=20;
+      for(int other=20;other<54;++other)if(std::abs(curve[other]-level[other])>std::abs(curve[k]-level[k]))k=other;
+      const double expected=curve[k]-level[k];
+      check(std::abs(expected)>1&&std::abs(expected)<softVoicingMostDb,"a concert grand key's softest blow lies over 1 dB off its neighbours' scale before its voicing");
+      Controls c=bare();c.mechanics=0.f;
+      const float voicedPull=static_cast<float>(std::sqrt(keyEven[body][k][micClose]/keyHeard[body][k][0]));
+      // The level from `from` s on, voiced, over the same with the voiced blow's pull alone, dB.
+      const auto voicedOver=[&](float first,float second,double from){
+        double db[2];
+        for(int take=0;take<2;++take){
+          b.start(c);piano.pullKey(k,take?voicedPull:-1.f);piano.holdDamper(k,true);piano.strike(k,first);
+          if(second>0){b.run(.1);piano.strike(k,second);}
+          b.run(.6);db[take]=b.take.db(from,b.now());
+          check(b.take.finite(),"the softest blow's voicing renders finite samples");
+        }
+        piano.pullKey(k,-1.f);
+        return db[0]-db[1];
+      };
+      check(std::abs(voicedOver(softVoicedVelocity,0,.02)-expected)<.2,"the softest blow takes its own voicing's pull");
+      check(std::abs(voicedOver(voicedVelocity,0,.02))<.02,"the voiced blow takes none of the softest blow's pull");
+      check(std::abs(voicedOver(1.f,0,.02))<.02,"a hard blow takes none of the softest blow's pull");
+      const double between=voicedOver(.12f,0,.02);
+      check(between*expected>0&&std::abs(between)<std::abs(expected)&&std::abs(between)>.25*std::abs(expected),
+            "between the two blows the softest blow's pull comes on in part");
+      check(std::abs(voicedOver(voicedVelocity,softVoicedVelocity,.12))<.02,"a softer blow leaves the pull of a harder one still ringing");
+      check(std::abs(voicedOver(softVoicedVelocity,voicedVelocity,.12))<.02,"a harder blow takes the key's pull over from a softer one");
     }
   }
   {

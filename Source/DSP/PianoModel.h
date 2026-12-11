@@ -100,6 +100,19 @@ struct Controls {
 
 // The technician's voicing trim at each end of the scale, in dB.
 double scaleTrimDb(int key,bool upright) noexcept;
+// The two blows the scale is voiced at (KeyraLevels, KeyVoicing.h): every
+// key's pull is measured at voicedVelocity, and what the softest blow, at
+// softVoicedVelocity, still lacks of an even scale comes on as the hammer
+// slows from the one to the other (PianoModel.cpp, softnessOf).
+constexpr float voicedVelocity=.5f,softVoicedVelocity=1/127.f;
+// The most the softest blow's voicing adds to or takes from a key's pull, a
+// guard for a pair or mix that hardly hears a key's fundamental.
+constexpr double softVoicingMostDb=10;
+// The even scale through `keyCount` keys' levels, dB in and out: the median
+// of five, then a line fitted about each key with weights falling off over
+// evenSpread keys. A scale is voiced onto it.
+constexpr double evenSpread=4;
+void evenScale(const double* level,double* curve) noexcept;
 
 // How much longer the room's decay time is at this Room than at 0.5:
 // phi^-2 = 0.382 at 0, phi^2 = 2.618 at 1 (PianoModel.cpp, roomScaleSpan).
@@ -174,6 +187,10 @@ public:
   // Measure the same new-strike transition as the voiced instrument, with
   // explicit first and settled pulls independent of the installed voicing.
   void pullKey(int key,float gain,float onsetRatio) noexcept;
+  // The same with the pull the open strings feel of the key given apart, as
+  // the voiced instrument keeps it apart (the close pair's, whatever pairs
+  // are up); negative, `gain`.
+  void pullKey(int key,float gain,float onsetRatio,float openStrings) noexcept;
   struct KeyReport {int strings,partials;double hertz,length,tension,inharmonicity,stretchCents,hammerMass;};
   KeyReport report(Body body,int key) const noexcept;
 private:

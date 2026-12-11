@@ -567,6 +567,21 @@ double softestSpeed(int key,bool upright) noexcept {
   return math::Hypot(upright?softestUpright:softestBlow,treble);
 }
 double dynamicsPower(double dynamics) noexcept {return .44+1.36*dynamics;}
+// A plectrum's pull at a tension of 700 N, for each m/s of the blow the
+// velocity would have given (startContact).
+constexpr double pluckNewtons=3.8;
+// Where a note's partials stop carrying its level as a blow goes over to a
+// pluck: a partial counts by its number's inverse, and half as much here.
+constexpr double pluckReachHertz=2000;
+// How far under its heaviest the bolt is at Amount 0, in decades (boltScale):
+// the minimum depth of an active preparation (minimumPrepAmount).
+constexpr double boltDecades=3;
+// The room's power in the distant pair against the strings', on a held mezzo
+// forte note: the Concert Grand's median through the keys, the other four
+// pianos' being 0.9 to 1.0. The lower, since a room answers single keys ten
+// times apart (a tenth of the keys under 0.1 to 0.3, a tenth over 2.3 to
+// 4.7), and a key taken down for more room than it has sounds thin (mixMics).
+constexpr double roomOfDistant=.7;
 double hammerSpeed(double velocity,double dynamics,double rise,double floor=softest) noexcept {
   const double u=(velocity+floor)/(1+floor),u2=u*u,u4=u2*u2;
   return 5.25*math::Pow(u,dynamicsPower(dynamics))*(1+rise*u4);
@@ -1705,6 +1720,7 @@ struct Voice : StringMotion {
   int point=0;float pointMix=0;
   float damper=0;            // 0 off the strings, 1 on them
   float appliedDamper=-1;
+  float softness=0;          // 1 at the softest blow, 0 from the voiced blow up (Impl::softnessOf)
   float glide=0,appliedGlide=0; // how far the swing's stretch raises the pitch, as a ratio less one
   float glidePerEnergy=0;
   float u[6]{};              // each plane's hold on the bridge
@@ -1764,7 +1780,7 @@ struct Contact {
   bool pluckMode=false,pluckActive=false,hammerActive=true;
   int pluckAge=0,pluckMuteEnd=0,pluckSamples[3]{},pluckMaxSamples=0;
   double pluckPeak[3]{};
-  float hammerWeight=1.f,pluckFeltWeight=0.f;
+  float hammerWeight=1.f,hammerForce=1.f,pluckFeltWeight=0.f;
   float pendingForce[3]{},pendingFHi=0.f;
 };
 struct BiquadCoeffs {
@@ -1896,6 +1912,10 @@ struct Piano::Impl {
   bool pedalKnown=false;     // setPedal() has said where the pedal stands since reset()
   // This strike's share of the hammer's play (strikeTiltSpread).
   double strikeTilt=0,strikeFelt=0;float strikeShape[maxK]{};
+  // Plucked, the hammer still meets the string by its own shape (blowShape),
+  // and each force keeps its fundamental's strength through the shape the two
+  // enter by (Piano::strike).
+  float blowShape[maxK]{};double blowEnters=1,pluckEnters=1;
   std::uint32_t lifts=0;     // dampers lifted since silence, which draws each whisper
   int bankPoint[keyCount]{};float bankMix[keyCount]{};
   double travel[points]{};   // the integral of the force on the bridge at each point
@@ -2037,6 +2057,7 @@ struct Piano::Impl {
   float standardVoicing[keyCount]{};  // the same at the default mix, for the open strings' drive
   float pull[keyCount];        // a tool's own pull in its place; negative, none
   float pullAttackChange[keyCount]{}; // explicit first pull less the tool's settled pull
+  float pullOpen[keyCount];    // with a tool's pull, its own for the open strings' drive; negative, the pull
 
   // The room: a feedback delay network (J.-M. Jot and A. Chaigne, "Digital
   // delay networks for designing artificial reverberators", AES 90th
@@ -2286,6 +2307,10 @@ struct Piano::Impl {
   // first missed block. Only clearing both receivers restores that history.
   bool sameBoard[micCount]{};
   float stemVoicing[micCount][keyCount]{};
+  // What the softest blow's voicing adds to a key's pull, less one, in the
+  // mix and in each pair alone (mixMics).
+  float softVoicing[keyCount]{},stemSoftVoicing[micCount][keyCount]{};
+  int softVoicedBody=-1;       // the piano stemSoftVoicing stands for
   struct AttackCalibration {float change,unshapedPower;};
   AttackCalibration attackVoicing[micCount][keyCount]{};
   float mixAttackChange[keyCount]{};
@@ -2712,10 +2737,17 @@ struct Piano::Impl {
   }
   double boltScale(int string,int partialNumber) const noexcept {
     if(controls.preparation!=Preparation::bolt)return 1.;
-    const double eff=static_cast<double>(effectivePrepAmount(controls.preparation,controls.prepAmount));
     const double xb0=clamp(static_cast<double>(controls.prepPosition),.08,.50);
     const double xb1=clamp(xb0+.015,.08,.50);
-    const double mu=1.8*eff;
+    // The bolt's mass against the string's, 2 m / (rho L): 1.8 at Amount 1,
+    // a bolt as heavy as the string between its ends, and each step of the
+    // pot multiplies it, over three decades (boltDecades). With the
+    // mass in proportion to Amount (3.2.0) a partial at the bolt fell 143
+    // cents in the pot's first tenth, and the note's spectrum stood 16 dB
+    // (rms over semitone bands) from the unprepared string's there, of the
+    // 20 it ever reaches: that distance grows by some 3 dB for each doubling
+    // of the mass from 0.01 to 0.3.
+    const double mu=1.8*math::Pow(10.,-boltDecades*(1.-clamp(static_cast<double>(controls.prepAmount),0.,1.)));
     const double muS=string==2?0.:(string<0?.65*mu:mu);
     if(muS<=0.)return 1.;
     const double xb=string==1?xb1:xb0;
@@ -3004,11 +3036,47 @@ struct Piano::Impl {
     }
     return *oldest;
   }
+  // The speed a key's hammer meets its strings at.
+  double blowSpeed(int index,double velocity,double dynamics) const noexcept {
+    const bool upright=table->design.upright;
+    // Above C5, contact-time sinc(f1*t_c) adds mild extra velocity sensitivity on
+    // top of hammer momentum m*v; smoothly lift the velocity floor and ease the
+    // dynamics exponent slightly in the upper register so every octave A0..C8
+    // shares a consistent ~20-24 dB dynamic span across all five bodies.
+    const double hiReg=cosineRamp((index-51.)/27.);
+    const double dynAboveHalf=cosineRamp((dynamics-.5)/.5);
+    const double floor=std::max(.005,softest-.016*dynAboveHalf*(1.-hiReg)+.062*hiReg);
+    const double dynEase=(upright?.14:.10)*hiReg*clamp(dynamics/.5,0.,1.);
+    const double lowMidReg=1.-cosineRamp((index-24.)/22.);
+    const double dynMid=clamp(dynamics/.5,0.,1.);
+    const double dynWide=(upright?.17:.25)*lowMidReg*dynMid;
+    const double dynExtra=(upright?.24:.32)*dynAboveHalf*(1.-.65*hiReg);
+    const double dynEff=std::max(0.,dynamics-dynEase+dynWide+dynExtra);
+    const double lawSpeed=hammerSpeed(velocity,dynEff,table->keys[index].topRise,floor)*math::Pow(.68,-1.36*(dynWide+dynExtra));
+    return math::Hypot(lawSpeed,softestSpeed(index,upright));
+  }
+  // How far a blow lies from the one the scale is voiced at toward the
+  // softest, 0 to 1. A key is voiced even at voicedVelocity; slower hammers
+  // leave less and less but the fundamental, which the board and each pair
+  // answer in their own way, so the softest blows came out less even: within
+  // 0.4 dB of the curve through their neighbours (rms) from velocity 56 up
+  // but 1.1 to 1.5 dB at velocity 16 and under, single keys 3.5 to 5.7 dB
+  // off (3.2.0: 88 keys by 17 velocities of each piano through Close).
+  // KeyVoicing.h's keySoft holds what each key lacks at the softest blow,
+  // and it comes on with this. Between the two measured blows that unevenness
+  // falls as a line in the hammer speed's logarithm, to 0.07 of it (the
+  // same takes: 0.81, 0.60, 0.42, 0.29 and 0.18 of velocity 16's at 24 to 56).
+  float softnessOf(int index,double velocity) const noexcept {
+    const double measured=Controls{}.dynamics;
+    const double voiced=blowSpeed(index,voicedVelocity,measured),slowest=blowSpeed(index,softVoicedVelocity,measured);
+    return static_cast<float>(clamp(math::Log(voiced/blowSpeed(index,velocity,controls.dynamics))/math::Log(voiced/slowest),0.,1.));
+  }
   void startContact(int index,float velocity,float soft,double late,double strength,std::uint32_t chance) noexcept {
     const KeyData& key=table->keys[index];
     Contact& c=claimContact(index);
     const Voice& v=voices[index];
     const double rate=sampleRate*substeps;
+    const float* meets=controls.preparation==Preparation::plucked?blowShape:strikeShape;
     const bool shapeStrike=pull[index]<0?hasAttack[index]:pullAttackChange[index]!=0;
     c.attackLeft=shapeStrike?attackFrames:0;
     if(c.attackLeft)c.attack={};
@@ -3043,8 +3111,8 @@ struct Piano::Impl {
     double metHi=0.;
     for(int k=0;k<c.partials;++k){
       const float cSub=v.subCosHi[k],sSub=v.subSinHi[k];
-      c.shape[k]=strikeShape[k];
-      c.drive[k]=static_cast<float>(static_cast<double>(strikeShape[k])*v.subDriveBase[k]);
+      c.shape[k]=meets[k];
+      c.drive[k]=static_cast<float>(static_cast<double>(meets[k])*v.subDriveBase[k]);
       const double term=static_cast<double>(c.shape[k])*sSub*c.drive[k];
       if(k<c.apart)c.giveLo+=term;
       else{
@@ -3079,21 +3147,7 @@ struct Piano::Impl {
     // An upright's soft pedal halves hammer run; a grand shifts onto ungrooved
     // side felt with slightly more lateral compliance (shank flex). Practice
     // felt adds inelastic impact absorption before the string.
-    // Above C5, contact-time sinc(f1*t_c) adds mild extra velocity sensitivity on
-    // top of hammer momentum m*v; smoothly lift the velocity floor and ease the
-    // dynamics exponent slightly in the upper register so every octave A0..C8
-    // shares a consistent ~20-24 dB dynamic span across all five bodies.
-    const double hiReg=cosineRamp((index-51.)/27.);
-    const double dynAboveHalf=cosineRamp((controls.dynamics-.5)/.5);
-    const double floor=std::max(.005,softest-.016*dynAboveHalf*(1.-hiReg)+.062*hiReg);
-    const double dynEase=(upright?.14:.10)*hiReg*clamp(controls.dynamics/.5,0.,1.);
-    const double lowMidReg=1.-cosineRamp((index-24.)/22.);
-    const double dynMid=clamp(controls.dynamics/.5,0.,1.);
-    const double dynWide=(upright?.17:.25)*lowMidReg*dynMid;
-    const double dynExtra=(upright?.24:.32)*dynAboveHalf*(1.-.65*hiReg);
-    const double dynEff=std::max(0.,static_cast<double>(controls.dynamics)-dynEase+dynWide+dynExtra);
-    const double lawSpeed=hammerSpeed(velocity,dynEff,key.topRise,floor)*math::Pow(.68,-1.36*(dynWide+dynExtra));
-    const double strikeSpeed=math::Hypot(lawSpeed,softestSpeed(index,upright));
+    const double strikeSpeed=blowSpeed(index,velocity,controls.dynamics);
     const double restrikeComp=static_cast<double>(pendingRestrikeComp[index]);
     c.velocity=strikeSpeed*(upright?math::Sqrt(1-.5*soft):(1-.18*soft))*(1-.15*controls.felt)*(1.-.05*restrikeComp);
     // Start just touching the closest string of the unison so no string begins embedded.
@@ -3120,24 +3174,38 @@ struct Piano::Impl {
       c.memory[j]=kInst*memScale*share;
     }
     c.pluckMode=false;c.pluckActive=false;c.hammerActive=true;
-    c.hammerWeight=1.f;c.pluckFeltWeight=0.f;
+    c.hammerWeight=c.hammerForce=1.f;c.pluckFeltWeight=0.f;
     c.pluckAge=c.pluckMuteEnd=c.pluckMaxSamples=0;
     for(int j=0;j<3;++j){c.pluckSamples[j]=0;c.pluckPeak[j]=0.;}
     if(controls.preparation==Preparation::plucked){
+      // Amount turns the blow into the pluck at equal power over the whole
+      // pot: the hammer's force by the cosine, the plectrum's by the sine.
+      // (3.2.0 crossed them over the first half, where the note first fell
+      // 8 to 12 dB as the mute took the blow, and only raised the pluck's
+      // force over the second.) What already rings is stopped by Amount's
+      // sixth power: the mute falls on the blow it shares the string with, and
+      // by the cube it took a treble blow 6 dB down at half Amount.
       const double eff=static_cast<double>(effectivePrepAmount(controls.preparation,controls.prepAmount));
-      const double blend=clamp(eff/.5,0.,1.);
-      c.pluckMode=true;c.pluckActive=true;c.hammerActive=blend<1.;
-      c.hammerWeight=static_cast<float>(1.-blend);
-      c.pluckFeltWeight=static_cast<float>(blend);
+      const double plucked=math::Sin(.5*pi*eff),struck=eff<1.?math::Cos(.5*pi*eff):0.;
+      c.pluckMode=true;c.pluckActive=true;c.hammerActive=eff<1.;
+      c.hammerWeight=static_cast<float>(struck);
+      c.hammerForce=static_cast<float>(struck*blowEnters);
+      c.pluckFeltWeight=static_cast<float>(plucked);
       const double vNorm=clamp(static_cast<double>(velocity),0.,1.);
       const double tMute=mix(.0035,.0022,vNorm),tPull=mix(.0045,.0018,vNorm);
       c.pluckMuteEnd=std::max(1,static_cast<int>(math::Lround(tMute*sampleRate)));
       voices[index].pluckMuteLeft=c.pluckMuteEnd;
-      voices[index].pluckMuteGain=blend>=1.?pluckMuteGain:static_cast<float>(math::Exp(-2400.*blend/sampleRate));
-      const double pluckScale=eff<.5?(eff/.5)*.675:mix(.35,1.,eff);
-      const double fBase=32.*clamp(key.tension/700.,.5,2.)*mix(.12,1.,math::Pow(vNorm,1.3))*pluckScale;
+      voices[index].pluckMuteGain=eff>=1.?pluckMuteGain:static_cast<float>(math::Exp(-2400.*math::Pow(eff,6.)/sampleRate));
+      // The plectrum pulls in proportion to the speed the hammer would have
+      // had, so a pluck follows the velocity as a blow does.
+      const double fBase=pluckNewtons*clamp(key.tension/700.,.5,2.)*blowSpeed(index,velocity,controls.dynamics)*plucked*pluckEnters;
+      // The plectrum leaves a unison's strings one after another, within a
+      // twelfth of their period: at a fixed 0.4 ms either way the strings of
+      // a treble key left it up to a whole period apart, and neighbouring
+      // keys stood 4 to 7 dB apart by how their three strings then added.
+      const double apartSeconds=std::min(.0004,1./(12.*key.hertz));
       for(int j=0;j<c.strings;++j){
-        const double stagger=c.strings>1?(.0004*(2.*j/(c.strings-1)-1)):0.;
+        const double stagger=c.strings>1?(apartSeconds*(2.*j/(c.strings-1)-1)):0.;
         const double share=std::max(1e-4,stringShare(key,c.strings,soft,j));
         c.pluckSamples[j]=c.pluckMuteEnd+std::max(2,static_cast<int>(math::Lround((tPull+stagger)*sampleRate)));
         c.pluckMaxSamples=std::max(c.pluckMaxSamples,c.pluckSamples[j]);
@@ -3183,32 +3251,21 @@ struct Piano::Impl {
       const double softScale=math::Pow(10.,.65*controls.hammer-mix(1.2,4.0,topW)*controls.felt-(upright?0:.35*soft));
       const double compassScale=(.25+.75*clamp((index-8)/40.,0.,1.))*clamp((index-2)/6.,0.,1.);
       const double rateNorm=math::Sqrt(sampleRate/48000.);
-      if(c.pluckMode&&!c.hammerActive){
-        fb.bpLo=filters::Design(Shape::BandPass,2500.,1.5,0.,sampleRate);
-        fb.bpHi=filters::Design(Shape::BandPass,mix(4200.,6000.,u),1.5,0.,sampleRate);
-        fb.loGain=static_cast<float>(.75*rateNorm);
-        fb.hiGain=static_cast<float>(.90*rateNorm);
-        fb.rimScale=0.f;fb.airScale=0.f;
-        fb.pluckRimScale=5.0e-5f;fb.pluckAirScale=2.6e-4f;
-        fb.envDecay=static_cast<float>(math::Exp(-1./(.0025*sampleRate)));
-      }else{
-        const double topVelHi=mix(1.,.002+.998*vNorm*vNorm*vNorm,topW);
-        const double fcLo=mix(mix(1200.,2400.,u),mix(2800.,3800.,topU),topW);
-        const double fcHi=mix(mix(2800.,4600.,u),mix(5000.,6800.,topU),topW);
-        fb.bpLo=filters::Design(Shape::BandPass,std::min(.44*sampleRate,fcLo),mix(1.3,1.2,topW),0.,sampleRate);
-        fb.bpHi=filters::Design(Shape::BandPass,std::min(.44*sampleRate,fcHi),mix(1.2,1.5,topW),0.,sampleRate);
-        // Scale pp felt-on-wire burst with vNorm^2 below topW to avoid soft-chord attack puff.
-        fb.loGain=static_cast<float>(mix(.22+.78*vNorm*vNorm,.55*topVel,topW)*softScale*compassScale*rateNorm);
-        fb.hiGain=static_cast<float>(mix(.55*(.08+.72*vNorm*vNorm),.65*topVelHi,topW)*softScale*compassScale*rateNorm);
-        fb.rimScale=static_cast<float>(mix(4.5e-5,7.5e-5,topW));
-        fb.airScale=static_cast<float>(mix(9.0e-5,4.8e-4,topW));
-        fb.envDecay=static_cast<float>(math::Exp(-1./(mix(.003,.0042,topW)*sampleRate)));
-        if(c.pluckMode&&c.hammerActive){
-          fb.rimScale*=c.hammerWeight;fb.airScale*=c.hammerWeight;
-          fb.pluckRimScale=5.0e-5f*c.pluckFeltWeight;
-          fb.pluckAirScale=2.6e-4f*c.pluckFeltWeight;
-        }
-      }
+      // The blow's burst goes over to the plectrum's tick with Amount
+      // (c.pluckFeltWeight, 0 unprepared), so the pot's last step is no jump.
+      const double tick=c.pluckFeltWeight;
+      const double topVelHi=mix(1.,.002+.998*vNorm*vNorm*vNorm,topW);
+      const double fcLo=mix(mix(mix(1200.,2400.,u),mix(2800.,3800.,topU),topW),2500.,tick);
+      const double fcHi=mix(mix(mix(2800.,4600.,u),mix(5000.,6800.,topU),topW),mix(4200.,6000.,u),tick);
+      fb.bpLo=filters::Design(Shape::BandPass,std::min(.44*sampleRate,fcLo),mix(mix(1.3,1.2,topW),1.5,tick),0.,sampleRate);
+      fb.bpHi=filters::Design(Shape::BandPass,std::min(.44*sampleRate,fcHi),mix(mix(1.2,1.5,topW),1.5,tick),0.,sampleRate);
+      // Scale pp felt-on-wire burst with vNorm^2 below topW to avoid soft-chord attack puff.
+      fb.loGain=static_cast<float>(mix(mix(.22+.78*vNorm*vNorm,.55*topVel,topW)*softScale*compassScale,.75,tick)*rateNorm);
+      fb.hiGain=static_cast<float>(mix(mix(.55*(.08+.72*vNorm*vNorm),.65*topVelHi,topW)*softScale*compassScale,.90,tick)*rateNorm);
+      fb.rimScale=static_cast<float>(mix(4.5e-5,7.5e-5,topW)*c.hammerWeight);
+      fb.airScale=static_cast<float>(mix(9.0e-5,4.8e-4,topW)*c.hammerWeight);
+      fb.pluckRimScale=static_cast<float>(5.0e-5*tick);fb.pluckAirScale=static_cast<float>(2.6e-4*tick);
+      fb.envDecay=static_cast<float>(math::Exp(-1./(mix(mix(.003,.0042,topW),.0025,tick)*sampleRate)));
       std::uint32_t seed=chance^(static_cast<std::uint32_t>(index+1)*2654435761u);
       if(!seed)seed=0x9e3779b9u;
       fb.rng=math::Random(seed);
@@ -3508,7 +3565,7 @@ struct Piano::Impl {
       }
       float sumAvg=0;
       for(int j=0;j<sCount;++j){
-        const float avg=static_cast<float>(total[j]*invSubsteps)*c.hammerWeight;
+        const float avg=static_cast<float>(total[j]*invSubsteps)*c.hammerForce;
         v.force[j][s]+=avg;
         if(c.attackLeft)c.attackForce[j][s]+=avg;
         sumAvg+=avg;
@@ -5022,22 +5079,39 @@ struct Piano::Impl {
     // alone do not.
     static_assert(std::size(keyHeard)==bodyCount,"KeyVoicing.h must cover all bodies");
     static_assert(std::size(keyEven)==bodyCount,"KeyVoicing.h keyEven must cover all bodies");
+    static_assert(std::size(keySoft)==bodyCount,"KeyVoicing.h keySoft must cover all bodies");
     const int body=static_cast<int>(controls.body);
     // A key's pull for pairs at `level`, each signed as it is wired, so only
     // Invert signs it (KeyVoicing.h measures the microphones dry without the
     // room so voicing stays consistent across all Room sizes).
     double level[micCount];
     for(int a=0;a<micCount;++a)level[a]=levelGoal[a]*t.mic[a].side;
+    // The softest blows: with the pulls above, what each pair alone and the
+    // mix hear of them, in dB, and from it what brings each key onto the
+    // even scale through its neighbours (softnessOf). It moves no level over
+    // the keys, only a key against its neighbours.
+    double softLevel[micCount+1][keyCount];
+    const auto decibels=[](double power){return 10*math::Log10(std::max(power,1e-30));};
+    // The room this mix hears against what the distant pair alone hears of
+    // the strings, the room being fed what that pair hears (roomOfDistant).
+    double roomUp=0;
+    if(roomShare[micDistant]>0)
+      for(int a=0;a<micCount;++a){const double share=level[a]*roomShare[a]/roomShare[micDistant];roomUp+=share*share;}
+    roomUp*=roomOfDistant;
     for(int i=0;i<keyCount;++i){
       const float trim=static_cast<float>(math::Pow(10.,scaleTrimDb(i,t.design.upright)/20));
       const float* heard=keyHeard[body][i];
-      double got=0,even=0,individualPower=0,attackPowerChange=0,unshapedPower=0;
+      const float* softHeard=keySoft[body][i];
+      double got=0,even=0,individualPower=0,attackPowerChange=0,unshapedPower=0,gotSoft=0,individualSoft=0,distantHeard=0;
       for(int a=0;a<micCount;++a){
         // The diagonal is this microphone heard alone. Read it before
         // accumulating cross-products for the main mix.
         const double target=keyEven[body][i][a],measured=*heard;
+        if(a==micDistant)distantHeard=measured;
         const float solo=static_cast<float>(math::Sqrt(target/measured));
         stemVoicing[a][i]=solo*trim;
+        softLevel[a][i]=decibels(target/measured**softHeard);
+        individualSoft+=level[a]*level[a]**softHeard;
         const auto& attack=attackVoicing[a][i];
         const double unshaped=attack.unshapedPower>0?attack.unshapedPower:measured;
         // The physical sympathetic strings keep their original close reference
@@ -5049,7 +5123,10 @@ struct Piano::Impl {
         const double contribution=level[a]*level[a]*unshaped;
         unshapedPower+=contribution;
         attackPowerChange+=contribution*attack.change;
-        for(int b=a;b<micCount;++b)got+=(a==b?1:2)*level[a]*level[b]**heard++;
+        for(int b=a;b<micCount;++b){
+          got+=(a==b?1:2)*level[a]*level[b]**heard++;
+          gotSoft+=(a==b?1:2)*level[a]*level[b]**softHeard++;
+        }
       }
       // Guard against deep phase cancellation between faders (up to 20 dB,
       // covering genuine dry multi-mic cancellations like Studio Grand MIDI 94).
@@ -5058,11 +5135,29 @@ struct Piano::Impl {
       constexpr double limitPower=10.*10.;
       const double low=std::min(even/limitPower,individualPower);
       const double high=std::max(even*limitPower,individualPower);
-      voicing[i]=even>0?static_cast<float>(math::Sqrt(even/clamp(got,low,high)))*trim:trim;
+      // Where the pairs cancel each other on a key, the room they share does
+      // not, and pulling the key up by all that was cancelled brought its
+      // room up with it: by 2.5 to 3.3 dB on the worst key of four pianos
+      // with all five pairs up, by 8.4 dB on the Studio Grand's F#6. The key
+      // comes as loud as its neighbours with the room counted, and exactly
+      // as before where nothing cancels: a pair alone, and without the room.
+      const double held=clamp(got,low,high),room=roomUp*distantHeard;
+      const double withRoom=room>0?(1+room/individualPower)/(1+room/held):1;
+      voicing[i]=even>0?static_cast<float>(math::Sqrt(even/held*withRoom))*trim:trim;
+      softLevel[micCount][i]=decibels(even/clamp(got,low,high)*std::max(gotSoft,individualSoft/limitPower));
       // Weight each receiver by the power it contributes. A quiet solo
       // with a deep null must not attenuate louder microphones in a blend.
       mixAttackChange[i]=unshapedPower>0?static_cast<float>(attackPowerChange/unshapedPower):0;
     }
+    // A pair alone hears the same whatever the mix: only a new piano moves it.
+    for(int a=body==softVoicedBody?micCount:0;a<=micCount;++a){
+      double curve[keyCount];
+      evenScale(softLevel[a],curve);
+      float* voiced=a<micCount?stemSoftVoicing[a]:softVoicing;
+      for(int i=0;i<keyCount;++i)
+        voiced[i]=static_cast<float>(math::Pow(10.,clamp(curve[i]-softLevel[a][i],-softVoicingMostDb,softVoicingMostDb)/20)-1);
+    }
+    softVoicedBody=body;
     // What sounds glides to the new mix; silence takes it at once.
     updateDiffuserWeights(quiet);
     earlyCacheDirty=true;
@@ -5818,10 +5913,10 @@ struct Piano::Impl {
         continue;
       }
       const float hfMix=trebleBridgeMix(i,v.pointMix);
-      const float pulled=pull[i]<0?voicing[i]:pull[i],b=hfMix*pulled,a=pulled-b;
+      const float pulled=pull[i]<0?voicing[i]*(1+v.softness*softVoicing[i]):pull[i],b=hfMix*pulled,a=pulled-b;
       for(int j=0;j<stemCount;++j){
         const int mic=activeStems[j];
-        const float fixed=pull[i]<0?stemVoicing[mic][i]:pull[i];
+        const float fixed=pull[i]<0?stemVoicing[mic][i]*(1+v.softness*stemSoftVoicing[mic][i]):pull[i];
         if(!stemDiverged[mic]&&fixed==pulled)continue;
         if(!stemDiverged[mic]){
           math::MemCopy(stemStruck[mic],struck,sizeof(struck));
@@ -5832,7 +5927,7 @@ struct Piano::Impl {
         for(int s=0;s<frames;++s){force[v.point][s]+=low*each[s];force[v.point+1][s]+=high*each[s];}
       }
       for(int s=0;s<frames;++s){struck[v.point][s]+=a*each[s];struck[v.point+1][s]+=b*each[s];}
-      const float standing=pull[i]<0?standardVoicing[i]:pull[i],bs=v.pointMix*standing,as=standing-bs;
+      const float standing=pull[i]<0?standardVoicing[i]:pullOpen[i]<0?pull[i]:pullOpen[i],bs=v.pointMix*standing,as=standing-bs;
       const double give=bridgeGive(v.pointMix);
       const double crossed=crossGive(v.point,v.pointMix),plate=give-crossed*crossOut,lows=crossed*crossIn;
       const double invSr=1./sampleRate,standScale=standing*invSr;
@@ -5868,9 +5963,9 @@ struct Piano::Impl {
         const float high=hfMix*change,low=change-high;
         for(int s=0;s<count;++s){force[v.point][s]+=low*each[s];force[v.point+1][s]+=high*each[s];}
       };
-      const float mixChange=measured?pullAttackChange[c.key]:voicing[c.key]*mixAttackChange[c.key];
+      const float mixChange=measured?pullAttackChange[c.key]:voicing[c.key]*(1+v.softness*softVoicing[c.key])*mixAttackChange[c.key];
       for(int j=0;j<stemCount;++j){const int mic=activeStems[j];
-        const float stemChange=measured?pullAttackChange[c.key]:stemVoicing[mic][c.key]*attackVoicing[mic][c.key].change;
+        const float stemChange=measured?pullAttackChange[c.key]:stemVoicing[mic][c.key]*(1+v.softness*stemSoftVoicing[mic][c.key])*attackVoicing[mic][c.key].change;
         if(!stemDiverged[mic]&&stemChange==mixChange)continue;
         if(!stemDiverged[mic]){
           math::MemCopy(stemStruck[mic],struck,sizeof(struck));
@@ -8617,6 +8712,26 @@ struct Piano::Impl {
 // - Treble trim (-1.4 dB cosine-ramped over D#5..B6 on grands, -1.2 dB over
 //   F6..G7 on upright) eliminates Upright's 3-semitone C7..D#7 cliff and keeps
 //   C6-C8 tonal H1 balanced against both Salamander/Helsinki and capo knock.
+void evenScale(const double* level,double* curve) noexcept {
+  double weight[keyCount],calm[keyCount];
+  for(int x=0;x<keyCount;++x)weight[x]=math::Exp(-x*x/(2*evenSpread*evenSpread));
+  for(int k=0;k<keyCount;++k){
+    double five[5];int count=0;
+    for(int j=std::max(0,k-2);j<=std::min(keyCount-1,k+2);++j)five[count++]=level[j];
+    std::sort(five,five+count);
+    calm[k]=count%2?five[count/2]:.5*(five[count/2-1]+five[count/2]);
+  }
+  // Six spreads out a key weighs 1.5e-8 of the key itself.
+  const int reach=static_cast<int>(6*evenSpread);
+  for(int k=0;k<keyCount;++k){
+    double s=0,sx=0,sxx=0,sy=0,sxy=0;
+    for(int j=std::max(0,k-reach);j<=std::min(keyCount-1,k+reach);++j){
+      const double x=j-k,w=weight[j<k?k-j:j-k],y=calm[j];
+      s+=w;sx+=w*x;sxx+=w*x*x;sy+=w*y;sxy+=w*x*y;
+    }
+    curve[k]=(sxx*sy-sx*sxy)/(s*sxx-sx*sx);
+  }
+}
 double scaleTrimDb(int key,bool upright) noexcept {
   const double bass=2.5*cosineRamp((18.-key)/14.);
   if(upright)return bass-1.2*cosineRamp((key-68.)/14.);
@@ -8652,7 +8767,7 @@ float touched(float velocity,float decibels,float dynamics) noexcept {
   return static_cast<float>((velocity+softest)*math::Pow(10.,decibels/(20*dynamicsPower(dynamics)))-softest);
 }
 
-Piano::Piano():impl(new Impl){static_assert(alignof(Impl)<=8,"Piano::Impl must not require >8-byte heap alignment (phdsp64)");for(float& gain:impl->pull)gain=-1;for(int& in:impl->catchIn)in=-1;prepare(48000);}
+Piano::Piano():impl(new Impl){static_assert(alignof(Impl)<=8,"Piano::Impl must not require >8-byte heap alignment (phdsp64)");for(float& gain:impl->pull)gain=-1;for(float& gain:impl->pullOpen)gain=-1;for(int& in:impl->catchIn)in=-1;prepare(48000);}
 Piano::~Piano()=default;
 void Piano::prepare(double sampleRate){
   auto& p=*impl;
@@ -8839,6 +8954,10 @@ void Piano::strike(int key,float velocity,float soft,std::uint32_t chance) noexc
     v.bloomLp=v.bloomBandLp=v.bloomHpState=0;v.bloomEnv=0;
     v.boltEnv=v.boltX1=v.boltX2=v.boltY1=v.boltY2=0;v.pluckMuteLeft=0;v.pluckMuteGain=1.f;v.strikeVel=0.f;
   }
+  // A harder blow still ringing keeps its voicing: a softer one's would
+  // move what already sounds, and is not heard under it.
+  const float softness=p.softnessOf(key,clampf(velocity,0,1));
+  v.softness=v.active?std::min(v.softness,softness):softness;
   // What still rings keeps ringing; the blow adds to it.
   // The key's modes, losses and bridge pull are constant until its scale
   // or pitch changes. The hammer and the current damper always start anew.
@@ -8879,8 +8998,15 @@ void Piano::strike(int key,float velocity,float soft,std::uint32_t chance) noexc
     }
   }
   if(p.controls.preparation==Preparation::plucked){
+    // The blow's and the pluck's forces enter by one shape, which goes from
+    // the hammer's to the plectrum's as the pluck's share of the power.
     const double eff=static_cast<double>(effectivePrepAmount(p.controls.preparation,p.controls.prepAmount));
-    const double blend=clamp(eff/.5,0.,1.);
+    const double blend=eff>=1.?1.:math::Sin(.5*pi*eff)*math::Sin(.5*pi*eff);
+    // The hammer meets the string where it always does: through the shared
+    // shape a treble hammer found the string four times as yielding, stayed
+    // on it and left the note 8 dB down at half Amount.
+    std::copy_n(p.strikeShape,v.partials,p.blowShape);
+    double blowSum=0,pluckSum=0,sharedSum=0;
     const double xp=clamp(static_cast<double>(p.controls.prepPosition)+shift/made.length,.05,.50);
     const double dA=pi*xp,dB=pi*.0012/(2*made.length);
     const double ca=math::Cos(dA),sa=math::Sin(dA),cb=math::Cos(dB),sb=math::Sin(dB);
@@ -8890,9 +9016,17 @@ void Piano::strike(int key,float velocity,float soft,std::uint32_t chance) noexc
       const double nSinB=sinB*cb+cosB*sb,nCosB=cosB*cb-sinB*sb;
       sinA=nSinA;cosA=nCosA;sinB=nSinB;cosB=nCosB;
       if(made.shape[n-1]==0.f){p.strikeShape[n-1]=0.f;continue;}
-      const double sPluck=sinA*sinB/(n*dB);
-      p.strikeShape[n-1]=blend>=1.?static_cast<float>(sPluck):static_cast<float>(mix(static_cast<double>(p.strikeShape[n-1]),sPluck,blend));
+      const double sPluck=sinA*sinB/(n*dB),sBlow=p.strikeShape[n-1];
+      p.strikeShape[n-1]=blend>=1.?static_cast<float>(sPluck):static_cast<float>(mix(sBlow,sPluck,blend));
+      const double sShared=p.strikeShape[n-1];
+      const double reach=n*made.hertz/pluckReachHertz,counted=1/(n*(1+reach*reach));
+      blowSum+=counted*sBlow*sBlow;pluckSum+=counted*sPluck*sPluck;sharedSum+=counted*sShared*sShared;
     }
+    // Each force enters as strongly as through its own shape, over the
+    // partials that carry a note (pluckReachHertz): by the fundamental alone
+    // a bass blow, which sounds by its upper partials, fell 3 dB more at half
+    // Amount, and by all partials alike a treble one rose 5 dB there.
+    p.blowEnters=sharedSum>0?math::Sqrt(blowSum/sharedSum):1.;p.pluckEnters=sharedSum>0?math::Sqrt(pluckSum/sharedSum):1.;
   }
   p.setDrive(v,key,clampf(soft,0,1));
   p.startContact(key,clampf(velocity,0,1),clampf(soft,0,1),late,strength,chance);
@@ -9144,10 +9278,12 @@ void Piano::knockCase(int key,float newtonSeconds,bool pedalHeave) noexcept {
   p.wake();
 }
 void Piano::pullKey(int key,float gain) noexcept {pullKey(key,gain,1);}
-void Piano::pullKey(int key,float gain,float onsetRatio) noexcept {
+void Piano::pullKey(int key,float gain,float onsetRatio) noexcept {pullKey(key,gain,onsetRatio,-1);}
+void Piano::pullKey(int key,float gain,float onsetRatio,float openStrings) noexcept {
   if(key<0||key>=keyCount)return;
   impl->pull[key]=gain;
   impl->pullAttackChange[key]=gain>=0?gain*(onsetRatio-1):0;
+  impl->pullOpen[key]=openStrings;
 }
 Piano::KeyReport Piano::report(Body body,int key) const noexcept {
   const int b=static_cast<int>(body);

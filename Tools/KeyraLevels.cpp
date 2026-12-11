@@ -44,7 +44,7 @@
 // pairs' signals says how they add in a mix, where pairs meet as waves. The
 // even scale of a pair is the curve through its keys' levels: the median of
 // five, then a line fitted about each key with weights falling off over
-// keySpread keys. --write-keys writes KeyVoicing.h: each key's levels and
+// evenSpread keys (PianoModel.cpp, evenScale). --write-keys writes KeyVoicing.h: each key's levels and
 // products against the close pair's even scale, and each pair's even scale
 // against it, from which the model's mix pulls each key onto the even scale
 // of the pairs that are up. Each pair's scale keeps its own course through
@@ -59,6 +59,17 @@
 // furthest key is 1.1 dB off, the concert grand's C8 through the close pair,
 // where the knock is a good part of a key's sound; the others lie within
 // 1.0 dB. A stale table leaves keys 3 dB and more off.
+// The softest blows. A slow hammer leaves little but the fundamental, and a
+// key voiced even at keyVelocity is not even there: 3.2.0's softest blows lay
+// 1.1 to 1.5 dB (rms) off the curve through their neighbours through Close,
+// single keys 3.5 to 5.7 dB, where its blows from velocity 56 up lay 0.4 dB
+// off. So each pair's keys are measured again at softVelocity, strings alone
+// and dry as above: keySoft holds their levels and products as keyHeard
+// does, and with the pulls above the model finds the even scale through
+// what its mix hears of the softest blows and a second pull that brings
+// each key onto it as the hammer slows (PianoModel.cpp, mixMics and
+// softnessOf). It moves no level over the keys, only a key against its
+// neighbours. --check plays the softest blows too, voiced, strings alone.
 // A sustained pickup null can need a large pull even though the first arrival
 // is already strong. Measure the part of the blow before the settled window
 // separately, and use the smaller pull there only when the settled gain
@@ -165,11 +176,17 @@ void parallel(std::size_t count,int jobs,const std::function<void(std::size_t)>&
   for(auto& thread:threads)thread.join();
 }
 
-constexpr double keySeconds=1,keySkipSeconds=.02,keyWindowDb=2,keySpread=4;
+constexpr double keySeconds=1,keySkipSeconds=.02,keyWindowDb=2;
+// The softest blows' window. With the table fresh (3.3.0) every pair alone
+// has its furthest key within 1.6 dB and the mixes theirs within 2.0, but
+// for the Studio grand's G#5 through all five pairs, 2.6 dB over: a mix's
+// softest blows are put together from its pairs', each measured with its own
+// pull and first arrival. Without the table single keys lie 3 to 9 dB off.
+constexpr double softWindowDb=3;
 // A boosted first arrival more than twice its neighbourhood's pressure is
 // an outlier. Its two measured components are summed with their signs.
 constexpr double attackOutlierDb=6;
-constexpr float keyVelocity=.5f;
+constexpr float keyVelocity=keyra::model::voicedVelocity,softVelocity=keyra::model::softVoicedVelocity;
 constexpr int keys=keyra::model::keyCount,pairs=keyra::model::micCount,bodies=keyra::model::bodyCount;
 const char* const pairNames[pairs]{"close","xy","live","distant","tube"};
 constexpr float keyMixes[][pairs]{{1,0,0,0,0},{0,1,0,0,0},{0,0,1,0,0},{0,0,0,1,0},{0,0,0,0,1},{.7f,.7f,.3f,0,0},{.4f,.4f,.7f,.4f,0},{.5f,.4f,.4f,.3f,.5f}};
@@ -178,14 +195,14 @@ using KeyLevels=std::array<double,keys>;
 // A key alone through a mix of the pairs, left then right; `pull` as
 // Piano::pullKey takes it, and the room as the controls give it unless `dry`.
 std::vector<float> keySound(keyra::model::Piano& piano,int body,const float* mix,int key,float pull,bool dry=false,
-                            std::vector<float>* firstArrival=nullptr,float onsetRatio=1){
+                            std::vector<float>* firstArrival=nullptr,float onsetRatio=1,float velocity=keyVelocity,float open=-1){
   keyra::model::Controls controls;controls.body=static_cast<keyra::model::Body>(body);
   std::copy(mix,mix+pairs,controls.mic);
   if(dry)controls.roomHeard=false;
   const int skip=static_cast<int>(keySkipSeconds*rate),frames=skip+static_cast<int>(keySeconds*rate);
   std::vector<float> left(static_cast<std::size_t>(frames)),right(left.size());
-  piano.reset();piano.setControls(controls);piano.pullKey(key,pull,onsetRatio);
-  piano.holdDamper(key,true);piano.strike(key,keyVelocity);
+  piano.reset();piano.setControls(controls);piano.pullKey(key,pull,onsetRatio,open);
+  piano.holdDamper(key,true);piano.strike(key,velocity);
   for(int done=0;done<frames;done+=block)piano.process(left.data()+done,right.data()+done,std::min(block,frames-done));
   piano.pullKey(key,-1);
   if(firstArrival){
@@ -203,20 +220,8 @@ double meanProduct(const std::vector<float>& a,const std::vector<float>& b){
 }
 double decibels(double power){return 10*std::log10(std::max(power,1e-30));}
 KeyLevels evenScale(const KeyLevels& level){
-  KeyLevels calm{},curve{};
-  for(int k=0;k<keys;++k){
-    std::vector<double> near;
-    for(int j=std::max(0,k-2);j<=std::min(keys-1,k+2);++j)near.push_back(level[static_cast<std::size_t>(j)]);
-    calm[static_cast<std::size_t>(k)]=median(near);
-  }
-  for(int k=0;k<keys;++k){
-    double s=0,sx=0,sxx=0,sy=0,sxy=0;
-    for(int j=0;j<keys;++j){
-      const double x=j-k,w=std::exp(-x*x/(2*keySpread*keySpread)),y=calm[static_cast<std::size_t>(j)];
-      s+=w;sx+=w*x;sxx+=w*x*x;sy+=w*y;sxy+=w*x*y;
-    }
-    curve[static_cast<std::size_t>(k)]=(sxx*sy-sx*sxy)/(s*sxx-sx*sx);
-  }
+  KeyLevels curve{};
+  keyra::model::evenScale(level.data(),curve.data());
   return curve;
 }
 // How far the furthest key is off the curve through the keys, and the mean
@@ -239,9 +244,18 @@ constexpr int products=pairs*(pairs+1)/2;
 struct Voicing {
   std::array<std::array<double,products>,keys> heard{};
   std::array<std::array<double,pairs>,keys> even{};
+  std::array<std::array<double,products>,keys> soft{};
   std::array<KeyLevels,pairs> attackRatio{},unshapedPower{};
-  Evenness unvoiced[pairs];
+  Evenness unvoiced[pairs],softUnvoiced[pairs];
 };
+// A key's strings alone through one of keyMixes, dry: its sound less what the blow
+// knocks out of the frame.
+std::vector<float> stringsAlone(keyra::model::Piano& piano,int body,int mix,int key,float pull,float velocity,float onsetRatio=1,float open=-1){
+  auto sound=keySound(piano,body,keyMixes[mix],key,pull,true,nullptr,onsetRatio,velocity,open);
+  const auto knock=keySound(piano,body,keyMixes[mix],key,0,true,nullptr,1,velocity);
+  for(std::size_t i=0;i<knock.size();++i)sound[i]-=knock[i];
+  return sound;
+}
 // An arrival reaches the body and room during the 20 ms excluded from
 // the held measurement, then continues to ring inside that measurement.
 // Keep the chosen initial pull, and solve the actual held-window energy
@@ -307,23 +321,18 @@ struct FirstArrival {
 Voicing voice(int body){
   keyra::model::Piano piano;piano.prepare(rate);
   Voicing voicing;
-  std::array<KeyLevels,pairs> level{},dry{};
+  std::array<KeyLevels,pairs> level{};
   std::array<std::array<FirstArrival,keys>,pairs> first;
-  // Each pair is measured as it is heard, with its own room at the default
-  // Room (2.18.0; the room's return of 2.16.0 and 2.17.0 is gone), and dry for
-  // its scale's offset.
+  // Each pair is measured without the room, so the voicing holds at every
+  // Room.
   for(int key=0;key<keys;++key){
     std::vector<float> strings[pairs];
-    const auto strike=[&](int pair,bool withoutRoom){
-      FirstArrival& arrival=first[pair][key];
-      auto sound=keySound(piano,body,keyMixes[pair],key,1,withoutRoom,&arrival.strings);
-      const auto knock=keySound(piano,body,keyMixes[pair],key,0,withoutRoom,&arrival.knock);
-      for(std::size_t i=0;i<arrival.strings.size();++i)arrival.strings[i]-=arrival.knock[i];
-      for(std::size_t i=0;i<knock.size();++i)sound[i]-=knock[i];
-      return sound;};
     for(int pair=0;pair<pairs;++pair){
-      strings[pair]=strike(pair,true);
-      dry[static_cast<std::size_t>(pair)][static_cast<std::size_t>(key)]=decibels(meanProduct(strings[pair],strings[pair]));
+      FirstArrival& arrival=first[pair][key];
+      strings[pair]=keySound(piano,body,keyMixes[pair],key,1,true,&arrival.strings);
+      const auto knock=keySound(piano,body,keyMixes[pair],key,0,true,&arrival.knock);
+      for(std::size_t i=0;i<arrival.strings.size();++i)arrival.strings[i]-=arrival.knock[i];
+      for(std::size_t i=0;i<knock.size();++i)strings[pair][i]-=knock[i];
     }
     std::size_t at=0;
     for(int a=0;a<pairs;++a)for(int b=a;b<pairs;++b)voicing.heard[static_cast<std::size_t>(key)][at++]=meanProduct(strings[a],strings[b]);
@@ -336,13 +345,11 @@ Voicing voice(int body){
     voicing.unvoiced[pair]=evenness(level[static_cast<std::size_t>(pair)]);
   }
   // Each pair keeps its own scale through the keys, at the close pair's
-  // level on average: voiced onto it, a key gives the pair what the scale
-  // says, of which the share without the room is what the key gave it dry.
-  // The room comes on top, as the pair sends to it.
+  // level on average. The room comes on top, as the pair sends to it.
   constexpr std::size_t balanceFirst=15,balanceLast=64;
   double offset[pairs]{};
   for(std::size_t pair=0;pair<pairs;++pair)for(std::size_t key=balanceFirst;key<balanceLast;++key)
-    offset[pair]+=(even[pair][key]+dry[pair][key]-level[pair][key]-even[0][key]-dry[0][key]+level[0][key])/(balanceLast-balanceFirst);
+    offset[pair]+=(even[pair][key]-even[0][key])/(balanceLast-balanceFirst);
   for(std::size_t key=0;key<keys;++key){
     const double close=std::pow(10.,even[0][key]/10);
     for(double& product:voicing.heard[key])product/=close;
@@ -388,6 +395,33 @@ Voicing voice(int body){
     for(int a=0;a<pairs;++a)for(int b=a;b<pairs;++b)
       voicing.heard[key][at++]=meanProduct(strings[a],strings[b])/close;
   }
+  // The softest blows as each pair hears them voiced by the table above:
+  // with its pull and its first arrival's, and with the close pair's pull
+  // on the open strings, which the model keeps whatever pairs are up
+  // (mixMics, standardVoicing). A top key's softest blow leaves as much in
+  // the open strings beside it as in its own, and measured with the pair's
+  // pull on both, a key in a pair's null (the parlor grand's A#7 through
+  // the tube microphone, pulled 14 dB) read 4.8 dB over what it plays. The
+  // products are written per unit pull, as keyHeard's are.
+  std::array<KeyLevels,pairs> softVoiced{};
+  const bool upright=body==static_cast<int>(keyra::model::Body::upright);
+  for(int key=0;key<keys;++key){
+    const double close=std::pow(10.,even[0][key]/10),trim=std::pow(10.,keyra::model::scaleTrimDb(key,upright)/20);
+    const double openPower=voicing.unshapedPower[0][key]>0?voicing.unshapedPower[0][key]:voicing.heard[key][0];
+    const auto open=static_cast<float>(std::sqrt(voicing.even[key][0]/openPower));
+    std::vector<float> strings[pairs];double pull[pairs];
+    for(int pair=0;pair<pairs;++pair){
+      pull[pair]=std::sqrt(voicing.even[key][pair]/voicing.heard[key][static_cast<std::size_t>(pair*pairs-pair*(pair-1)/2)]);
+      strings[pair]=stringsAlone(piano,body,pair,key,static_cast<float>(pull[pair]*trim),softVelocity,
+                                 static_cast<float>(voicing.attackRatio[pair][key]),open);
+    }
+    std::size_t at=0;
+    for(int a=0;a<pairs;++a)for(int b=a;b<pairs;++b){
+      if(a==b)softVoiced[a][key]=decibels(meanProduct(strings[a],strings[a])/close);
+      voicing.soft[key][at++]=meanProduct(strings[a],strings[b])/(pull[a]*pull[b]*close);
+    }
+  }
+  for(int pair=0;pair<pairs;++pair)voicing.softUnvoiced[pair]=evenness(softVoiced[pair]);
   return voicing;
 }
 int writeKeys(const char* path,int jobs){
@@ -428,6 +462,22 @@ int writeKeys(const char* path,int jobs){
                   keyra::bodyNames[body],pairNames[pair],e.key+21,e.furthest,e.step);
     }
   }
+  std::fprintf(file,"};\n// [body][key]: as keyHeard, at the softest blow.\n"
+                    "constexpr float keySoft[%d][%d][%d]{\n",bodies,keys,products);
+  for(std::size_t body=0;body<all.size();++body){
+    std::fprintf(file,"  { // %s\n",keyra::bodyNames[body]);
+    for(const auto& key:all[body].soft){
+      std::fprintf(file,"    {");
+      for(double product:key)std::fprintf(file,"%.4g,",product);
+      std::fprintf(file,"},\n");
+    }
+    std::fprintf(file,"  },\n");
+    for(int pair=0;pair<pairs;++pair){
+      const Evenness& e=all[body].softUnvoiced[pair];
+      std::printf("%-14s %-8s softest blows before their voicing: furthest key (MIDI %d) %+.2f dB off the even scale, %.2f dB from key to key\n",
+                  keyra::bodyNames[body],pairNames[pair],e.key+21,e.furthest,e.step);
+    }
+  }
   std::size_t corrections=0;
   for(const auto& body:all)for(const auto& pair:body.attackRatio)
     corrections+=static_cast<std::size_t>(std::count_if(pair.begin(),pair.end(),[](double ratio){return ratio<1;}));
@@ -442,15 +492,17 @@ int writeKeys(const char* path,int jobs){
   std::fprintf(file,"}};\n}}\n");
   return std::fclose(file)==0?0:1;
 }
-// Every key of every piano, voiced, through each of keyMixes.
-std::vector<Evenness> voicedScales(int jobs){
+// Every key of every piano, voiced, through each of keyMixes: its whole
+// sound at keyVelocity, and at softVelocity its strings alone, where the
+// knock, which no voicing reaches, is a good part of a top key's sound.
+std::vector<Evenness> voicedScales(int jobs,bool softest){
   std::vector<Evenness> all(static_cast<std::size_t>(bodies*keyMixCount));
   parallel(all.size(),jobs,[&](std::size_t task){
     const int body=static_cast<int>(task)/keyMixCount,mix=static_cast<int>(task)%keyMixCount;
     keyra::model::Piano piano;piano.prepare(rate);
     KeyLevels level{};
     for(int key=0;key<keys;++key){
-      const auto sound=keySound(piano,body,keyMixes[mix],key,-1,true);
+      const auto sound=softest?stringsAlone(piano,body,mix,key,-1,softVelocity):keySound(piano,body,keyMixes[mix],key,-1,true);
       level[static_cast<std::size_t>(key)]=decibels(meanProduct(sound,sound));
     }
     all[task]=evenness(level);
@@ -519,14 +571,16 @@ int run(int jobs,bool check){
     expect(step>0,name,"the chords at velocity 127 are no louder than at 110",step);
     expect(peak<=peakCeilingDbfs,name,"a sample passes the ceiling",peak);
   }
-  const auto scales=voicedScales(jobs);
-  for(int body=0;body<bodies;++body)for(int mix=0;mix<keyMixCount;++mix){
-    const Evenness& e=scales[static_cast<std::size_t>(body*keyMixCount+mix)];
-    char what[96];
-    std::snprintf(what,sizeof(what),"%s, pairs %g %g %g %g %g",keyra::bodyNames[static_cast<std::size_t>(body)],
-                  keyMixes[mix][0],keyMixes[mix][1],keyMixes[mix][2],keyMixes[mix][3],keyMixes[mix][4]);
-    std::printf("%-36s furthest key (MIDI %d) %+.2f dB off the even scale, %.2f dB from key to key\n",what,e.key+21,e.furthest,e.step);
-    expect(std::abs(e.furthest)<=keyWindowDb,what,"a key is off the even scale; write KeyVoicing.h again (--write-keys)",e.furthest);
+  for(const bool softest:{false,true}){
+    const auto scales=voicedScales(jobs,softest);
+    for(int body=0;body<bodies;++body)for(int mix=0;mix<keyMixCount;++mix){
+      const Evenness& e=scales[static_cast<std::size_t>(body*keyMixCount+mix)];
+      char what[112];
+      std::snprintf(what,sizeof(what),"%s, pairs %g %g %g %g %g%s",keyra::bodyNames[static_cast<std::size_t>(body)],
+                    keyMixes[mix][0],keyMixes[mix][1],keyMixes[mix][2],keyMixes[mix][3],keyMixes[mix][4],softest?", softest blows":"");
+      std::printf("%-52s furthest key (MIDI %d) %+.2f dB off the even scale, %.2f dB from key to key\n",what,e.key+21,e.furthest,e.step);
+      expect(std::abs(e.furthest)<=(softest?softWindowDb:keyWindowDb),what,"a key is off the even scale; write KeyVoicing.h again (--write-keys)",e.furthest);
+    }
   }
   if(!check)return 0;
   if(failures==0)std::printf("Keyra levels: all checks passed\n");
