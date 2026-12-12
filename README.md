@@ -1539,10 +1539,13 @@ The model keeps the player's note timing, even on overlapping notes.
 
 A deeply compressed hammer can land a little differently on the next hard
 strike. Its tilt changes how the unison strings share the blow. Its contact
-point and felt stiffness vary within the two ranges tried in the
+point and baseline stiffness vary within the two ranges tried in the
 [2.23.0 listening study](Docs/decisions.md#2026-11-16--2230-no-two-strikes-alike-chosen-by-ear).
-These ranges are voicing choices. The model limits the shift on the
-shortest strings so that the felt stays inside the speaking length.
+[Fast, hard repeats](Docs/validation/fortissimo-2026-12-12.md) add a
+change in stiffness coupled to the depth of the firmer felt and the
+hammer's effective inertia. The model limits how far the contact point
+can move on the shortest strings and tapers the extra stiffness variation
+in the treble.
 
 **Unisons.** The strings of a key, each in two polarisations, share the
 bridge, whose admittance couples them (Weinreich 1977): that gives the

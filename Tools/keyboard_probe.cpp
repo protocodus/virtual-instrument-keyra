@@ -1,7 +1,8 @@
 // Offline probe for audit_keyboard.py. Write a stereo float32 second for
 // each MIDI key in order, preserving the output stage and its 2 ms latency.
 // Reset before every note so all keys see the same first touch variation.
-#include "DSP/KeyraEngine.h"
+#include "DSP/KeyraPresets.h"
+#include <algorithm>
 #include <charconv>
 #include <cstdio>
 #include <cstring>
@@ -20,10 +21,12 @@ int number(const char* text) {
 }
 
 int main(int argc, char** argv) {
-    const int body = argc == 3 ? number(argv[1]) : -1;
-    const int velocity = argc == 3 ? number(argv[2]) : -1;
+    const bool factory = argc == 4 && std::strcmp(argv[3], "--factory") == 0;
+    const bool validArgs = argc == 3 || factory;
+    const int body = validArgs ? number(argv[1]) : -1;
+    const int velocity = validArgs ? number(argv[2]) : -1;
     if (body < 0 || body >= keyra::model::bodyCount || velocity < 1 || velocity > 127) {
-        std::fprintf(stderr, "Usage: KeyraKeyboardProbe BODY_INDEX VELOCITY > strikes.f32\n");
+        std::fprintf(stderr, "Usage: KeyraKeyboardProbe BODY_INDEX VELOCITY [--factory] > strikes.f32\n");
         return 2;
     }
 #ifdef _WIN32
@@ -34,6 +37,19 @@ int main(int argc, char** argv) {
     keyra::Engine engine(rate);
     keyra::Parameters parameters;
     parameters.body = static_cast<keyra::model::Body>(body);
+    if (factory) {
+        // The first preset for each body is its named piano. Program
+        // order differs from the Body IDs stored in sessions.
+        const auto& bank = keyra::factoryPresets;
+        const auto it = std::find_if(bank.begin(), bank.end(), [&](const auto& preset) {
+            return preset.body == parameters.body;
+        });
+        if (it == bank.end()) {
+            std::fprintf(stderr, "No factory preset for piano %d\n", body);
+            return 2;
+        }
+        parameters = keyra::withPreset(parameters, *it);
+    }
     engine.setParameters(parameters);
     if (engine.outputLatencySamples() != 96) {
         std::fprintf(stderr, "Check the output latency used by audit_keyboard.py\n");

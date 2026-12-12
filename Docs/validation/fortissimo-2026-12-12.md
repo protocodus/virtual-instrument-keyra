@@ -81,3 +81,47 @@ A2 at 127 alone still varied more in brightness on the recording
 (2.47 dB) than on Concert (0.63 to 0.86) or Upright (1.34 to 1.96).
 These are accelerandos with different gaps from the fixed-grid study.
 The listening choice concerns the character of repeated notes.
+
+## Release checks on 3.4.2
+
+The final 3.4.2 engine matched all 15 groups of the selected C renders
+byte for byte (10,560 strikes). The 30-second study also matched across
+the native Release library, the arm64 slice of the universal macOS library
+and the Rack contract objects. The isolated 4,400-strike CSV matched
+3.4.1 exactly. The 432 grand and 158 upright recording cases retained
+all summary and register scores. One grand partial error differed by
+3.1 × 10⁻¹⁵ dB. Rerendering that A7v6 case gave identical WAVs.
+
+### Check the five factory pianos separately
+
+The original sweep changes just the body, leaving the same Close pair
+and room on each piano. The five named presets include their own voicing,
+room and mic mix. Use the same [measurement windows](keyboard-2026-12-12.md)
+with the factory bank to catch interactions between these controls.
+
+```sh
+cmake --build build-dsp --target KeyraKeyboardProbe
+python3 Tools/audit_keyboard.py build-dsp/KeyraKeyboardProbe factory.csv --factory --jobs 2
+```
+
+All 3,960 velocity increases raised the level over both 0–600 and
+50–500 ms. Two 70 ms attacks fell slightly, Upright MIDI 46 by 0.25 dB
+from velocity 1 to 8, and Studio MIDI 90 by 0.29 dB from 112 to 127.
+No impulse flags. The peak over 4,400 strikes was −1.50 dBFS.
+100 strikes on 20 keys had a left/right difference over 10 dB.
+
+Eight strikes lost over 10 dB in mono, all on the Baby Grand's A5.
+At velocity 64 the strongest component near 882 Hz reached 172° between
+channels over 50–500 ms. At full level Close alone lost 6.06 dB and XY
+alone 5.01 dB. The factory 83% Close and 62% XY blend lost 10.92 dB.
+At 72% on both it lost 11.82 dB. These are mic path interactions and
+depend on the mix.
+
+An alternative using 99% Close and 31% XY with the original 75% Width
+brought the worst mono loss across the Baby Grand's 880 strikes to
+9.61 dB. At 65% Width it was 8.52 dB, with seven channel differences
+over 10 dB, down from 32. The narrower mix averaged 0.35 dB quieter
+over 50–500 ms. Width scales the stereo difference, so the improvement
+in the mono signal itself comes from changing the microphone blend.
+The factory patch stays as voiced. The alternative is a listening tip
+for mixes that need to survive a mono fold.

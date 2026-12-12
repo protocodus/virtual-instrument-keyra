@@ -6,7 +6,9 @@ Build the offline probe and analyze its native float stream using NumPy.
   cmake --build build-dsp --target KeyraKeyboardProbe
   python3 Tools/audit_keyboard.py build-dsp/KeyraKeyboardProbe results.csv --jobs 3
 
-Each record contains one second of default 48 kHz stereo output. The key is
+By default only the piano body changes. Add --factory to use each piano's
+named preset with its own microphones, room, width and voicing.
+Each record contains one second of 48 kHz stereo output. The key is
 held 600 ms. Times in this script are ms after output latency. The probe
 resets before every isolated strike. No cross-note averaging is applied
 to the audio. The CSV preserves the raw measurements. Review flags are advisory.
@@ -122,13 +124,17 @@ def main():
     parser.add_argument('probe', type=Path)
     parser.add_argument('csv', type=Path)
     parser.add_argument('--jobs', type=int, default=2)
+    parser.add_argument('--factory', action='store_true', help="load each piano's named factory preset")
     args = parser.parse_args()
     if args.jobs < 1:
         parser.error("--jobs must be positive")
 
     def task(pair):
         b, v = pair
-        audio = subprocess.check_output([str(args.probe.resolve()), str(b), str(v)])
+        command = [str(args.probe.resolve()), str(b), str(v)]
+        if args.factory:
+            command.append('--factory')
+        audio = subprocess.check_output(command)
         return analyze(audio, b, v)
 
     with ThreadPoolExecutor(args.jobs) as pool, args.csv.open('w', newline='') as fp:
