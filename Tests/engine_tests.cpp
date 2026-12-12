@@ -1323,7 +1323,7 @@ int main(){
   }
   {
     // Sample rates: the same piano at each.
-    double level48=0,treble48=0;
+    double level48=0,treble48=0,pedal48=0;
     for(const double rate:{48000.,44100.,88200.,96000.,176400.,192000.,22050.}){
       auto engine=std::make_unique<keyra::Engine>(rate);engine->setSteadyStrikesForMeasurement(true);engine->setParameters(strings());
       Take take;take.rate=rate;engine->noteOn(69,.7f);render(*engine,take,1.2);
@@ -1345,6 +1345,25 @@ int main(){
         if(rate==48000)treble48=levelE7;
         check(treble.safe()&&levelE7>-60&&std::abs(levelE7-treble48)<1.5,
               "Baby Grand E7 keeps its voiced level across sample rates");
+
+        // A separate reflection path is audible with the pedal down.
+        // On Studio E6 it used to move by more than 6 dB from 44.1 to
+        // 96 kHz. Keep event times fixed in seconds across sample rates.
+        keyra::Parameters p{};p.body=keyra::model::Body::studioGrand;
+        p.age=.1f;p.detune=.4f;p.width=.75f;
+        engine->setParameters(p);engine->reset();engine->controlChange(64,127);
+        Take pedal;pedal.rate=rate;
+        const auto until=[&](double seconds){
+          const auto frames=std::lround(seconds*rate)-static_cast<long>(pedal.audio.size()/2);
+          render(*engine,pedal,frames/rate,64);
+        };
+        engine->noteOn(88,93.f/127);until(.089);engine->noteOff(88,.492f,1);
+        until(.101);engine->noteOn(88,93.f/127);until(.188);engine->noteOff(88,.492f,1);
+        until(.213);engine->noteOn(88,93.f/127);until(.521);
+        const double levelPedal=pedal.db(.047+delay,.511+delay);
+        if(rate==48000)pedal48=levelPedal;
+        check(pedal.safe()&&levelPedal>-60&&std::abs(levelPedal-pedal48)<1.,
+              "Studio E6 repeated under full pedal stays within 1 dB of 48 kHz");
       }
     }
     for(const double rate:{0.,-1.,1e9,std::numeric_limits<double>::quiet_NaN()}){

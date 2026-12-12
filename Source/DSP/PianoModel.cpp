@@ -2085,7 +2085,17 @@ struct Piano::Impl {
   math::Random mainWooshRng{0x13579bdfu};
   // Pedal-gated 8-line unitary Walsh-Hadamard open-harp cloud (~180 Hz - 4.2 kHz).
   static constexpr int harpLines=8,harpRingSize=8192,harpRingMask=harpRingSize-1;
-  static constexpr double harpLineSeconds[harpLines]{.0053,.0079,.0113,.0157,.0211,.0277,.0353,.0419};
+  // Actual prime lengths at the voicing rate. A new search for primes at
+  // each rate moves narrow peaks across the partials under sustain.
+  static constexpr int harpFrames48k[harpLines]{257,379,547,757,1013,1361,1697,2011};
+  static_assert([]{
+    for(int k=0;k<harpLines;++k){
+      const int n=harpFrames48k[k];
+      if(!isPrime(n)||n/6<=chunk||4*n>harpRingSize-chunk-2)return false;
+      if(k>0&&n-harpFrames48k[k-1]<6)return false;
+    }
+    return true;
+  }(),"open harp delays must fit and stay distinct at 8 through 192 kHz");
   int harpDelay[harpLines]{},harpAt=0;
   bool harpActive=false;
   static constexpr float harpStill=1e-10f;
@@ -2093,7 +2103,8 @@ struct Piano::Impl {
   bool harpHeard=false,harpWild=false; // since the last boundary: a line took in something above harpStill; something not finite or beyond 1e12
   float harpRing[harpLines][harpRingSize]{};
   Float4 harpLpState[2]{},harpGainNow[2]{},harpGainTarget[2]{};
-  float harpLoopLpA=0.f,harpLoopLpB=0.f,harpGainSlew=0.f,harpDrive=0.f,harpSympMix=0.f;
+  Float4 harpLoopLpA[2]{},harpLoopLpB[2]{},harpLoopLpC[2]{};
+  float harpGainSlew=0.f,harpDrive=0.f,harpSympMix=0.f;
   double harpLossOpen=0.,harpLossDamp=0.;
   Biquad harpInHp,harpInLp;
   float bassInertia[keyCount]{};
@@ -7048,7 +7059,7 @@ struct Piano::Impl {
         if(!harpActive){harpActive=true;harpQuiet=0;}
         const float sympTgt=controls.sympathetic*harpOpen;
         Float4 wrote=Float4::Splat(0.f);
-        const Float4 lpA=Float4::Splat(harpLoopLpA),lpB=Float4::Splat(harpLoopLpB),slew4=Float4::Splat(harpGainSlew);
+        const Float4 slew4=Float4::Splat(harpGainSlew);
         Float4 gNow0=harpGainNow[0],gNow1=harpGainNow[1],lpS0=harpLpState[0],lpS1=harpLpState[1];
         float sMix=harpSympMix;
         const Float4 gTgt0=harpGainTarget[0],gTgt1=harpGainTarget[1];
@@ -7068,9 +7079,13 @@ struct Piano::Impl {
           const Float4 del1=Float4::Of(
             harpRing[4][(pos+harpRingSize-d4)&harpRingMask],harpRing[5][(pos+harpRingSize-d5)&harpRingMask],
             harpRing[6][(pos+harpRingSize-d6)&harpRingMask],harpRing[7][(pos+harpRingSize-d7)&harpRingMask]);
-          lpS0=math::MulAdd(lpA*del0,lpB,lpS0);
-          lpS1=math::MulAdd(lpA*del1,lpB,lpS1);
-          const Float4 damped0=lpS0*gNow0,damped1=lpS1*gNow1;
+          // Store low + C*x so the next output is A*x + B*low_old +
+          // B*C*x_old. At 48 kHz C vanishes, keeping the original rounding.
+          const Float4 low0=math::MulAdd(harpLoopLpA[0]*del0,harpLoopLpB[0],lpS0);
+          const Float4 low1=math::MulAdd(harpLoopLpA[1]*del1,harpLoopLpB[1],lpS1);
+          lpS0=math::MulAdd(low0,harpLoopLpC[0],del0);
+          lpS1=math::MulAdd(low1,harpLoopLpC[1],del1);
+          const Float4 damped0=low0*gNow0,damped1=low1*gNow1;
           auto had4=[](const Float4& v) noexcept {
             const float a0=v[0]+v[1],a1=v[0]-v[1],a2=v[2]+v[3],a3=v[2]-v[3];
             return Float4::Of(a0+a2,a1+a3,a0-a2,a1-a3);
@@ -9100,24 +9115,33 @@ void Piano::prepare(double sampleRate){
   p.wooshGain=static_cast<float>(.108*math::Sqrt(p.sampleRate/48000.));
   p.mainWooshBp=filters::Design(Shape::BandPass,950.,.9,0.,p.sampleRate);
   p.mainSwishGain=static_cast<float>(.055*math::Sqrt(p.sampleRate/48000.));
+  // The reference loop filter is a one-pole with impulse centroid m
+  // and variance m(1+m). Preserve both in seconds when scaling each
+  // delay. Match the fractional remainder with a convex two-tap FIR
+  // followed by the pole. Both sections have unity DC gain and cannot
+  // boost feedback. Below 32 kHz prefer the time match to a negative pole.
+  const double ratio=p.sampleRate/48000.;
+  const double pole48=math::Exp(-2*pi*9500./48000.);
+  const double m=pole48/(1.-pole48),variance=ratio*ratio*m*(1.+m);
+  const double nominal=.5*(math::Sqrt(1.+4.*variance)-1.);
   for(int k=0;k<Impl::harpLines;++k){
-    const int len=std::max(chunk+1,std::min(Impl::harpRingSize-chunk-2,static_cast<int>(Impl::harpLineSeconds[k]*p.sampleRate)|1));
-    int prime=len;
-    const auto used=[&](int cand){for(int j=0;j<k;++j)if(p.harpDelay[j]==cand)return true;return false;};
-    while((!isPrime(prime)||used(prime))&&prime<Impl::harpRingSize-chunk-2)prime+=2;
-    if(prime>=Impl::harpRingSize-chunk-2||!isPrime(prime)||used(prime)){
-      prime=len;
-      while(prime>chunk+1&&(!isPrime(prime)||used(prime)))prime-=2;
-    }
-    p.harpDelay[k]=prime;
+    const int frames=Impl::harpFrames48k[k];
+    const double time=(frames+m)*ratio;
+    const int whole=ratio==1.?frames:static_cast<int>(time-nominal);
+    const double rem=time-whole;
+    // d + f = rem, d(1+d) + f(1-f) = variance.
+    // At very low rates linear interpolation alone can exceed the
+    // requested variance. Bound the state scaling (1 / d) in that case.
+    const double d=std::max(.01,(variance+rem*(rem-1.))/(2.*rem));
+    const double pole=ratio==1.?pole48:d/(1.+d);
+    const double f=ratio==1.?0.:clamp(rem-d,0.,1.);
+    p.harpDelay[k]=whole;
+    p.harpLoopLpA[k>>2].v[k&3]=static_cast<float>((1.-pole)*(1.-f));
+    p.harpLoopLpB[k>>2].v[k&3]=static_cast<float>(pole);
+    p.harpLoopLpC[k>>2].v[k&3]=static_cast<float>((1.-pole)*f/pole);
   }
   p.harpInHp=filters::Design(Shape::HighPass,165.,.7071067811865476,0.,p.sampleRate);
   p.harpInLp=filters::Design(Shape::LowPass,std::min(5000.,.45*p.sampleRate),.7071067811865476,0.,p.sampleRate);
-  {
-    const double lpPole=math::Exp(-2*pi*std::min(9500.,.45*p.sampleRate)/p.sampleRate);
-    p.harpLoopLpA=static_cast<float>(1.-lpPole);
-    p.harpLoopLpB=static_cast<float>(lpPole);
-  }
   p.harpGainSlew=static_cast<float>(1.-math::Exp(-1./(.008*p.sampleRate)));
   p.harpLossOpen=6.90775527898/4.8;
   p.harpLossDamp=6.90775527898/.015;

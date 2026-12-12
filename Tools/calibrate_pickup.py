@@ -322,6 +322,9 @@ def fit(directory, body, reference):
         # the long axis. This is a soft weight on the correction.
         freq = table[4].astype("f")
         result *= np.tile(freq / np.sqrt(170.**2 + freq*freq), 2)
+        # A bridge-only fit steers keybed impacts the wrong way. In the
+        # lower-middle modes retain more of the original case image.
+        result *= np.tile(1 - .5*np.exp(-.5*((freq-550)/65)**2), 2)
     return result
 
 
