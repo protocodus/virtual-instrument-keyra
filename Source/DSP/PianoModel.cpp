@@ -6806,13 +6806,11 @@ struct Piano::Impl {
           lpS0=math::MulAdd(lpA*del0,lpB,lpS0);
           lpS1=math::MulAdd(lpA*del1,lpB,lpS1);
           const Float4 damped0=lpS0*gNow0,damped1=lpS1*gNow1;
-          auto had4=[](const Float4& v) noexcept {
-            const float a0=v[0]+v[1],a1=v[0]-v[1],a2=v[2]+v[3],a3=v[2]-v[3];
-            return Float4::Of(a0+a2,a1+a3,a0-a2,a1-a3);
-          };
-          const Float4 h0=had4(damped0),h1=had4(damped1),in8=Float4::Splat(.35355339f*inH);
-          const Float4 wr0=math::FlushTiny((h0+h1)*Float4::Splat(.35355339f)+in8);
-          const Float4 wr1=math::FlushTiny((h0-h1)*Float4::Splat(.35355339f)+in8);
+          Float4 h0=damped0,h1=damped1;
+          math::Hadamard8(h0,h1);
+          const Float4 in8=Float4::Splat(.35355339f*inH);
+          const Float4 wr0=math::FlushTiny(h0+in8);
+          const Float4 wr1=math::FlushTiny(h1+in8);
           for(int k=0;k<4;++k){harpRing[k][wIdx]=wr0[k];harpRing[k+4][wIdx]=wr1[k];}
           wrote=math::Max(wrote,math::Max(math::Abs(wr0),math::Abs(wr1)));
           const Float4 out0=damped0*Float4::Splat(.70710678f),out1=damped1*Float4::Splat(.70710678f);
@@ -7790,7 +7788,7 @@ struct Piano::Impl {
       }
       Float4 back4Buf[chunk][hfLinesPerZone];
       {
-        const Float4 hfA1_4=Float4::Splat(hfA1),cHalf=Float4::Splat(.5f),c92=Float4::Splat(.92f),c04=Float4::Splat(.04f);
+        const Float4 hfA1_4=Float4::Splat(hfA1),c92=Float4::Splat(.92f),c04=Float4::Splat(.04f);
         const Float4 inSign4[hfLinesPerZone]{
           Float4::Splat(.5f*hfInSign[0]),Float4::Splat(.5f*hfInSign[1]),
           Float4::Splat(.5f*hfInSign[2]),Float4::Splat(.5f*hfInSign[3])
@@ -7826,8 +7824,8 @@ struct Piano::Impl {
             for(int i=0;i<4;++i){
               const Float4* bk=back4Buf[s+i];
               const Float4 hfFed4=hfFedBuf[s+i];
-              const Float4 a0=bk[0]+bk[1],a1=bk[0]-bk[1],a2=bk[2]+bk[3],a3=bk[2]-bk[3];
-              const Float4 h[hfLinesPerZone]{(a0+a2)*cHalf,(a1+a3)*cHalf,(a0-a2)*cHalf,(a1-a3)*cHalf};
+              Float4 h[hfLinesPerZone]{bk[0],bk[1],bk[2],bk[3]};
+              math::Hadamard4(h[0],h[1],h[2],h[3]);
               for(int k=0;k<hfLinesPerZone;++k){
                 const Float4 hk=h[k];
                 const Float4 prev4=Float4::Of(hk[0],hk[0],hk[1],hk[2]);
@@ -7844,8 +7842,8 @@ struct Piano::Impl {
           for(;s<frames;++s){
             const Float4* bk=back4Buf[s];
             const Float4 hfFed4=hfFedBuf[s];
-            const Float4 a0=bk[0]+bk[1],a1=bk[0]-bk[1],a2=bk[2]+bk[3],a3=bk[2]-bk[3];
-            const Float4 h[hfLinesPerZone]{(a0+a2)*cHalf,(a1+a3)*cHalf,(a0-a2)*cHalf,(a1-a3)*cHalf};
+            Float4 h[hfLinesPerZone]{bk[0],bk[1],bk[2],bk[3]};
+            math::Hadamard4(h[0],h[1],h[2],h[3]);
             for(int k=0;k<hfLinesPerZone;++k){
               const Float4 hk=h[k];
               const Float4 prev4=Float4::Of(hk[0],hk[0],hk[1],hk[2]);
@@ -7893,8 +7891,8 @@ struct Piano::Impl {
             }
             back4Buf[s][0]=back4[0];back4Buf[s][1]=back4[1];back4Buf[s][2]=back4[2];back4Buf[s][3]=back4[3];
             const Float4 hfFed4=hfFedBuf[s];
-            const Float4 a0=back4[0]+back4[1],a1=back4[0]-back4[1],a2=back4[2]+back4[3],a3=back4[2]-back4[3];
-            const Float4 h[hfLinesPerZone]{(a0+a2)*cHalf,(a1+a3)*cHalf,(a0-a2)*cHalf,(a1-a3)*cHalf};
+            Float4 h[hfLinesPerZone]{back4[0],back4[1],back4[2],back4[3]};
+            math::Hadamard4(h[0],h[1],h[2],h[3]);
             for(int k=0;k<hfLinesPerZone;++k){
               const Float4 hk=h[k];
               const Float4 prev4=Float4::Of(hk[0],hk[0],hk[1],hk[2]);
