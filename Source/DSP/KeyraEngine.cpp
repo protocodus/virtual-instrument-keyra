@@ -55,7 +55,7 @@ struct Engine::Impl {
   model::Piano piano;
   // Pascals at the microphones to the output's units, for each piano: what
   // puts its typical playing at -9 VU on Reason's meter (Tools/KeyraLevels.cpp).
-  static constexpr double pascalScale[]{.209552,.207748,.189749,.208996,.194749};
+  static constexpr double pascalScale[]{.210987,.216264,.197096,.212927,.203850};
   static_assert(std::size(pascalScale)==model::bodyCount,"pascalScale must have one entry per Body");
   std::array<float,chunk> pianoLeft{},pianoRight{};
   // Each microphone's own output through a chunk, held back by the output
@@ -114,8 +114,8 @@ struct Engine::Impl {
     lastStrikeFrame[key]=clock;
     // No two strikes land alike: each moves the blow's level by a draw of
     // spread touchSpreadDb (four uniform draws summed, within 2*sqrt(3)
-    // spreads). Near either end of the velocity range the widest move
-    // narrows to the room left (model::touchDb), the same both ways: clipped
+    // spreads). Toward either end of the velocity range the move narrows
+    // smoothly within the room left (model::touchDb), the same both ways: clipped
     // there instead (to 3.3.0), the top velocities only ever landed softer,
     // 127 sounding like 100 to 120 on about half its strikes, and the bottom
     // ones only louder. Every velocity now keeps its level on average, and

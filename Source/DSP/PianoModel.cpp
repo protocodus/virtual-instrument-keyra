@@ -8771,7 +8771,13 @@ float touchDb(float velocity,float dynamics,float widestDb,float draw) noexcept 
   const double perDecade=20*dynamicsPower(dynamics)/math::Log(10.);
   const double up=perDecade*math::Log((hardestVelocity+softest)/(v+softest));
   const double down=perDecade*math::Log((v+softest)/(softestVelocity+softest));
-  const double reach=std::max(0.,std::min<double>(widestDb,std::min(up,down)));
+  // A player's scatter, as even in dB as it is in the middle of the range,
+  // gives way smoothly as the blow nears the softest or the hardest one, the
+  // way effort saturates at either end (3.3.3; a hard min() to 3.3.2). Each
+  // factor is at most its room over the widest move, so the product never
+  // takes a blow past either end; at the default Dynamics it keeps 80 % of
+  // the widest move at velocity 64 and 97 % at 16.
+  const double reach=widestDb>0?widestDb*math::Tanh(std::max(0.,up)/widestDb)*math::Tanh(std::max(0.,down)/widestDb):0.;
   return static_cast<float>(reach*std::max(-1.f,std::min(1.f,draw)));
 }
 

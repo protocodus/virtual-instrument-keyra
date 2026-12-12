@@ -129,10 +129,10 @@ float touched(float velocity,float decibels,float dynamics) noexcept;
 constexpr float softestVelocity=1/127.f,hardestVelocity=1.f;
 // How many dB an uneven touch moves a blow of `velocity` at these Dynamics,
 // for `draw` from -1 to 1 of its widest move, `widestDb`. The widest move
-// narrows to what lies between the blow and the softest and hardest blows,
-// the same both ways: touched() then never leaves that range, nothing is
-// clipped, and a draw symmetric about 0 leaves every velocity's blow where
-// it was on average (in dB of hammer speed).
+// narrows smoothly as the blow nears the softest or hardest blow, the same
+// both ways: touched() then never leaves that range, nothing is clipped, and
+// a draw symmetric about 0 leaves every velocity's blow where it was on
+// average (in dB of hammer speed).
 float touchDb(float velocity,float dynamics,float widestDb,float draw) noexcept;
 
 // Allocation-free, bounded and C++17 after prepare().

@@ -244,14 +244,14 @@ int main(){
           if(!(to>=model::softestVelocity*(1-1e-5f)&&to<=model::hardestVelocity*(1+1e-5f)))inside=false;
           if(db!=-model::touchDb(v,dynamics,widest,-draw))symmetric=false;
         }
-        // Under the default Dynamics the keyboard spans too few dB of hammer
-        // speed for the widest move in the middle too (12 dB from 1 to 127
-        // at Dynamics 0), so there it narrows wherever it would clip.
-        if(dynamics>=.75f&&midi>=16&&midi<=64&&model::touchDb(v,dynamics,widest,1)<widest*(1-1e-6f))wideInMiddle=false;
+        // The move narrows smoothly toward both ends; under the default
+        // Dynamics the keyboard spans too few dB of hammer speed (12 dB from
+        // 1 to 127 at Dynamics 0) for most of the move anywhere.
+        if(dynamics>=.75f&&midi>=16&&midi<=64&&model::touchDb(v,dynamics,widest,1)<.75f*widest)wideInMiddle=false;
       }
     check(inside,"an uneven touch never moves a blow past the softest or hardest one");
     check(symmetric,"an uneven touch moves a blow as far up as down");
-    check(wideInMiddle,"at the default Dynamics and over, an uneven touch keeps its full spread from velocity 16 to 64");
+    check(wideInMiddle,"at the default Dynamics and over, an uneven touch keeps most of its spread from velocity 16 to 64");
     check(model::touchDb(1.f,.75f,widest,1)==0&&model::touchDb(1/127.f,.75f,widest,-1)==0,
           "velocities 1 and 127 land exactly");
 
