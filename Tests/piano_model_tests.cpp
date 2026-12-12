@@ -4526,13 +4526,17 @@ int main(){
       const double swishNoSymp=b.take.db(.30,.65);
       check(swishOn>swishOff+5.0&&swishOn>swishNoSymp+8.0,"pedal-lift damper swish excites sympathetic open-string tail beyond whisper & air burst");
     }
-    // 6. Double-escapement rapid soft restrike compliance on grand (matching Engine noteOn triggerKeyDown+strike).
-    {
+    // Keep the overlap fallback and exercise the physical key-up path.
+    // The difference includes both the softer blow and the residual
+    // motion freed when the key lifts the damper for that blow.
+    for(bool keyUp:{false,true}){
       auto runDampedFirst=[&](bool doSecond){
         Controls c=bare();c.body=Body::concertGrand;c.detune=0.f;c.mechanics=0.f;
         b.start(c);piano.holdDamper(keyOf(60),true);
         piano.triggerKeyDown(keyOf(60),.70f);piano.strike(keyOf(60),.70f);
-        b.run(.02);piano.holdDamper(keyOf(60),false);b.run(.08);
+        b.run(.02);piano.holdDamper(keyOf(60),false);
+        if(keyUp)piano.triggerKeyUp(keyOf(60),.70f,.02f,1.f);
+        b.run(.08);
         if(doSecond){
           piano.holdDamper(keyOf(60),true);
           piano.triggerKeyDown(keyOf(60),.30f);piano.strike(keyOf(60),.30f);
@@ -4546,7 +4550,7 @@ int main(){
       b.start(c);piano.holdDamper(keyOf(60),true);
       piano.triggerKeyDown(keyOf(60),.30f);piano.strike(keyOf(60),.30f);b.run(.15);
       const double soloHf=b.take.db(0.,.15)+b.take.above(2000,0.,.15);
-      std::cout<<"Restrike 100 ms (triggerKeyDown+strike) HF (>2 kHz): restrike="<<restrikeHf<<" dB vs solo="<<soloHf<<" dB\n";
+      std::cout<<"Restrike 100 ms (key-up "<<keyUp<<") HF (>2 kHz): restrike="<<restrikeHf<<" dB vs solo="<<soloHf<<" dB\n";
       check(two.finite()&&restrikeHf<soloHf-.1,"rapid soft restrike via triggerKeyDown+strike exhibits compliant softer HF");
     }
   }

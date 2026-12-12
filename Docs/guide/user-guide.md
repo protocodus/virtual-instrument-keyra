@@ -106,6 +106,12 @@ release to lift it; the continuous travel controls remain available for half
 pedalling. The display also follows MIDI pedals and keyswitches. The on-screen
 keyboard is playable. Pitch bend spans two semitones each way.
 
+If your keyboard sends release velocity, a fast key release seats the
+damper sooner. Try playing a short note twice, letting the key rise
+slowly the second time. With sustain fully down, the note rings until
+you lift the pedal. The earlier speed of your finger release no longer
+affects that pedal release. Half pedalling gives an intermediate response.
+
 ## Presets
 
 The fifteen factory presets set the piano, its controls, the five microphone

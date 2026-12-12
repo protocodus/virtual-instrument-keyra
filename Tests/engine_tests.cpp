@@ -124,6 +124,35 @@ void checkReleaseVelocity(Bench& b){
     return t.db(.005,.08);
   };
   check(actionDb(.95f,fast)>actionDb(.1f,slow)+2.,"faster release makes a louder key return");
+
+  // After the pedal has caught the note, the pedal sets the speed of
+  // the next fall. Keep key-up speed on the hammer for quick restrikes.
+  const auto pedalTail=[&](int cc,int amount,float velocity,bool afterPedal){
+    auto p=strings();p.roomHeard=false;p.sympathetic=0;p.gain=.15f;
+    b.start(p);b.engine.noteOn(60,.9f);b.run(.05);
+    b.engine.controlChange(cc,amount);b.run(.05);b.engine.noteOff(60,velocity,1);
+    if(afterPedal){b.run(.5);b.engine.controlChange(cc,0);}
+    b.take={};b.run(.2);return b.take.db(.06,.18);
+  };
+  for(int cc:{64,66}){
+    const double delta=pedalTail(cc,127,.95f,true)-pedalTail(cc,127,.05f,true);
+    check(std::abs(delta)<.1,"pedal release after a held note is independent of the earlier key-up speed");
+  }
+  const auto muteTail=[&](float velocity){
+    auto p=strings();p.roomHeard=false;p.sympathetic=0;
+    b.start(p);b.engine.noteOn(96,.9f);b.run(.1);b.engine.noteOff(96,velocity,1);
+    b.run(.2);b.take={};p.mute=1.f;b.engine.setParameters(p);b.run(.15);
+    check(b.take.safe()&&b.take.db(0,.1)>-90.,"an undamped note is still audible when muted");
+    return b.take.audio;
+  };
+  check(muteTail(.05f)==muteTail(.95f),"Mute on a damperless key ignores prior key-up velocity");
+  const auto response=[&](int amount){
+    return pedalTail(64,amount,.05f,false)-pedalTail(64,amount,.95f,false);
+  };
+  const double half=response(60);
+  check(half>.02&&half<response(0)&&half>response(127),"half pedal keeps an intermediate key-up response");
+  check(std::abs(response(59)-half)<.2&&std::abs(response(61)-half)<.2,
+        "key-up response changes smoothly through the half pedal");
 }
 
 void checkReleaseSpectrum(Bench& b){
@@ -157,6 +186,10 @@ void checkReleaseSpectrum(Bench& b){
              <<low<<" dB and 2.5-6 kHz by "<<high<<" dB\n";
     check(low>2&&low<10,"the damper attenuates the low and middle partials of A2");
     check(high>5&&high<13,"a short forte A2 retains treble as the damper seats");
+    // In the close Disklavier A2 take, the high band lost 2.88 dB
+    // more than the body at release. Allow differences in instrument
+    // and recording while catching the previous 5–6 dB extra loss.
+    check(high-low<4.5,"the treble and body of a short A2 decay together");
   }
 }
 
@@ -165,12 +198,17 @@ void checkClosePair(Bench& b){
   // radiation cancels it. These were the biggest persistent losses at
   // normal width. Measure the combined sound, including the room.
   using Body=keyra::model::Body;
-  struct Spot{Body body;int note;};
+  struct Spot{Body body;int note;bool factory=false;};
   for(auto spot:{Spot{Body::concertGrand,81},Spot{Body::upright,82},
                  Spot{Body::studioGrand,94},Spot{Body::babyGrand,68},
                  Spot{Body::parlorGrand,80},Spot{Body::upright,92},
-                 Spot{Body::babyGrand,83}}){
+                 Spot{Body::babyGrand,83},
+                 // Neighbouring top notes used to jump from 10 dB left
+                 // to 13 dB right on the factory Concert Grand.
+                 Spot{Body::concertGrand,105,true},Spot{Body::concertGrand,106,true}}){
     keyra::Parameters p;p.body=spot.body;
+    if(spot.factory)p=keyra::withPreset(p,keyra::factoryPresets.front());
+    b.engine.setSteadyStrikesForMeasurement(!spot.factory);
     b.start(p);
     b.engine.noteOn(spot.note,96.f/127);
     b.run(.51);
@@ -183,7 +221,9 @@ void checkClosePair(Bench& b){
     check(b.take.safe()&&ll>0&&rr>0,"close pair has two live channels");
     check(2*mm>.08*(ll+rr),"the close pair does not lose 11 dB when summed to mono");
     check(std::max(ll,rr)<16*std::min(ll,rr),"neither close channel falls 12 dB behind");
+    if(spot.factory)check(std::max(ll,rr)<10*std::min(ll,rr),"factory high treble stays within 10 dB across channels");
   }
+  b.engine.setSteadyStrikesForMeasurement(true);
 }
 
 void checkRepetition(Bench& b){

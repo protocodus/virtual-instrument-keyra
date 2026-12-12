@@ -50,6 +50,17 @@ committed; `Docs/decisions.md` records the verdicts. The
 
 ## Version history
 
+### 3.4.3 preview — 2026-12-12 — short releases and pedal catches
+
+Short notes keep more of their upper partials as the damper seats.
+When sustain or sostenuto catches a note, the speed of the earlier
+key release no longer changes the later pedal release. The Close pair
+picks up less opposing sound from the top of the treble bridge. This
+reduces several left-right jumps and narrows the image on some high
+notes. Existing presets and velocity mapping carry over. The new
+response applies to saved sessions too.
+See [damper and microphone measurements](Docs/validation/dampers-2026-12-12.md).
+
 ### 3.4.2 — 2026-12-12 — more varied fortissimo repeats
 
 On rapid loud repeats, the hammer can meet firmer or softer felt and
@@ -1661,7 +1672,11 @@ shortest strings and disappears when the action has recovered.
 A damper touches a length of string. Local compression absorbs energy
 across the felt. To model the pad rocking as a whole, Keyra averages the
 string slope over that length before computing the energy lost to rocking.
-Opposing slopes partly cancel, leaving more treble as the damper seats.
+Opposing slopes partly cancel. The first fibres to touch the string
+follow the motion shared across the pad. The denser felt absorbs
+more of the local motion as the pad seats. Key-up speed influences
+this movement while the finger controls the damper. If the pedal
+catches the note, the pedal controls the next fall.
 
 ### Five pianos
 

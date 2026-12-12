@@ -330,29 +330,42 @@ double damperWidth(const Design& d,int key) noexcept {
   const double t=clamp(key/static_cast<double>(std::max(1,d.undamped)),0,1);
   return d.upright?mix(.040,.018,t):mix(.055,.022,t);
 }
+// Store both weights in the original eight bytes per partial. The same
+// contact footprint acts on a struck string and on the sympathetic bank.
+struct DamperMode {float loss,nap;};
 // A wedge seated at 0.115 L absorbs displacement locally. Flexing it
 // also takes energy even if the centre is at a displacement node. The
 // k^4 term keeps the fundamental free of the added slope loss while
 // damping the 7th to 9th partials. See Docs/validation/keyboard-2026-12-12.md.
-double damperFelt(const Design& d,int key,double length,int partialNumber) noexcept {
+DamperMode damperFelt(const Design& d,int key,double length,int partialNumber) noexcept {
   const double a=partialNumber*pi*damperWidth(d,key)/length;
   const double sinc=math::Abs(a)<1e-6?1-a*a/6:math::Sin(a)/a;
-  const double c=math::Cos(2*partialNumber*pi*.115)*sinc;
+  const double centre=partialNumber*pi*.115;
+  const double c=math::Cos(2*centre)*sinc;
   const double disp=.5*(1-c);
   const double u2=(1.7*a)*(1.7*a),u4=u2*u2;
   // A felt pad can follow the mean slope across its footprint. Opposite
   // slopes rock it in opposite directions, even though each still loses
   // energy to local compression. Average cos(kx) before squaring it.
   const double half=.5*a;
-  const double tilt=math::Cos(partialNumber*pi*.115)*(half<1.e-6?1.:math::Sin(half)/half);
+  const double footprint=half<1.e-6?1.-half*half/6.:math::Sin(half)/half;
+  const double tilt=math::Cos(centre)*footprint;
   const double bend=(u4/(1+u4))*tilt*tilt;
-  return .2+.8*std::min(1.,disp+bend);
+  // Estimate the combined loss by applying rocking to the share left
+  // after local compression. This still catches a node under the pad.
+  const double loss=.2+.8*std::min(1.,disp+(1.-disp)*bend);
+  // At first contact the nap moves as a patch. Coherent displacement
+  // loads the surface directly. Let coherent tilt engage up to half
+  // the residual .2 loss as the fibres slide. The backing carries
+  // the rest as it seats. This is a voicing estimate. Since mean^2
+  // <= disp and tilt^2 <= 1, the nap never takes more than total loss.
+  // See Docs/validation/dampers-2026-12-12.md.
+  const double mean=math::Sin(centre)*footprint;
+  const double surface=.8*mean*mean+.1*tilt*tilt;
+  return {static_cast<float>(loss),static_cast<float>(surface/loss)};
 }
-// Nonlinear two-regime wool-nap / dense-core damper engagement:
-// outer wool nap grazes upper partials earlier (high nap -> concave curve),
-// while the denser core engages smoothly on low partials (low nap).
-// Exact 0 at d=0 (open string) and exact 1 at d=1 (fully seated damper).
-constexpr double damperNapCornerHz=900.;
+// Interpolate between nap and core engagement. Both have exact endpoints
+// of zero for a free string and one for a fully seated damper.
 constexpr float damperCoreCurve=2.0f,damperNapBoost=.15f;
 KEYRA_FORCE_INLINE void damperEngageTerms(float d,float& core,float& span) noexcept {
   if(d<=0.f){core=0.f;span=0.f;return;}
@@ -681,7 +694,7 @@ struct KeyData {
   float stray[3][maxKv]{};     // each string's partial against the ratio, wound strings only
   float polar[3][maxKh]{};     // and its partial along the bridge against the one down into it
   float duplexRatio[duplexModes]{};
-  double damperFelt[maxK]{};
+  DamperMode damperFelt[maxK]{};
 };
 struct HfTap {float gain,seconds;};
 struct Tables {
@@ -2006,6 +2019,10 @@ struct Piano::Impl {
   float seatStepKey[keyCount]{},liftStepVal=0.f;
   bool bankAwake[keyCount]{},bankSpeakNonZero[keyCount]{};double bankEnergy[keyCount]{};
   float releaseVel[keyCount]{};
+  // A finger sets the descent speed only while its own key-up is
+  // seating the felt. A pedal taking over ends that descent. Keep
+  // releaseVel independently for a hammer returning under the pedal.
+  float releaseContact[keyCount]{};
   double lastPedalVal=0.;
   std::uint64_t pedalClock=0,lastPedalMoveSample=0;
   float pedalSpeedScale=1.f;
@@ -2990,14 +3007,15 @@ struct Piano::Impl {
     const double along=table->design.upright?.1:.2;
     const double ageScale=keyAgeLossScale(key);
     constexpr double log2e=1.4426950408889634;
-    const double invSr=1./sampleRate,negLog2eInvSr=-log2e*invSr,negLog2eInvNap=-log2e/damperNapCornerHz,invLen=1./key.length;
+    const double invSr=1./sampleRate,negLog2eInvSr=-log2e*invSr,invLen=1./key.length;
     const double bridgeC=key.tension*pi*invLen,tensC=-along*key.young*(pi*pi/8.)*invLen*invLen;
     for(int k=0;k<count;++k){
       const double hertz=f0*key.ratio[k],w=2*pi*hertz;
       const double loss=stringLoss(key,w,ageScale);
       // Dampers hold a partial the less the nearer one of its nodes lies to
       // the felt, averaged across the damper's physical width along the string.
-      const double felt=key.damperFelt[k];
+      const double felt=key.damperFelt[k].loss;
+      v.napWeight[k]=key.damperFelt[k].nap;
       const Double2 decays=math::Exp2(Double2::Of(loss*negLog2eInvSr,(loss+key.damper*felt)*negLog2eInvSr));
       v.open[k]=static_cast<float>(decays[0]);
       v.damped[k]=static_cast<float>(decays[1]);
@@ -3021,12 +3039,6 @@ struct Piano::Impl {
       // 105, 1999). About a fifth of it bends the board, by the bridge's
       // height over it.
       v.tension[k]=k<v.longitudinal?static_cast<float>(tensC*(k+1)*(k+1)):0;
-    }
-    for(int k=0;k<count;k+=2){
-      const double h0=f0*key.ratio[k],h1=(k+1<count)?f0*key.ratio[k+1]:h0;
-      const Double2 nw=Double2::Splat(1.)-math::Exp2(Double2::Of(h0*negLog2eInvNap,h1*negLog2eInvNap));
-      v.napWeight[k]=static_cast<float>(nw[0]);
-      if(k+1<count)v.napWeight[k+1]=static_cast<float>(nw[1]);
     }
     // The same stretch, taken over the swing, also raises the tension while
     // the string is wide, and every partial's pitch with it: by
@@ -4658,15 +4670,14 @@ struct Piano::Impl {
     const double on=1-clamp((pedal-.2)/.52,0,1);
     return std::max(felt,static_cast<float>(on*on));
   }
-  float damperGoal(int index,bool withMute=true) const noexcept {
-    const float felt=withMute?muted():0;
-    if(index>=table->design.undamped||held[index])return felt;
+  float damperGoal(int index) const noexcept {
+    if(index>=table->design.undamped||held[index])return 0.f;
     // The dampers start to clear the strings a fifth of the way down and
     // are off them at three quarters. Felt presses harder the further it is
     // let down, so its loss grows as the square of the way: the last third
     // of the lift is the half pedal, where the strings ring on, shortened.
     const double on=1-clamp((pedal-.2)/.55,0,1);
-    return std::max(felt,static_cast<float>(on*on));
+    return static_cast<float>(on*on);
   }
   // A damper's felt, pressed into its strings, lets them go as it lifts: each
   // string is left a hair off its rest and rings, so that the pedal alone
@@ -4932,7 +4943,7 @@ struct Piano::Impl {
         // Sympathetic strings ring on as Weinreich horizontal/anti-symmetric
         // aftersound modes whose bridge loss is a gentle share of prompt load.
         const double bridgeLoss=bankBridgeShare*key.couplingRe[slot];
-        const double damper=key.damper*key.damperFelt[slot];
+        const double damper=key.damper*key.damperFelt[slot].loss;
         const double pullOne=key.tension*(slot+1)*pi/key.length*(1+key.inharmonicity*(slot+1)*(slot+1))*((slot&1)?-1:1);
         const double drive=2/(key.density*key.length*w)*pullOne;
         const double pull=pullOne*key.strings,driven=drive/sampleRate;
@@ -4959,7 +4970,7 @@ struct Piano::Impl {
         }else back=static_cast<float>(held/answer);
         op=static_cast<float>(math::Exp(-loss/sampleRate));
         dp=static_cast<float>(math::Exp(-(loss+damper)/sampleRate));
-        nap=static_cast<float>(1.-math::Exp(-hertz/damperNapCornerHz));
+        nap=key.damperFelt[slot].nap;
         in=static_cast<float>(driven);
         out=static_cast<float>(pull);
         const double endMass=1./(1.+(hertz/frameEndCorner)*(hertz/frameEndCorner));
@@ -5220,7 +5231,13 @@ struct Piano::Impl {
             const float zg=static_cast<float>(zoneWeightSq[z]>0?math::Sqrt(zoneDirectSq[z]/zoneWeightSq[z]):0.);
             for(int k=0;k<hfLinesPerZone;++k){
               const int lk=z*hfLinesPerZone+k;
-              hfWeightedSignKz[out][k][z]=zg*hfSigns[out][lk];
+              // Zone zero covers the top end of the plain bridge. Here
+              // the Close capsules already share the direct arrival.
+              // Opposite late returns can nearly null a sustained partial
+              // in one channel. The 2/3 pressure ratio is a voicing
+              // estimate. Keep the centre of the board diffuse.
+              const bool opposing=mic==micClose&&z==0&&hfSigns[2*mic][lk]!=hfSigns[2*mic+1][lk];
+              hfWeightedSignKz[out][k][z]=zg*hfSigns[out][lk]*(opposing?2.f/3.f:1.f);
             }
           }
         }
@@ -5488,6 +5505,7 @@ struct Piano::Impl {
   }
   void silence(bool resetFadeQueue=true) noexcept {
     std::fill_n(releaseVel,keyCount,.5f);
+    std::fill_n(releaseContact,keyCount,0.f);
     if(resetFadeQueue){
       clearFadeTiming();
       for(auto& sr:scheduledReleases)sr.active=false;
@@ -5610,7 +5628,7 @@ struct Piano::Impl {
     pedalSmooth=pedal;
     harpSympMix=controls.sympathetic*(1.f-harpDamper());
     aimHarp(true);
-    for(int i=0;i<keyCount;++i){bankDamper[i]=bankDamperGoal(i);damperOn[i]=damperGoal(i,false);bankApplied[i]=-1;}
+    for(int i=0;i<keyCount;++i){bankDamper[i]=bankDamperGoal(i);damperOn[i]=damperGoal(i);bankApplied[i]=-1;}
   }
   // Every `chunk` samples, the same samples however the host cuts its blocks:
   // the bend is taken up, the dampers and the mix move on, and what has
@@ -5631,7 +5649,8 @@ struct Piano::Impl {
     bool sounding=false;
     for(int i=0;i<keyCount;++i){
       const float seatStep=seatStepKey[i];
-      const float goal=damperGoal(i);
+      const float lifted=damperGoal(i);
+      const float goal=std::max(lifted,muted());
       Voice& v=voices[i];
       if(v.active){
         auto& own=ownMotion[i];
@@ -5645,8 +5664,15 @@ struct Piano::Impl {
         if(fastAbsf(v.boltEnv)<still)v.boltEnv=0;
         if(fastAbsf(v.boltX1)+fastAbsf(v.boltX2)<still)v.boltX1=v.boltX2=0;
         if(fastAbsf(v.boltY1)+fastAbsf(v.boltY2)<still)v.boltY1=v.boltY2=0;
+        // Only a physical key damper can follow the finger. Mute has
+        // its own felt, including on the undamped top strings. A partial
+        // pedal limits the remaining key travel and a catch ends it.
+        auto& contact=releaseContact[i];
+        contact=std::min(contact,lifted);
+        if(v.damper>=contact||goal>lifted)contact=0.f;
         if(v.damper!=goal){
-          const float velGrade=static_cast<float>(mix(.50,1.48,releaseVel[i]))/(1.f+.42f*bassInertia[i]*v.strikeVel);
+          const float velocity=contact==1.f?releaseVel[i]:.5f+(releaseVel[i]-.5f)*contact;
+          const float velGrade=static_cast<float>(mix(.50,1.48,velocity))/(1.f+.42f*bassInertia[i]*v.strikeVel);
           const float step=goal>v.damper?seatStep*velGrade:liftStep;
           v.damper+=(goal-v.damper)*step;
           if(fastAbsf(v.damper-goal)<.002f)v.damper=goal;
@@ -5676,7 +5702,6 @@ struct Piano::Impl {
       if(bankDamper[i]!=bGoal){bankDamper[i]+=(bGoal-bankDamper[i])*(bGoal>bankDamper[i]?seatStep:liftStep);if(fastAbsf(bankDamper[i]-bGoal)<.002f)bankDamper[i]=bGoal;}
       // The damper alone, without Mute's felt, which lets go of no string
       // at once. No two dampers leave their strings at the same height.
-      const float lifted=damperGoal(i,false);
       if(damperOn[i]!=lifted){const float before=damperOn[i];
         damperOn[i]+=(lifted-before)*(lifted>before?seatStep:liftStep);if(fastAbsf(damperOn[i]-lifted)<.002f)damperOn[i]=lifted;
         const float leaves=.2f+.6f*static_cast<float>(seeded(i,17).uniform());
@@ -9124,6 +9149,7 @@ void Piano::strike(int key,float velocity,float soft,std::uint32_t chance) noexc
   }
   auto repeat=p.repetition(key,velocity);
   p.releaseVel[key]=.5f;
+  p.releaseContact[key]=0.f;
   p.clearScheduledRelease(key);
   if(p.fadeLag>0)p.fadeTimingActive[key]=true;
   Voice& v=p.voices[key];
@@ -9238,7 +9264,7 @@ void Piano::holdDamper(int key,bool held) noexcept {
 }
 int Piano::firstUndampedKey() const noexcept {return impl->table->design.undamped;}
 float Piano::damperWeight(int key) const noexcept {
-  return key>=0&&key<keyCount?impl->damperGoal(key,false):0.f;
+  return key>=0&&key<keyCount?impl->damperGoal(key):0.f;
 }
 void Piano::setPedal(float travel,float maxLift) noexcept {
   auto& p=*impl;travel=clampf(travel,0,1);
@@ -9291,6 +9317,7 @@ void Piano::triggerKeyUp(int key,float strikeVelocity,float heldSeconds,float da
   damperContact=clampf(damperContact,0.f,1.f);
   const float rv=clampf(releaseVelocity,0,1);
   p.releaseVel[key]=rv;
+  p.releaseContact[key]=damperContact;
   if(p.fadeState==Impl::FadeState::fadeOut){
     auto& ps=p.pendingStrikes[key];
     if(ps.struck||ps.keyDown){
@@ -9375,6 +9402,7 @@ void Piano::process(float* left,float* right,float* const* mics,float* const* me
       for(int k=0;k<keyCount;++k){
         if(!copy[k].keyUp)continue;
         p.releaseVel[k]=copy[k].releaseVelocity;
+        p.releaseContact[k]=copy[k].upDamperContact;
         const std::uint64_t relClock=fadeBaseClock+static_cast<std::uint64_t>(copy[k].upFadeAt);
         const std::uint64_t target=relClock+p.fadeLag;
         p.scheduleRelease(k,relClock,target,target,
