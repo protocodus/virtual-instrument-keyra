@@ -126,6 +126,66 @@ void checkReleaseVelocity(Bench& b){
   check(actionDb(.95f,fast)>actionDb(.1f,slow)+2.,"faster release makes a louder key return");
 }
 
+void checkReleaseSpectrum(Bench& b){
+  // Compare a hard A2 held open with the same strike released at 90 ms.
+  // The damper should quiet the body without stripping the upper partials
+  // as quickly as the old pointwise slope loss (over 14 dB on both pianos).
+  struct Bands{double body,treble;};
+  for(auto body:{keyra::model::Body::concertGrand,keyra::model::Body::upright}){
+    auto p=strings();p.body=body;p.roomHeard=false;p.sympathetic=0;p.gain=.15f;
+    const auto measure=[&](bool release){
+      b.start(p);
+      constexpr double gate=.090,span=.035;
+      const double from=.125+b.engine.outputLatencySamples()/b.take.rate;
+      b.engine.noteOn(45,1.f);b.run(gate);
+      if(release)b.engine.noteOff(45);
+      b.run(from+span-gate);
+      check(b.take.safe(),"forte release spectrum stays finite and bounded");
+      // Sum power in the Hann-windowed bins from 125 to 160 ms after impact.
+      const double bin=b.take.rate/(b.take.at(from+span)-b.take.at(from));
+      const auto band=[&](double lo,double hi){
+        double power=0;
+        for(int i=1;i*bin<hi;++i)
+          if(i*bin>=lo)power+=std::pow(10.,b.take.tone(i*bin,from,from+span)/10);
+        return 10*std::log10(power);
+      };
+      return Bands{band(200,1000),band(2500,6000)};
+    };
+    const auto held=measure(false),released=measure(true);
+    const double low=held.body-released.body,high=held.treble-released.treble;
+    std::cout<<keyra::bodyNames[static_cast<int>(body)]<<" A2 release attenuates 200-1000 Hz by "
+             <<low<<" dB and 2.5-6 kHz by "<<high<<" dB\n";
+    check(low>2&&low<10,"the damper attenuates the low and middle partials of A2");
+    check(high>5&&high<13,"a short forte A2 retains treble as the damper seats");
+  }
+}
+
+void checkClosePair(Bench& b){
+  // The field of one board mode can be quite even while the delayed
+  // radiation cancels it. These were the biggest persistent losses at
+  // normal width. Measure the combined sound, including the room.
+  using Body=keyra::model::Body;
+  struct Spot{Body body;int note;};
+  for(auto spot:{Spot{Body::concertGrand,81},Spot{Body::upright,82},
+                 Spot{Body::studioGrand,94},Spot{Body::babyGrand,68},
+                 Spot{Body::parlorGrand,80},Spot{Body::upright,92},
+                 Spot{Body::babyGrand,83}}){
+    keyra::Parameters p;p.body=spot.body;
+    b.start(p);
+    b.engine.noteOn(spot.note,96.f/127);
+    b.run(.51);
+    double ll=0,rr=0,mm=0;
+    const auto delay=static_cast<std::size_t>(b.engine.outputLatencySamples());
+    for(auto i=b.take.at(.05)+delay;i<b.take.at(.5)+delay;++i){
+      const double l=b.take.audio[2*i],r=b.take.audio[2*i+1];
+      ll+=l*l;rr+=r*r;mm+=.25*(l+r)*(l+r);
+    }
+    check(b.take.safe()&&ll>0&&rr>0,"close pair has two live channels");
+    check(2*mm>.08*(ll+rr),"the close pair does not lose 11 dB when summed to mono");
+    check(std::max(ll,rr)<16*std::min(ll,rr),"neither close channel falls 12 dB behind");
+  }
+}
+
 void checkRepetition(Bench& b){
   // Sostenuto holds the damper clear and Mechanics is silent. The second
   // hammer alone can reveal the interval from final finger lift to impact.
@@ -209,7 +269,7 @@ void checkPedalSpeed(Bench& b){
 
 int main(){
   auto bench=std::make_unique<Bench>();auto& b=*bench;auto& e=b.engine;
-  checkReleaseVelocity(b);checkPedalSpeed(b);checkRepetition(b);
+  checkReleaseVelocity(b);checkReleaseSpectrum(b);checkClosePair(b);checkPedalSpeed(b);checkRepetition(b);
   {
     check(keyra::Parameters{}.mechanics==keyra::defaultMechanicsGain,
           "a new instrument uses the chosen Mechanics gain");

@@ -330,18 +330,22 @@ double damperWidth(const Design& d,int key) noexcept {
   const double t=clamp(key/static_cast<double>(std::max(1,d.undamped)),0,1);
   return d.upright?mix(.040,.018,t):mix(.055,.022,t);
 }
-// Spatial average of transverse displacement sin^2(n pi x / L) plus flexural
-// slope damping cos^2(n pi x / L) across a felt damper of width damperWidth
-// centred at 0.115 L, mapped onto [0.2, 1.0]. The k^4 flexural term keeps
-// n = 1 anchored for the 7-12 s full-pedal decay while filling the n = 7-9
-// displacement-node comb null that otherwise lets upper partials whistle.
+// A wedge seated at 0.115 L absorbs displacement locally. Flexing it
+// also takes energy even if the centre is at a displacement node. The
+// k^4 term keeps the fundamental free of the added slope loss while
+// damping the 7th to 9th partials. See Docs/validation/keyboard-2026-12-12.md.
 double damperFelt(const Design& d,int key,double length,int partialNumber) noexcept {
   const double a=partialNumber*pi*damperWidth(d,key)/length;
   const double sinc=math::Abs(a)<1e-6?1-a*a/6:math::Sin(a)/a;
   const double c=math::Cos(2*partialNumber*pi*.115)*sinc;
   const double disp=.5*(1-c);
   const double u2=(1.7*a)*(1.7*a),u4=u2*u2;
-  const double bend=(u4/(1+u4))*.5*(1+c);
+  // A felt pad can follow the mean slope across its footprint. Opposite
+  // slopes rock it in opposite directions, even though each still loses
+  // energy to local compression. Average cos(kx) before squaring it.
+  const double half=.5*a;
+  const double tilt=math::Cos(partialNumber*pi*.115)*(half<1.e-6?1.:math::Sin(half)/half);
+  const double bend=(u4/(1+u4))*tilt*tilt;
   return .2+.8*std::min(1.,disp+bend);
 }
 // Nonlinear two-regime wool-nap / dense-core damper engagement:
@@ -1121,6 +1125,99 @@ void designStrings(Tables& t,int body) noexcept {
 double shade(double amount,double hertz) noexcept {
   return 1-amount+.7*amount/math::Sqrt(1+hertz*hertz/(500.*500.));
 }
+// A mode with reasonable L/R levels can still cancel a delayed arrival.
+// Check the *sum* heard by the close pair at the strings' fundamentals.
+// Only the uncertain scattered pressure is adjusted. The bridge admittance,
+// strings, direct rays and other microphones retain their own designs.
+// Reference geometry is the open lid at 48 kHz, as in KeyraLevels.
+// See Docs/validation/keyboard-2026-12-12.md for assumptions and limits.
+void calibrateClosePair(Tables& t) noexcept {
+  using math::Complex;
+  constexpr double rate=48000.;
+  const auto& spec=t.mic[micClose];
+  auto& scatter=t.diffuse[micClose];
+  // Use the existing modal phase limit and allow the single-mode 1.68
+  // level tolerance on each side of the combined field (about 9 dB).
+  constexpr double maxApart=130.*pi/180.,maxRatio=1.68*1.68;
+  const auto hp0=filters::Design(Shape::HighPass,t.crossover,.5412,0.,rate);
+  const auto hp1=filters::Design(Shape::HighPass,t.crossover,1.3066,0.,rate);
+  const auto lp=filters::Design(Shape::LowPass,8000.,.54,0.,rate);
+  const auto bhp=filters::Design(Shape::HighPass,t.besideLow,.7071067811865476,0.,rate);
+  const double pole=math::Exp(-2*pi*t.besideHigh/rate);
+  // A mode can meet neighbouring strings. Recheck them once after the
+  // first projection. This runs when building the board, never on a strike.
+  for(int pass=0;pass<2;++pass)for(int i=0;i<keyCount;++i){
+    const auto& key=t.keys[i];
+    const double hz=key.hertz*math::Pow(2.,key.stretchCents/1200.);
+    if(hz<400.||hz>t.crossover)continue;
+    int at=0;float fraction=0;
+    bridgeSegment(key,at,fraction);
+    fraction=trebleBridgeMix(i,fraction);
+    const double w=2*pi*hz;
+    const Complex z=math::Polar(1.,-w/rate),one(1.,0.);
+    const auto response=[&](const Biquad& f){
+      return (Complex(f.b0,0.)+z*(Complex(f.b1,0.)+z*f.b2))/(one+z*(Complex(f.a1,0.)+z*f.a2));
+    };
+    // Same crossover, adjacent radiation and rounded delays as boardPressure.
+    const auto high=response(hp0)*response(hp1)*response(lp);
+    const auto beside=response(bhp)*(t.besideGain*(1.-pole))/(one-z*pole);
+    Complex h[2]{},row[2][maxModes];
+    const auto tap=[&](HfTap a){
+      return math::Polar(a.gain,-w*math::Round(a.seconds*rate)/rate);
+    };
+    for(int ch=0;ch<2;++ch)for(int p=at;p<=at+1;++p){
+      const auto main=tap(t.hfDirect[micClose][ch][p])+tap(t.hfFloor[micClose][ch][p])*spec.floor+
+         tap(t.hfLid[lidStops-1][micClose][ch][p])*(spec.lid*micHfLidScale(t.design.upright,micClose,p));
+      Complex side{};
+      for(const auto& ray:t.hfDiffuse[micClose][ch][p])side+=tap(ray)*.45;
+      h[ch]+=((high+beside)*main+beside*side)*(p==at?1.-fraction:fraction);
+    }
+    double aa=0,ab=0,bb=0,weight[maxModes];
+    for(int k=0;k<t.modes;++k){
+      // Resolve the two components of a damped modal rotation driven
+      // at this bridge position. Use the board's nominal modal losses.
+      const double omega=2*pi*t.modeHertz[k],s=.5*omega*t.modeLoss[k];
+      const double force=mix(t.modeIn[at][k],t.modeIn[at+1][k],fraction);
+      const Complex delay=z*math::Exp(-s/rate);
+      const Complex a=one-delay*math::Cos(omega/rate),b=delay*math::Sin(omega/rate);
+      const Complex g=Complex(force/rate,0.)/(a*a+b*b);
+      row[0][k]=g*a;row[1][k]=g*b;
+      // Minimise fractional changes to scattering, weighted by how much
+      // this mode contributes. A remote or inaudible mode gets little say.
+      double power=0;
+      for(int ch=0;ch<2;++ch)power+=.5*math::Norm(Complex(scatter[ch][0][k],scatter[ch][1][k]));
+      weight[k]=power*power*(math::Norm(row[0][k])+math::Norm(row[1][k]));
+      for(int part=0;part<2;++part){
+        const auto x=row[part][k];
+        aa+=weight[k]*x.Real()*x.Real();
+        ab+=weight[k]*x.Real()*x.Imag();
+        bb+=weight[k]*x.Imag()*x.Imag();
+        for(int ch=0;ch<2;++ch)
+          h[ch]+=x*(t.direct[micClose][ch][part][k]+spec.floor*t.floor[micClose][ch][part][k]+
+                    spec.lid*t.lid[lidStops-1][micClose][ch][part][k]+scatter[ch][part][k]);
+      }
+    }
+    const double l=math::Abs(h[0]),r=math::Abs(h[1]),det=aa*bb-ab*ab;
+    if(!(l>0.&&r>0.&&det>1.e-12*aa*bb))continue;
+    const double phase=math::Arg(h[1]*math::Conj(h[0]));
+    const double turn=.5*(clamp(phase,-maxApart,maxApart)-phase);
+    const double ratio=clamp(r/l,1./maxRatio,maxRatio);
+    if(turn==0.&&ratio==r/l)continue;
+    // Keep total L/R power and mean phase at this frequency. Solve the
+    // two real constraints (in-phase and quadrature) by weighted projection.
+    const double mag=math::Sqrt((l*l+r*r)/(1.+ratio*ratio));
+    for(int ch=0;ch<2;++ch){
+      const Complex error=h[ch]*(math::Polar(ch?ratio*mag/r:mag/l,ch?turn:-turn)-one);
+      const double a=(bb*error.Real()-ab*error.Imag())/det,b=(aa*error.Imag()-ab*error.Real())/det;
+      for(int part=0;part<2;++part)for(int k=0;k<t.modes;++k){
+        const auto x=row[part][k];
+        scatter[ch][part][k]+=static_cast<float>(weight[k]*(a*x.Real()+b*x.Imag()));
+      }
+    }
+  }
+}
+
+
 void designBoard(Tables& t,int body){
   const Design& d=t.design;
   const ribbed::BoardData& rb=ribbed::board(body);
@@ -1685,6 +1782,7 @@ void designBoard(Tables& t,int body){
       passed=std::max(passed,low/(1+low)/(1+high));}
     t.besideGain=most>0&&passed>0?math::Sqrt(most/passed):0.;
   }
+  calibrateClosePair(t);
   for(int p=0;p<points;++p)for(int q=0;q<points;++q){
     const double d=math::Abs(static_cast<double>(p-q))*keyboardWidth/(points-1.);
     const double bd=frameBeta*d;
@@ -2260,11 +2358,12 @@ struct Piano::Impl {
     BiquadState lfHp[outs]{},lfLp[outs]{};
     protocodus::dsp::microphones::Microphone circuit[micCount][2]{};
     bool computed[micCount]{};
+    int bassHistory=0;
     void clear(int besideFloats=points*besideMaxStride) noexcept {
       math::MemSet(boardRe,0,sizeof(boardRe));math::MemSet(boardIm,0,sizeof(boardIm));
       math::MemSet(line,0,sizeof(line));
       math::MemSet(lineBeside,0,static_cast<std::size_t>(besideFloats)*sizeof(float));
-      math::MemSet(lineStruck,0,sizeof(lineStruck));
+      math::MemSet(lineStruck,0,sizeof(lineStruck));bassHistory=0;
       roomTank.Clear();
       math::MemSet(roomBondState,0,sizeof(roomBondState));math::MemSet(roomTopState,0,sizeof(roomTopState));
       math::MemSet(earlyShelfIn,0,sizeof(earlyShelfIn));math::MemSet(earlyShelfState,0,sizeof(earlyShelfState));
@@ -7243,6 +7342,7 @@ struct Piano::Impl {
   void mirrorReceiver(Radiation& dst,const Radiation& src,int mic,int frames) const noexcept {
     std::copy_n(src.boardRe,modes,dst.boardRe);
     std::copy_n(src.boardIm,modes,dst.boardIm);
+    dst.bassHistory=src.bassHistory;
     const auto copyShadowRing=[frames](float* to,const float* from,int at,int span){
       std::copy_n(from+at,frames,to+at);
       syncRingShadow(to,at,frames,span);
@@ -7777,6 +7877,13 @@ struct Piano::Impl {
       }
       if(any){pushIdx[totalCount]=p;pushVal[totalCount]=pushBuf[p];++totalCount;}
     }
+    // Only the bass bridge feeds the extra LF path. If its dry input has
+    // been zero for a whole delay ring, omit the zero tap products. The
+    // LF filters below still run until their own states have cleared.
+    path.bassHistory=std::max(0,path.bassHistory-frames);
+    for(int p=ribbed::kTreblePoints;p<points;++p){
+      if(maxChunkMagBits(struck[p],frames)!=0){path.bassHistory=lineSpan+chunk;break;}
+    }
     const int bridgeCount=totalCount-rimCount;
     const int* bridgeIdx=pushIdx+rimCount;
     const float* const* bridgeVal=pushVal+rimCount;
@@ -8165,7 +8272,7 @@ struct Piano::Impl {
   }
   KEYRA_FORCE_INLINE void accumArrivalsChannel(Radiation& path,int out,int frames,float (&lfBuf)[chunk],bool& anyLf) const noexcept {
     float* pressure=path.pressure[out];
-    const int count=tapCount[out],trebleCount=tapTrebleCount[out];
+    const int count=tapCount[out],trebleCount=path.bassHistory?tapTrebleCount[out]:count;
     const Tap* arrivals=taps[out];
     const float* lfPt=lfPointNow[out];
     const int besideCount=tapBesideCount[out];
@@ -8253,7 +8360,7 @@ struct Piano::Impl {
     const int pairIdx=(out0==roomOut)?micCount:(out0/2);
     if(frames==chunk&&pairSharedMainTaps[pairIdx]){
       float* p0=path.pressure[out0],*p1=path.pressure[out1];
-      const int count=tapCount[out0],trebleCount=tapTrebleCount[out0];
+      const int count=tapCount[out0],trebleCount=path.bassHistory?tapTrebleCount[out0]:count;
       const Tap* a0=taps[out0],*a1=taps[out1];
       const float* lfPt0=lfPointNow[out0],*lfPt1=lfPointNow[out1];
       {

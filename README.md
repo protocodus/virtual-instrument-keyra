@@ -50,6 +50,14 @@ committed; `Docs/decisions.md` records the verdicts. The
 
 ## Version history
 
+### 3.4.1 — in development — damper release and close microphones
+
+Short, hard repeats retain more of their upper partials as the damper
+seats. Several notes that lost much of their level in mono now come
+through more clearly. The five pianos keep 3.4.0's touch and action.
+Existing patches keep their settings and may sound different. See the
+[keyboard sweep and recording comparisons](Docs/validation/keyboard-2026-12-12.md).
+
 ### 3.4.0 — in development — repeated notes
 
 Rapid repeats respond to how long the key has been up and how far the
@@ -1631,6 +1639,11 @@ the speaking string enters the hammer contact. Other strings keep driving it
 through the bridge and frame while the key sounds. The upright has no duplex
 scales.
 
+A damper touches a length of string. Local compression absorbs energy
+across the felt. To model the pad rocking as a whole, Keyra averages the
+string slope over that length before computing the energy lost to rocking.
+Opposing slopes partly cancel, leaving more treble as the damper seats.
+
 ### Five pianos
 
 | Piano | A0's speaking length | Soundboard | First plain-steel key | First key without a damper |
@@ -1740,6 +1753,13 @@ channels stand within 0.1 of the Salamander grand's in every octave from
 recordings at hand show no steady lean of low keys to one side and high
 keys to the other, so the model adds none: where a key sits in the image
 is what the board and the microphones give it.
+
+For the close pair, Keyra also checks how the board modes combine with
+delayed sound at each string's fundamental from 400 Hz to the crossover.
+At setup it adjusts the scattered part of the pickup where the sum would
+leave a deep mono cancellation or a large difference between channels.
+The microphones share these adjustments across all the notes exciting a
+mode. The check assumes an open lid at 48 kHz.
 
 ### Controls
 
@@ -1992,19 +2012,14 @@ is written independently of it.
   thump arrives up to 10 ms later.
   That library's five layers cover wide velocity ranges; the velocity each
   was played at is not documented.
-- **An image right in the mean, not mode by mode.** How alike a pair's
-  two channels are is the sound field's average at each frequency; which
-  side each mode falls on is the smeared plate's and the draw of the
-  room's phases, not a ribbed board's. In the octave at 250 Hz the close
-  pair's channels are 0.01 alike where the Salamander grand's are −0.17
-  (150 notes, each within 0.04), and single octaves of other pairs stand
-  up to 0.3 off the law's mean: the upright's close pair is −0.29 alike
-  in the octave at 1 kHz, where the mean is near 0. The benchmark's
-  stereo balance stands 4.8 to 5.0 dB from the
-  recording's, and its other stereo score cannot tell in step from out of
-  step. The benchmark's upright is recorded with a coincident ribbon pair
-  and none of its recordings is of a pair out in a room, so the upright's
-  image and the room pairs' have no recording beside them.
+- **Stereo placement varies by key.** The ribbed board, the microphones
+  and the phases of scattered sound determine where a note sits. A single
+  note can still lean to one side or lose level in mono. The 3.4.1
+  [keyboard sweep](Docs/validation/keyboard-2026-12-12.md) found the
+  largest remaining mono loss on the Baby Grand's soft F4. The open-lid
+  check covers a range of fundamentals and cannot predict every partial,
+  lid position or room. The Helsinki upright uses a coincident ribbon
+  pair, so its balance is a limited reference for Keyra's spaced pair.
 - **Less top end than 1.0.0.** On the first demo's phrase the concert grand
   holds 2 dB less in the 4 kHz octave and 7 dB less at 8 kHz than 1.0.0's
   grand; Hammer at +0.6 holds 4, 7 and 18 dB more in the 2, 4 and 8 kHz

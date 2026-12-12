@@ -22,7 +22,7 @@ endif()
 
 # C is required in addition to C++: JUCE's macOS plug-in wrappers (AU and
 # Standalone) compile C/Objective-C sources with non-Xcode generators too.
-project(Keyra VERSION 3.4.0 LANGUAGES C CXX)
+project(Keyra VERSION 3.4.1 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -246,6 +246,8 @@ if(KEYRA_BUILD_TOOLS)
     # the piano model's own, below the engine (Tools/compare_model_notes.py).
     add_executable(keyra_render Tools/render.cpp)
     target_link_libraries(keyra_render PRIVATE KeyraDSP)
+    add_executable(KeyraKeyboardProbe EXCLUDE_FROM_ALL Tools/keyboard_probe.cpp)
+    target_link_libraries(KeyraKeyboardProbe PRIVATE KeyraDSP)
     add_executable(render_model Tools/render_model.cpp)
     target_link_libraries(render_model PRIVATE KeyraDSP)
 
