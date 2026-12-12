@@ -7418,3 +7418,17 @@ independent touch variation and full velocity range of 3.3.3.
 
 This is a listening preference. The [comparison and range checks](validation/repeated-notes-2026-12-12.md)
 describe the stimulus, matching trims and limits of the model.
+
+## 2026-12-12 — Five pianos, option C
+
+The owner chose **C** from the five-piano comparison. A was 3.3.3,
+B was the chosen 3.4.0 repetition model, and C was 3.4.1 (`6504ca5`).
+Keep B's independent touch and action with C's damper, close
+microphone response and voicing. The earlier repeated-note study used
+the same letters for different versions.
+
+The owner still hears too much sameness in fast, loud repeats.
+The opening figure plays A2 eight times per second at MIDI velocity
+127, each key held for 88 ms. Use that figure to compare changes
+to the contact on rapid repeats. The listening choice establishes
+the baseline for that work. [Calibration and tradeoffs](validation/keyboard-2026-12-12.md).
