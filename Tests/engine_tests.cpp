@@ -242,6 +242,26 @@ void checkRepetition(Bench& b){
   check(first==b.take.audio,"reset restores the touch sequence and per-key contact history");
   check(fast>7.5&&fast<9.,"rapid mezzo-forte repeats preserve the chosen touch spread");
   check(figure(127)<2.,"rapid full-velocity attacks keep their power");
+
+  // The chosen first eight Upright A2s from the loud-repeat study.
+  // Leave the first, fully recovered blow out of the spread. Measure
+  // both colour and weight so pure gain variation cannot pass by itself.
+  keyra::Parameters upright;upright.body=keyra::model::Body::upright;
+  b.start(upright);
+  double sum=0,squares=0,lo=1e9,hi=-1e9;
+  for(int i=0;i<8;++i){
+    const double from=b.now()+e.outputLatencySamples()/b.take.rate;
+    e.noteOn(45,1.f);b.run(.088);e.noteOff(45);b.run(.037);
+    if(i==0)continue;
+    const double colour=b.take.above(2500,from,from+.070);
+    const double level=b.take.db(from,from+.070);
+    sum+=colour;squares+=colour*colour;
+    lo=std::min(lo,level);hi=std::max(hi,level);
+  }
+  const double spread=std::sqrt(std::max(0.,(squares-sum*sum/7)/7));
+  std::cout<<"Upright A2 repeats, attack colour SD "<<spread<<" dB, level range "<<hi-lo<<" dB\n";
+  check(b.take.safe()&&spread>.75&&spread<1.6,"fortissimo repeats vary in attack colour");
+  check(hi-lo>.6&&hi-lo<2.,"a flexible shank varies the weight of loud repeats within bounds");
   e.setSteadyStrikesForMeasurement(true);
 }
 

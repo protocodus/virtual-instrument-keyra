@@ -50,7 +50,14 @@ committed; `Docs/decisions.md` records the verdicts. The
 
 ## Version history
 
-### 3.4.1 — in development — damper release and close microphones
+### 3.4.2 — 2026-12-12 — more varied fortissimo repeats
+
+On rapid loud repeats, the hammer can meet firmer or softer felt and
+transfer slightly different weight to the strings. The first strike,
+MIDI timing, velocity endpoints and saved settings stay the same.
+See the [listening choice and repeat tests](Docs/validation/fortissimo-2026-12-12.md).
+
+### 3.4.1 — 2026-12-12 — damper release and close microphones
 
 Short, hard repeats retain more of their upper partials as the damper
 seats. Several notes that lost much of their level in mono now come
@@ -58,7 +65,7 @@ through more clearly. The five pianos keep 3.4.0's touch and action.
 Existing patches keep their settings and may sound different. See the
 [keyboard sweep and recording comparisons](Docs/validation/keyboard-2026-12-12.md).
 
-### 3.4.0 — in development — repeated notes
+### 3.4.0 — 2026-12-12 — repeated notes
 
 Rapid repeats respond to how long the key has been up and how far the
 previous blow compressed the felt. A grand can repeat with less key lift
@@ -1638,6 +1645,13 @@ speaking string's damper is down. At a strike, sympathetic motion already on
 the speaking string enters the hammer contact. Other strings keep driving it
 through the bridge and frame while the key sounds. The upright has no duplex
 scales.
+
+At full velocity each blow still starts at full hammer speed. On a
+rapid restrike the previous felt compression affects how much the next
+contact can vary. A firmer part of the felt reaches the dense core
+sooner. Keyra estimates how much of the flexible shank moves with the
+hammer from the duration of contact. The effect tapers towards the
+shortest strings and disappears when the action has recovered.
 
 A damper touches a length of string. Local compression absorbs energy
 across the felt. To model the pad rocking as a whole, Keyra averages the

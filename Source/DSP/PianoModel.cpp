@@ -3184,7 +3184,7 @@ struct Piano::Impl {
     return static_cast<float>(clamp(math::Log(voiced/blowSpeed(index,velocity,controls.dynamics))/math::Log(voiced/slowest),0.,1.));
   }
   struct Repetition {
-    double compliance=0,shortRun=0,play=0;
+    double compliance=0,shortRun=0,play=0,patchHardness=0;
   };
   Repetition repetition(int index,double velocity) const noexcept {
     const auto& last=returns[index];
@@ -3311,18 +3311,23 @@ struct Piano::Impl {
     // Start just touching the closest string of the unison so no string begins embedded.
     c.position=c.start=minMet;c.deepest=0;
     c.mass=key.hammerMass*c.strings;
+    // A short, stiff impact couples less of the flexible shank to
+    // the head. For F = K x^p at fixed speed the contact time scales
+    // as K^(-1/(p+1)). Using that ratio for effective impact inertia
+    // is an estimate. Launch speed and the mass at the catch are fixed.
+    if(repeat.patchHardness!=0.)c.mass*=math::Pow(10.,-repeat.patchHardness/(1.+key.hammerExponent));
     c.catchMass=key.hammerMass;
     // Stulov finite-memory hereditary felt:
     // F(t) = K_inst * [ x(t)^p - (eps/tau) int_0^t x(xi)^p exp(-(t-xi)/tau) dxi ]
     const double eps=clamp(key.hammerEps,0.,.95);
     const double ageKeyJitter=(seeded(static_cast<int>(controls.body),index,137).uniform()*2.-1.)*.18*controls.age;
-    const double kRel=key.hammerStiffness*math::Pow(10.,strikeFelt+1.0*controls.hammer-4.15*controls.felt-(upright?0:.4*soft)-.14*restrikeComp+ageKeyJitter);
+    const double kRel=key.hammerStiffness*math::Pow(10.,strikeFelt+repeat.patchHardness+1.0*controls.hammer-4.15*controls.felt-(upright?0:.4*soft)-.14*restrikeComp+ageKeyJitter);
     const double kInst=kRel/(1-eps);
     const double tau=key.hammerTau*(upright?1.:1.+.22*soft)*(1.+.18*restrikeComp);
     c.alpha=tau>0?math::Exp(-1/(rate*tau)):0.;
     const double instScale=1-eps*(1-c.alpha),memScale=eps*c.alpha;
     const double core=std::max(key.hammerCore,key.feltCore*math::Pow(10.,1.2*controls.felt))
-      *math::Pow(10.,-.40*controls.hammer+(upright?0:.15*soft));
+      *math::Pow(10.,-.40*(controls.hammer+repeat.patchHardness)+(upright?0:.15*soft));
     c.invCore=core>0?1/core:0.;
     c.exponent=key.hammerExponent;
     for(int j=0;j<3;++j){c.hist[j]=0;c.prevX[j]=0;c.instant[j]=0;c.memory[j]=0;}
@@ -9117,7 +9122,7 @@ void Piano::strike(int key,float velocity,float soft,std::uint32_t chance) noexc
     p.recomputeFadeOutLag();
     return;
   }
-  const auto repeat=p.repetition(key,velocity);
+  auto repeat=p.repetition(key,velocity);
   p.releaseVel[key]=.5f;
   p.clearScheduledRelease(key);
   if(p.fadeLag>0)p.fadeTimingActive[key]=true;
@@ -9165,7 +9170,19 @@ void Piano::strike(int key,float velocity,float soft,std::uint32_t chance) noexc
     const double room=std::max(0.,made.length*made.strike-.5*feltWidth(key));
     const double spread=std::min(mix(strikeShiftSpread,.0008,repeat.play),room/(2*math::Sqrt(3.)));
     shift=spread*draw();
-    p.strikeFelt=mix(strikeFeltSpread,.05,repeat.play)*draw();}
+    const double patch=draw();
+    p.strikeFelt=mix(strikeFeltSpread,.05,repeat.play)*patch;
+    // A hard, fast restrike can find the packed groove or its softer
+    // shoulder. A firmer patch also meets the dense core sooner. Use
+    // the hammer control's stiffness/depth relation and the same draw.
+    // These are estimates for the loud-repeat listening study. Taper
+    // toward the short treble strings, sensitive to contact duration.
+    if(repeat.play>0.&&velocity>.78){
+      const double hard=cosineRamp((velocity-.78)/.22);
+      const double treble=cosineRamp((key-51.)/27.);
+      repeat.patchHardness=.22*hard*(1.-treble)*clamp(repeat.play*patch,-1.,1.);
+    }
+  }
   if(shift==0){
     std::copy_n(made.shape,v.partials,p.strikeShape);
   }else{

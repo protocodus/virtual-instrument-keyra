@@ -7432,3 +7432,14 @@ The opening figure plays A2 eight times per second at MIDI velocity
 127, each key held for 88 ms. Use that figure to compare changes
 to the contact on rapid repeats. The listening choice establishes
 the baseline for that work. [Calibration and tradeoffs](validation/keyboard-2026-12-12.md).
+
+## 2026-12-12 — Fast, loud repeats, option C
+
+After choosing 3.4.1 the owner identified sameness in fast, loud
+repetitions. In the new comparison A was the chosen 3.4.1, B varied
+the local stiffness and depth of the hammer felt together, and C also
+varied effective impact inertia with estimated contact duration.
+
+The owner chose **C**. Use it for 3.4.2. Keep the existing velocity
+endpoints, independent touch sequence, MIDI timing and the 3.4.1 damper
+and microphone calibration. [Measurements and limitations](validation/fortissimo-2026-12-12.md).
