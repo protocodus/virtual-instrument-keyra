@@ -7443,3 +7443,15 @@ varied effective impact inertia with estimated contact duration.
 The owner chose **C**. Use it for 3.4.2. Keep the existing velocity
 endpoints, independent touch sequence, MIDI timing and the 3.4.1 damper
 and microphone calibration. [Measurements and limitations](validation/fortissimo-2026-12-12.md).
+
+## 2026-12-12 — Short releases and treble pickup, option B
+
+In the level-matched comparison, **A** was 3.4.2 at `8898e31` with
+the revised Baby Grand preset. **B** was 3.4.3 at `fd31abd`. It changed
+how the damper felt meets the string, how a pedal catch affects the
+next release and how the Close pair picks up the top of the bridge.
+
+The owner said the new model sounded good. Keep **B** as the sound
+reference for further development. This listening decision covers the
+combined model. Keep the Baby Grand and Upright E7 tradeoffs in the
+[next listening checks](validation/dampers-2026-12-12.md).
