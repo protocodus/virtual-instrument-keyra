@@ -106,6 +106,31 @@ void operator delete(void* p) noexcept {std::free(p);}void operator delete[](voi
 void operator delete(void* p,std::size_t) noexcept {std::free(p);}void operator delete[](void* p,std::size_t) noexcept {std::free(p);}
 
 namespace {
+void checkIdleLevels(Bench& b){
+  auto& e=b.engine;
+  const auto attack=[&](float gain,float width,bool prime){
+    b.start(keyra::Parameters{});
+    auto p=keyra::Parameters{};p.gain=gain;p.width=width;
+    e.setParameters(p);
+    if(prime)b.run(1./b.take.rate);
+    b.take={};e.noteOn(60,.85f);b.run(.04);
+    return b.take;
+  };
+  const auto muted=attack(0,.82f,false);
+  check(std::all_of(muted.audio.begin(),muted.audio.end(),[](float v){return v==0.f;}),
+        "gain zero silences a same-frame attack on an idle piano");
+  const auto immediate=attack(.25f,0,false),primed=attack(.25f,0,true);
+  check(immediate.safe()&&immediate.audio==primed.audio,
+        "an idle gain or width change takes effect without a priming buffer");
+  b.start(keyra::Parameters{});
+  e.noteOn(55,.8f);b.run(.01);
+  auto p=keyra::Parameters{};p.gain=0.f;e.setParameters(p);
+  e.controlChange(120,0);
+  b.take={};e.noteOn(67,.8f);b.run(.04);
+  check(std::all_of(b.take.audio.begin(),b.take.audio.end(),[](float v){return v==0.f;}),
+        "All Sound Off clears the previous output glide on wake");
+}
+
 void checkReleaseVelocity(Bench& b){
   const auto release=[&](float velocity,float mechanics){
     auto p=strings();p.roomHeard=false;p.sympathetic=0;p.gain=.1f;
@@ -198,6 +223,16 @@ void checkClosePair(Bench& b){
   // radiation cancels it. These were the biggest persistent losses at
   // normal width. Measure the combined sound, including the room.
   using Body=keyra::model::Body;
+  const auto energy=[&]{
+    b.run(.51);
+    double ll=0,rr=0,mm=0;
+    const auto delay=static_cast<std::size_t>(b.engine.outputLatencySamples());
+    for(auto i=b.take.at(.05)+delay;i<b.take.at(.5)+delay;++i){
+      const double l=b.take.audio[2*i],r=b.take.audio[2*i+1];
+      ll+=l*l;rr+=r*r;mm+=.25*(l+r)*(l+r);
+    }
+    return std::array<double,3>{ll,rr,mm};
+  };
   struct Spot{Body body;int note;bool factory=false;};
   for(auto spot:{Spot{Body::concertGrand,81},Spot{Body::upright,82},
                  Spot{Body::studioGrand,94},Spot{Body::babyGrand,68},
@@ -211,22 +246,47 @@ void checkClosePair(Bench& b){
     b.engine.setSteadyStrikesForMeasurement(!spot.factory);
     b.start(p);
     b.engine.noteOn(spot.note,96.f/127);
-    b.run(.51);
-    double ll=0,rr=0,mm=0;
-    const auto delay=static_cast<std::size_t>(b.engine.outputLatencySamples());
-    for(auto i=b.take.at(.05)+delay;i<b.take.at(.5)+delay;++i){
-      const double l=b.take.audio[2*i],r=b.take.audio[2*i+1];
-      ll+=l*l;rr+=r*r;mm+=.25*(l+r)*(l+r);
-    }
+    const auto [ll,rr,mm]=energy();
     check(b.take.safe()&&ll>0&&rr>0,"close pair has two live channels");
     check(2*mm>.08*(ll+rr),"the close pair does not lose 11 dB when summed to mono");
     check(std::max(ll,rr)<16*std::min(ll,rr),"neither close channel falls 12 dB behind");
     if(spot.factory)check(std::max(ll,rr)<10*std::min(ll,rr),"factory high treble stays within 10 dB across channels");
   }
+  // A weak fundamental can fall into a different radiation null at
+  // low velocity, with the lid partway open or after a tuning change.
+  struct FieldSpot { Body body; int note,velocity; float tuning,lid,detune; };
+  for(auto spot:{FieldSpot{Body::concertGrand,64,8,440,1,.3f},
+                 FieldSpot{Body::parlorGrand,65,8,440,1,.3f},
+                 FieldSpot{Body::babyGrand,80,25,436,.8f,.05f},
+                 FieldSpot{Body::babyGrand,65,8,440,1,.3f},
+                 FieldSpot{Body::upright,66,8,440,1,.3f},
+                 FieldSpot{Body::studioGrand,62,1,440,1,.3f},
+                 FieldSpot{Body::studioGrand,94,40,440,1,.3f}}){
+    keyra::Parameters p;p.body=spot.body;p.tuning=spot.tuning;p.lid=spot.lid;p.detune=spot.detune;
+    b.engine.setSteadyStrikesForMeasurement(false);
+    b.start(p);b.engine.noteOn(spot.note,spot.velocity/127.f);
+    const auto [ll,rr,mm]=energy();
+    check(b.take.safe()&&std::max(ll,rr)<10*std::min(ll,rr)&&2*mm>.1*(ll+rr),
+          "soft Close notes keep both channels and the mono sum within 10 dB");
+  }
   b.engine.setSteadyStrikesForMeasurement(true);
 }
 
 void checkRepetition(Bench& b){
+  // Overlapping contacts on one key can end in reverse slot order.
+  // The backcheck follows the last departure in time, regardless of
+  // where the host splits the block.
+  const auto overlap=[&](int block){
+    b.start(keyra::Parameters{});
+    b.engine.noteOn(60,.7f,1);
+    render(b.engine,b.take,31./b.take.rate,block);
+    b.engine.noteOn(60,1.f,2);
+    render(b.engine,b.take,.05,block);
+    return b.take;
+  };
+  const auto full=overlap(32),split=overlap(1);
+  check(full.safe()&&full.audio==split.audio,"overlapping hammer catches are independent of host block size");
+
   // Sostenuto holds the damper clear and Mechanics is silent. The second
   // hammer alone can reveal the interval from final finger lift to impact.
   auto& e=b.engine;
@@ -329,7 +389,32 @@ void checkPedalSpeed(Bench& b){
 
 int main(){
   auto bench=std::make_unique<Bench>();auto& b=*bench;auto& e=b.engine;
-  checkReleaseVelocity(b);checkReleaseSpectrum(b);checkClosePair(b);checkPedalSpeed(b);checkRepetition(b);
+  checkIdleLevels(b);checkReleaseVelocity(b);checkReleaseSpectrum(b);checkClosePair(b);checkPedalSpeed(b);checkRepetition(b);
+  {
+    // At G1 the Concert Grand's lowest board mode is nearly in tune
+    // with the string. Allow a rich low fundamental but keep its free
+    // ring from sounding like a lifted damper long after key release.
+    auto p=strings();p.roomHeard=false;p.sympathetic=p.duplex=0;
+    b.start(p);e.noteOn(31,96.f/127);b.run(.6);e.noteOff(31);b.run(1.01);
+    const double delay=e.outputLatencySamples()/b.take.rate;
+    const double held=b.take.db(delay+.05,delay+.50);
+    const double tail=b.take.db(delay+1.40,delay+1.60);
+    check(b.take.safe()&&held>-30&&tail<held-42,
+          "Concert Grand G1 rings down after the damper lands");
+  }
+  {
+    // The Studio Grand's Close and XY pairs nearly cancel on a held
+    // F#6. Carrying the whole correction into the first millisecond
+    // drove the limiter harder and made the stronger attack quieter.
+    const auto p=keyra::withPreset({},keyra::factoryPresets[1]);
+    const auto attack=[&](int velocity){
+      b.start(p);e.noteOn(90,velocity/127.f);b.run(.080);
+      const double delay=e.outputLatencySamples()/b.take.rate;
+      return b.take.db(delay,delay+.070);
+    };
+    const double strong=attack(112),full=attack(127);
+    check(full>strong+.3,"Studio Grand F#6 keeps its attack dynamics at full velocity");
+  }
   {
     check(keyra::Parameters{}.mechanics==keyra::defaultMechanicsGain,
           "a new instrument uses the chosen Mechanics gain");
@@ -1238,8 +1323,8 @@ int main(){
   }
   {
     // Sample rates: the same piano at each.
-    double level48=0;
-    for(const double rate:{48000.,44100.,88200.,96000.,192000.,22050.}){
+    double level48=0,treble48=0;
+    for(const double rate:{48000.,44100.,88200.,96000.,176400.,192000.,22050.}){
       auto engine=std::make_unique<keyra::Engine>(rate);engine->setSteadyStrikesForMeasurement(true);engine->setParameters(strings());
       Take take;take.rate=rate;engine->noteOn(69,.7f);render(*engine,take,1.2);
       const double level=take.db(.02,.5),f=take.pitch(440,.2,1.2);
@@ -1248,6 +1333,19 @@ int main(){
       check(std::abs(cents(f,440))<2,"A4 is in tune at every sample rate");
       check(std::abs(level-level48)<1.5,"the level is the same at every sample rate");
       check(take.safe(),"every sample rate plays safely");
+      // The dry A4 check misses late treble reflections. The Baby
+      // Grand's factory E7 used to jump by several dB at double rate.
+      if(rate>=44100){
+        engine->setSteadyStrikesForMeasurement(false);
+        engine->setParameters(keyra::withPreset({},keyra::factoryPresets[3]));
+        engine->reset();engine->noteOn(100,64.f/127);
+        Take treble;treble.rate=rate;render(*engine,treble,.51,64);
+        const double delay=engine->outputLatencySamples()/rate;
+        const double levelE7=treble.db(.05+delay,.5+delay);
+        if(rate==48000)treble48=levelE7;
+        check(treble.safe()&&levelE7>-60&&std::abs(levelE7-treble48)<1.5,
+              "Baby Grand E7 keeps its voiced level across sample rates");
+      }
     }
     for(const double rate:{0.,-1.,1e9,std::numeric_limits<double>::quiet_NaN()}){
       auto engine=std::make_unique<keyra::Engine>(rate);Take take;engine->noteOn(60,.8f);render(*engine,take,.1);

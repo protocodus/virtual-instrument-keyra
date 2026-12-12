@@ -98,7 +98,12 @@ struct Engine::Impl {
       sustain=std::max(sustain,pedalLevel(set.sustain,channel.sustain,channel.keySwitches[2]));
     return sustain;
   }
-  void wake() noexcept {sleeping=false;silentDrain=output.DelaySamples();}
+  void wake() noexcept {
+    // Start the first sound at the chosen mix even if the change came
+    // on the same frame, or All Sound Off interrupted a glide.
+    if(sleeping){gain=set.gain;width=set.width;}
+    sleeping=false;silentDrain=output.DelaySamples();
+  }
   std::uint32_t nextChance() noexcept {
     if(steady)return 0;
     const std::uint32_t w=static_cast<std::uint32_t>(chanceRng.Next());

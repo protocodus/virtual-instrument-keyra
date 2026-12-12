@@ -4141,6 +4141,27 @@ int main(){
         }
         check(piano.silent(),"silent Resonator In keeps Piano asleep");
 
+        // Disconnect both sockets mid-tone, then reconnect silence.
+        // The input high-pass must settle just as if fed zeros throughout.
+        const auto reconnect=[&](bool disconnect){
+          b.start(c);
+          Take out;
+          for(int block=0;block<56;++block){
+            std::array<float,256> drive{};
+            if(block<8)for(int s=0;s<256;++s)
+              drive[s]=static_cast<float>(.4*std::cos(2*pi*37*(256*block+s)/rate));
+            const float* ext[2]{drive.data(),nullptr};
+            const bool unplugged=disconnect&&block>=8&&block<48;
+            piano.process(l.data(),r.data(),nullptr,nullptr,unplugged?nullptr:ext,256);
+            out.left.insert(out.left.end(),l.begin(),l.end());
+            out.right.insert(out.right.end(),r.begin(),r.end());
+          }
+          return out;
+        };
+        const auto unplugged=reconnect(true),connected=reconnect(false);
+        check(unplugged.finite()&&unplugged.left==connected.left&&unplugged.right==connected.right,
+              "Resonator In drains on disconnect without a stale pulse on reconnection");
+
         const auto measureA4Tone=[&](bool holdA4,double lidOpen){
           Controls cs=bare();cs.sympathetic=.7f;cs.duplex=.5f;cs.lid=static_cast<float>(lidOpen);
           b.start(cs);
@@ -4391,8 +4412,24 @@ int main(){
       const double halfLiftDb=half.db(1.5,3.5)-halfDry.db(1.5,3.5);
       const double pedalLiftDb=liftOn.db(1.5,3.5)-liftDry.db(1.5,3.5);
       const double dropDb=off.db(1.5,2.0)-off.db(2.15,2.65);
-      std::cout<<"Open-harp C6 lift: half(0.35) -> "<<halfLiftDb<<" dB, pedal=0.695 -> "<<pedalLiftDb<<" dB, pedal=1 -> "<<liftDb<<" dB, offDrop="<<dropDb<<" dB\n";
-      check(on.finite()&&halfLiftDb>=0.&&halfLiftDb<=pedalLiftDb&&liftDb>=1.5&&pedalLiftDb>=1.5&&dropDb>=14.0,"pedal-gated open-harp cloud scales monotonically through half-pedal and lifts C6 sustain at 0.695 and 1.0");
+      // The dry C6 at .35 is below -100 dB re 1 Pa in this window.
+      // Its wet/dry ratio can exceed that at .695 even when the response
+      // is 60 dB quieter. Subtract the matched dry take sample by sample
+      // to compare the motion added by Sympathetic at each pedal depth.
+      const auto responseDb=[](Take wet,const Take& direct){
+        for(std::size_t i=wet.at(1.5);i<wet.at(3.5);++i){
+          wet.left[i]-=direct.left[i];
+          wet.right[i]-=direct.right[i];
+        }
+        return wet.db(1.5,3.5);
+      };
+      const double low=responseDb(half,halfDry),middle=responseDb(liftOn,liftDry),high=responseDb(on,dry);
+      std::cout<<"Open-harp C6 lift at .35/.695/1: "<<halfLiftDb<<"/"<<pedalLiftDb<<"/"<<liftDb
+               <<" dB, sympathetic response "<<low<<"/"<<middle<<"/"<<high<<" dB re 1 Pa, offDrop="<<dropDb<<" dB\n";
+      check(on.finite()&&halfLiftDb>=0.&&liftDb>=1.5&&pedalLiftDb>=1.5&&dropDb>=14.0,
+            "open-harp resonance lifts C6 sustain at .695 and 1 and dies away on pedal release");
+      check(low<middle&&middle<high&&half.db(1.5,3.5)<liftOn.db(1.5,3.5)&&liftOn.db(1.5,3.5)<on.db(1.5,3.5),
+            "C6 sustain and the sympathetic contribution both rise through partial pedal travel");
 
       const int frames=48000;
       auto renderStem=[&](bool automateMain){

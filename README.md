@@ -50,6 +50,16 @@ committed; `Docs/decisions.md` records the verdicts. The
 
 ## Version history
 
+### 3.4.4 — 2026-12-12 — stereo balance and consistent treble
+
+Close microphones give a steadier image on quiet notes across the five
+pianos. The deepest grand notes settle sooner after release, and changing
+sample rate keeps the treble closer to its original level. Studio Grand
+F♯6 responds more evenly to the hardest blows. Fast overlapping strikes
+follow the order the hammers leave the strings. Earlier presets keep their
+settings and play through the revised model. See the [calibration and
+tests](Docs/validation/pickup-2026-12-12.md).
+
 ### 3.4.3 preview — 2026-12-12 — short releases and pedal catches
 
 Short notes keep more of their upper partials as the damper seats.

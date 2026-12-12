@@ -4,6 +4,7 @@
 #endif
 #include "ProtocodusDSP/Math/Simd.h"
 #include "KeyVoicing.h"
+#include "ClosePickup.h"
 #include "RibbedBoardData.h"
 #include "ProtocodusDSP/Filters/Biquad.h"
 #include "ProtocodusDSP/Filters/OnePole.h"
@@ -92,17 +93,19 @@ constexpr int duplexFrom=51; // C5: lowest grand key with duplex scales
 constexpr int bankUpperSlots=16; // partials 13..28 (4 Four vectors) for non-duplex keys whose 12th design partial lies below t.crossover
 static_assert(bankUpperSlots==16,"the upper open strings' modes fill four vectors");
 constexpr int chunk=32;
-constexpr int hfTapsPerPoint=4,hfDiffuseTaps=6;
+constexpr int hfTapsPerPoint=4,hfDiffuseTaps=6,compactClosePoints=5;
 constexpr int roomLines=32,roomSpreads=3;
-// High-frequency soundboard modal-overlap decay above modesTop: 4 spatial bridge
-// zones x 4 distinct prime-length Hadamard FDN lines (16 lines total, ~0.95-6.15 ms)
-// following T60 = 2.2 / (f eta) from crossover to ~4 kHz and ~1.5x at 8 kHz.
+// Four spatial bridge zones feed a Hadamard network above modesTop.
+// The lines decay with T60 = 2.2 / (f eta) up to about 4 kHz.
+// Use each line's prime length at the 48 kHz voicing rate to preserve
+// its travel time. Finding fresh primes at each rate moves treble nulls
+// by changing the phase of the late reflections against the direct sound.
 constexpr int hfZones=4,hfLinesPerZone=4,hfLines=hfZones*hfLinesPerZone,hfRingSize=2048;
-constexpr double hfLineSeconds[hfLines]{
-  .00095,.00165,.00278,.00455, // zone 0 (treble)
-  .00108,.00188,.00315,.00505, // zone 1 (upper-mid)
-  .00122,.00215,.00355,.00555, // zone 2 (tenor)
-  .00140,.00245,.00405,.00615  // zone 3 (bass bridge)
+constexpr int hfFrames48k[hfLines]{
+  47,79,137,223,  // treble
+  53,97,151,251,  // upper midrange
+  59,103,173,269, // tenor
+  67,127,197,307  // bass bridge
 };
 // Hetenyi beam-on-elastic-foundation decay constant across the keybed front rail
 // (1/beta = 0.25 m chosen by ear on listening set 2; pending joint fit of beta and
@@ -468,6 +471,14 @@ constexpr float extBridgeGain=15.0f,extBoardGain=.45f;
 // at .85 they would stand 1.5 dB over it.
 constexpr float roomLevel=HallC::kRoomLevel;
 constexpr bool isPrime(int n){return HallC::IsPrime(n);}
+static_assert([]{
+  for(int k=0;k<hfLines;++k){
+    const int n=hfFrames48k[k];
+    if(!isPrime(n)||n<6||4*n>hfRingSize-3)return false;
+    for(int j=0;j<k;++j)if(n>hfFrames48k[j]-6&&n<hfFrames48k[j]+6)return false;
+  }
+  return true;
+}(),"HF delays must fit and stay distinct from 8 through 192 kHz");
 constexpr int roomRow[micCount]{2,6,4,8,15};
 static_assert([]{for(int r:roomRow)if(r==1||r==3)return false;return true;}(),"no microphone on the strings' or the knock's row");
 constexpr int earlyWalls=HallC::kEarlyReflections;
@@ -1470,7 +1481,7 @@ void designBoard(Tables& t,int body){
           b.gain=static_cast<float>(gB>gA?hi:lo);
         }
       };
-      for(int p=0;p<5;++p){
+      for(int p=0;p<compactClosePoints;++p){
         compactTap(t.hfDirect[mic][0][p],t.hfDirect[mic][1][p]);
         compactTap(t.hfFloor[mic][0][p],t.hfFloor[mic][1][p]);
         for(int stop=0;stop<lidStops;++stop)
@@ -1796,6 +1807,14 @@ void designBoard(Tables& t,int body){
     t.besideGain=most>0&&passed>0?math::Sqrt(most/passed):0.;
   }
   calibrateClosePair(t);
+  // A single frequency misses the phase of a ringing unison and its
+  // neighbours. Correct the scattered pressure over the whole band at
+  // setup. This fits one fixed pickup per board, shared by every strike
+  // and by the Close outputs. See Docs/validation/pickup-2026-12-12.md.
+  static_assert(maxModes==224&&bodyCount==5,"regenerate the Close field for this board design");
+  for(int ch=0;ch<2;++ch)for(int part=0;part<2;++part)
+    for(int k=0;k<t.modes;++k)
+      t.diffuse[micClose][ch][part][k]+=closeScatterChange[body][ch][part][k];
   for(int p=0;p<points;++p)for(int q=0;q<points;++q){
     const double d=math::Abs(static_cast<double>(p-q))*keyboardWidth/(points-1.);
     const double bd=frameBeta*d;
@@ -2145,7 +2164,7 @@ struct Piano::Impl {
   static constexpr int lineSpan=lineSize+chunk,lineStride=lineSpan+chunk;
   static constexpr int besideMaxSpan=besideLineSize+chunk,besideMaxStride=besideMaxSpan+chunk;
   int lineAt=0,besideAt=0,besideSpan=lineSpan,besideStride=lineStride;
-  Tap taps[outs][points*hfTapsPerPoint]{};int tapCount[outs]{},tapTrebleCount[outs]{};
+  Tap taps[outs][points*hfTapsPerPoint+compactClosePoints]{};int tapCount[outs]{},tapTrebleCount[outs]{};
   // Beside the modes: each point's force through the board's filter, to
   // each microphone by the direct path, the floor, the lid and rib scatter.
   Tap tapsBeside[outs][points*hfDiffuseTaps]{};int tapBesideCount[outs]{};
@@ -2853,7 +2872,7 @@ struct Piano::Impl {
   // The corresponding transient must give up a partial whenever its
   // parent voice does, including during a bend out of the playable band.
   void retireAttackPartials(int key,int first) noexcept {
-    if(!hasAttack[key]&&pullAttackChange[key]==0)return;
+    // A blend's first arrival can still be active after its faders move.
     for(int j=0;j<contactSpan;++j){auto& contact=contacts[j];
       if(contact.key!=key||!contact.attackLeft)continue;
       if(first==0){contact.attackLeft=0;continue;}
@@ -3233,6 +3252,11 @@ struct Piano::Impl {
         math::Sqrt(window)*last.compression*(1.-soft);
     return {compliance,shortRun,play};
   }
+  // The blend correction covers the spread of direct arrival times
+  // (about 10 ms). Keep the measured 40 ms ramp on individual pairs.
+  int arrivalFrames(int index,bool measured) const noexcept {
+    return measured||hasAttack[index]?attackFrames:attackFrames/4;
+  }
   void startContact(int index,float velocity,float soft,double late,double strength,std::uint32_t chance,
                     Repetition repeat) noexcept {
     const KeyData& key=table->keys[index];
@@ -3240,8 +3264,9 @@ struct Piano::Impl {
     const Voice& v=voices[index];
     const double rate=sampleRate*substeps;
     const float* meets=controls.preparation==Preparation::plucked?blowShape:strikeShape;
-    const bool shapeStrike=pull[index]<0?hasAttack[index]:pullAttackChange[index]!=0;
-    c.attackLeft=shapeStrike?attackFrames:0;
+    const bool measured=pull[index]>=0;
+    const bool shapeStrike=measured?pullAttackChange[index]!=0:hasAttack[index]||mixAttackChange[index]!=0;
+    c.attackLeft=shapeStrike?arrivalFrames(index,measured):0;
     if(c.attackLeft)c.attack={};
     c.active=true;c.key=index;c.age=0;c.partials=v.partials;c.strings=v.strings;
     c.apart=v.strings>1?std::min(v.partials,v.apart):0;
@@ -3472,9 +3497,13 @@ struct Piano::Impl {
     }
     return fastPowPos(x,p)*(layer+coreCoeff*uC*uC*uC);
   }
+  // Contacts run one at a time through the whole span. Several blows
+  // on one key can leave the strings in the opposite order. The first
+  // departure cancels a pending backcheck, the last sets the next one.
+  struct CatchChange {int first=chunk,last=-1,delay;float push;};
   // One step of the hammer and all 1..3 strings of the unison together using
   // Sherman-Morrison on the rank-1 hammer-coupling system (D + a 1 dF^T) dx = r.
-  KEYRA_NOINLINE void runContact(Contact& c,int frames) noexcept {
+  KEYRA_NOINLINE void runContact(Contact& c,int frames,CatchChange& change) noexcept {
     Voice& v=voices[c.key];
     if(c.pluckActive){
       const int sCount=c.strings;
@@ -3772,10 +3801,13 @@ struct Piano::Impl {
           // comes back sideways on its spring, left at its own speed.
           const double run=d.upright?d.catchRun/back:(math::Sqrt(back*back+2*gravity*d.catchRun)-back)/gravity;
           const double delay=sampleRate*(d.catchSeconds+run)*c.late;
-          if((mCatch>0.f||mechBusEnabled)&&delay<=std::numeric_limits<int>::max()-s){
-            if(catchIn[c.key]<0&&catchAt[c.key][0]==0&&catchAt[c.key][1]==0&&catchAt[c.key][2]==0&&catchAt[c.key][3]==0)++catches;
-            catchIn[c.key]=s+static_cast<int>(delay);
-            catchPush[c.key]=static_cast<float>(c.catchMass*back*c.strength*sampleRate*c.hammerWeight);
+          if((mCatch>0.f||mechBusEnabled)&&delay<=std::numeric_limits<int>::max()){
+            if(change.last<0&&catchIn[c.key]<0&&catchAt[c.key][0]==0&&catchAt[c.key][1]==0&&catchAt[c.key][2]==0&&catchAt[c.key][3]==0)++catches;
+            change.first=std::min(change.first,s);
+            if(s>=change.last){
+              change.last=s;change.delay=static_cast<int>(delay);
+              change.push=static_cast<float>(c.catchMass*back*c.strength*sampleRate*c.hammerWeight);
+            }
           }
         }
         break;
@@ -5062,22 +5094,13 @@ struct Piano::Impl {
       const double w=math::Tan(pi*std::min(fMid,.45*sampleRate)/sampleRate);
       boardHfA1=(w-1)/(w+1);
       hfA1=static_cast<float>(boardHfA1);
-      constexpr int hfMaxDelay=hfRingSize-3;
       assert(t.crossover>0.);
       hfMinDelay=hfRingSize;
       for(int k=0;k<hfLines;++k){
-        const int len=std::max(1,std::min(hfMaxDelay,static_cast<int>(hfLineSeconds[k]*sampleRate))|1);
-        int prime=len;
-        const auto used=[&](int p){for(int j=0;j<k;++j)if(hfDelay[j]==p)return true;return false;};
-        while((!isPrime(prime)||used(prime))&&prime<hfMaxDelay)prime+=2;
-        if(prime>hfMaxDelay||!isPrime(prime)||used(prime)){
-          prime=len;
-          while(prime>=3&&(!isPrime(prime)||used(prime)))prime-=2;
-        }
-        assert(isPrime(prime)&&!used(prime));
+        const int delay=static_cast<int>(hfFrames48k[k]*sampleRate/48000.);
         const int z=k/hfLinesPerZone,lk=k&3;
-        hfDelay[k]=prime;hfDelayKz[lk][z]=prime;
-        hfMinDelay=std::min(hfMinDelay,prime);
+        hfDelay[k]=delay;hfDelayKz[lk][z]=delay;
+        hfMinDelay=std::min(hfMinDelay,delay);
       }
       const double w4=2*pi*4000./sampleRate,cw=math::Cos(w4),sw=math::Sin(w4),c2w=math::Cos(2*w4),s2w=math::Sin(2*w4);
       double extra4kPower=1;
@@ -5105,7 +5128,13 @@ struct Piano::Impl {
       const double lfBoost=bodyScale*.23*(f4/(f4+60.*60.*60.*60.))/(1.+f4/(135.*135.*135.*135.));
       const double lowMidSmooth=qScale*.48*(f4/(f4+135.*135.*135.*135.))/(1.+f4/(450.*450.*450.*450.));
       const double midSmooth=qScale*.18*(f4/(f4+420.*420.*420.*420.))/(1.+f4/(950.*950.*950.*950.));
-      const double g=math::Exp(-pi*hertz*t.modeLoss[k]*lossScale*(1.+lfBoost+lowMidSmooth+midSmooth)/sampleRate);
+      // Estimate the grand rim's contribution to damping by bounding
+      // the free board's T60 to one second at neutral Soundboard. A
+      // slowly decaying first mode can otherwise dominate well after
+      // the dampers land. Retain the control range and modal energy.
+      const double ribLoss=pi*hertz*t.modeLoss[k]*lossScale*(1.+lfBoost+lowMidSmooth+midSmooth);
+      const double rimFloor=bodyScale*6.90775527898*lossScale;
+      const double g=math::Exp(-std::max(ribLoss,rimFloor)/sampleRate);
       const double denom=1.-gOrig*gOrig;
       const double energyNorm=denom>1e-12?math::Sqrt((1.-g*g)/denom):1.;
       boardTurnRe[k]=static_cast<float>(math::Cos(w)*g);boardTurnIm[k]=static_cast<float>(math::Sin(w)*g);
@@ -5120,11 +5149,17 @@ struct Piano::Impl {
       double g4kSqSum=0;
       for(int k=0;k<hfLines;++k){
         const int z=k/hfLinesPerZone,lk=k&3;
-        const double pass=hfDelay[k]/sampleRate;
+        const double pass=hfFrames48k[k]/48000.;
         const double gLow=std::min(.999,math::Exp(-pi*t.crossover*hfEta*pass));
         const double gHigh=std::min(gLow,math::Exp(-pi*8000.*hfEta*pass));
-        hfB0Kz[lk][z]=static_cast<float>(.5*(gLow*(1+a1)+gHigh*(1-a1)));
-        hfB1Kz[lk][z]=static_cast<float>(.5*(gLow*(1+a1)-gHigh*(1-a1)));
+        // Approximate the sub-sample delay in the existing loss filter.
+        // Moving weight from b0 to b1 adds the desired group delay at DC
+        // without changing DC gain. Limit the shift so the Nyquist gain
+        // also stays within gLow, including at the lowest supported rates.
+        const double fraction=hfFrames48k[k]*sampleRate/48000.-hfDelay[k];
+        const double shift=std::min(fraction*gLow*(1+a1),.5*gLow*(1-a1));
+        hfB0Kz[lk][z]=static_cast<float>(.5*(gLow*(1+a1)+gHigh*(1-a1))-shift);
+        hfB1Kz[lk][z]=static_cast<float>(.5*(gLow*(1+a1)-gHigh*(1-a1))+shift);
         const double g4k=math::Exp(-pi*4000.*hfEta*pass);
         g4kSqSum+=g4k*g4k;
       }
@@ -5207,7 +5242,20 @@ struct Piano::Impl {
               const int delay=std::min(besideSpan-chunk-1,static_cast<int>(tap.seconds*sampleRate+.5));
               tapsBeside[out][tapBesideCount[out]++]={p,p*besideStride,delay,static_cast<float>(g*tap.gain)};};
             const double directGain=gain*(1-.85*shut);
-            add(t.hfDirect[mic][ch][p],directGain);
+            // The compact Close pair shares a direct arrival over the
+            // treble. Keep its phase relative to the diffuse return by
+            // resampling that calibrated delay on the host's time grid.
+            if(mic==micClose&&p<compactClosePoints){
+              const HfTap tap=t.hfDirect[mic][ch][p];
+              if(tap.gain!=0&&directGain!=0){
+                const int ref=static_cast<int>(tap.seconds*48000.+.5);
+                const double frames=std::min(double(lineSize-1),ref*sampleRate/48000.);
+                const int delay=static_cast<int>(frames);
+                const double fraction=frames-delay,g=directGain*tap.gain;
+                taps[out][tapCount[out]++]={p,p*lineStride,delay,static_cast<float>(g*(1.-fraction))};
+                if(fraction>0)taps[out][tapCount[out]++]={p,p*lineStride,delay+1,static_cast<float>(g*fraction)};
+              }
+            }else add(t.hfDirect[mic][ch][p],directGain);
             const double dg=directGain*t.hfDirect[mic][ch][p].gain,dg2=dg*dg;
             for(int z=0;z<hfZones;++z){const double wz=t.hfZoneWeight[p][z];zoneDirectSq[z]+=wz*wz*dg2;zoneWeightSq[z]+=wz*wz;}
             const double hfLidScale=micHfLidScale(t.design.upright,mic,p);
@@ -5334,6 +5382,13 @@ struct Piano::Impl {
       // Weight each receiver by the power it contributes. A quiet solo
       // with a deep null must not attenuate louder microphones in a blend.
       mixAttackChange[i]=unshapedPower>0?static_cast<float>(attackPowerChange/unshapedPower):0;
+      // A sustained partial can cancel between microphones whose first
+      // arrivals are still separate. Limit the pull from that cancellation
+      // to twice the independent pressure on the first arrival. Leave
+      // individual pair calibrations and the settled voicing alone.
+      const double reference=std::min(even,individualPower)*withRoom;
+      if(!hasAttack[i]&&held>0&&4*held<reference)
+        mixAttackChange[i]=static_cast<float>(math::Sqrt(4*held/reference)-1.);
     }
     // A pair alone hears the same whatever the mix: only a new piano moves it.
     for(int a=body==softVoicedBody?micCount:0;a<=micCount;++a){
@@ -5916,17 +5971,23 @@ struct Piano::Impl {
     alignas(32) float answeredHf[points][chunk];
     math::MemSet(struck,0,sizeof(struck));math::MemSet(bridged,0,sizeof(bridged));math::MemSet(answered,0,sizeof(answered));
     bool contactRemains[keyCount]{};
+    CatchChange catchChanges[keyCount];
     for(int i=0;i<contactSpan;++i){
       auto& c=contacts[i];
       c.attackDriven=c.attackLeft&&c.active;
       if(c.attackDriven)std::fill_n(&c.attackForce[0][0],4*chunk,0.f);
-      if(c.active){runContact(c,frames);if(c.active)contactRemains[c.key]=true;}
+      if(c.active){runContact(c,frames,catchChanges[c.key]);if(c.active)contactRemains[c.key]=true;}
     }
     while(contactSpan>0&&!contacts[contactSpan-1].active&&!contacts[contactSpan-1].attackLeft)--contactSpan;
     for(int p=0;p<points;++p){struck[p][0]=bridged[p][0]=knocks[p];knocks[p]=0;}
-    if(extIn&&(extIn[0]||extIn[1])){
-      const float* inL=extIn[0]?extIn[0]:extIn[1];
-      const float* inR=extIn[1]?extIn[1]:extIn[0];
+    // Unplugging Resonator In is a transition to silence. Drain the
+    // input high-pass now, so reconnecting a silent cable cannot replay
+    // the previous source's DC offset through the soundboard.
+    const bool connected=extIn&&(extIn[0]||extIn[1]);
+    if(connected||extDcX[0]!=0.||extDcX[1]!=0.||extDcY[0]!=0.||extDcY[1]!=0.){
+      const float zero[chunk]{};
+      const float* inL=connected?(extIn[0]?extIn[0]:extIn[1]):zero;
+      const float* inR=connected?(extIn[1]?extIn[1]:extIn[0]):zero;
       float cleanL[chunk],cleanR[chunk];
       bool extAny=false;
       const double dcR=extDcR;
@@ -6144,8 +6205,9 @@ struct Piano::Impl {
       const int count=std::min(frames,c.attackLeft);
       if(c.attackDriven)playUnison<true>(v,c.attack,c.attackForce,each,count);
       else playUnison<false>(v,c.attack,nullptr,each,count);
+      const int span=arrivalFrames(c.key,measured);
       for(int s=0;s<count;++s){
-        const float left=static_cast<float>(c.attackLeft-s)/attackFrames;
+        const float left=static_cast<float>(c.attackLeft-s)/span;
         each[s]*=left*left*(3-2*left);
       }
       c.attackLeft-=count;
@@ -6155,7 +6217,9 @@ struct Piano::Impl {
         const float high=hfMix*change,low=change-high;
         for(int s=0;s<count;++s){force[v.point][s]+=low*each[s];force[v.point+1][s]+=high*each[s];}
       };
-      const float mixChange=measured?pullAttackChange[c.key]:voicing[c.key]*(1+v.softness*softVoicing[c.key])*mixAttackChange[c.key];
+      // The softest blows have their own measured mix correction.
+      const float weight=hasAttack[c.key]?1.f:1.f-v.softness;
+      const float mixChange=measured?pullAttackChange[c.key]:voicing[c.key]*(1+v.softness*softVoicing[c.key])*mixAttackChange[c.key]*weight;
       for(int j=0;j<stemCount;++j){const int mic=activeStems[j];
         const float stemChange=measured?pullAttackChange[c.key]:stemVoicing[mic][c.key]*(1+v.softness*stemSoftVoicing[mic][c.key])*attackVoicing[mic][c.key].change;
         if(!stemDiverged[mic]&&stemChange==mixChange)continue;
@@ -6405,7 +6469,16 @@ struct Piano::Impl {
     if(catches>0){
       for(int i=0;i<keyCount;++i){double* state=catchAt[i];
         int lands=frames;
-        if(catchIn[i]>=frames)catchIn[i]-=frames;
+        const auto& change=catchChanges[i];
+        const float pushAtLanding=catchPush[i];
+        if(change.last>=0){
+          // Keep an old catch only if it already landed before the first
+          // departure here. A fresh catch is always beyond this span
+          // (>= 10 ms * exp(-.2 * 2*sqrt(3)) at >= 8 kHz, chunk = 32).
+          if(catchIn[i]>=0&&catchIn[i]<change.first)lands=catchIn[i];
+          catchIn[i]=change.delay-(frames-change.last);
+          catchPush[i]=change.push;
+        }else if(catchIn[i]>=frames)catchIn[i]-=frames;
         else if(catchIn[i]>=0){lands=catchIn[i];catchIn[i]=-1;}
         if(lands==frames&&state[0]==0&&state[1]==0&&state[2]==0&&state[3]==0)continue;
         const double pole=casePole;int place;float share;placeOf(i,place,share);
@@ -6415,7 +6488,7 @@ struct Piano::Impl {
         if(mStr>0.f&&!mechRimmed){math::MemSet(mechRim,0,sizeof(mechRim));mechRimmed=true;}
         if(needPure)ensurePureRim();
         for(int s=0;s<frames;++s){
-          state[0]+=pole*((s==lands?catchPush[i]:0)-state[0]);
+          state[0]+=pole*((s==lands?pushAtLanding:0)-state[0]);
           state[1]+=pole*(state[0]-state[1]);
           state[2]+=pole*(state[1]-state[2]);
           state[3]+=pole*(state[2]-state[3]);
@@ -8267,96 +8340,60 @@ struct Piano::Impl {
                     float (&outL)[chunk],float (&outR)[chunk],int frames) noexcept {
     return runMechBoardState(mechRim,mechRimmed,mechBoardRe,mechBoardIm,mechBoardActive,outL,outR,frames);
   }
-  static KEYRA_FORCE_INLINE void mulAddChunk(Float4 (&dst)[chunk/4],const float* src,float g) noexcept {
+  static_assert(chunk%8==0,"half chunks must be a whole number of SIMD vectors");
+  template<int vectors>
+  static KEYRA_FORCE_INLINE void mulAddChunk(Float4 (&dst)[vectors],const float* src,float g) noexcept {
     const Float4 gv=Float4::Splat(g);
-    for(int i=0;i<chunk/4;++i)dst[i]=math::MulAdd(dst[i],gv,Float4::Load(src+4*i));
+    for(int i=0;i<vectors;++i)dst[i]=math::MulAdd(dst[i],gv,Float4::Load(src+4*i));
   }
-  void addAirArrivalsTo(float* pressure,int out,int frames,const float* ring) const noexcept {
+  // Every ring has a full chunk of shadow space. A short host fragment
+  // can use the same contiguous reads and register accumulators as a full
+  // chunk. Only the valid output samples reach a stateful filter.
+  template<int vectors>
+  void addAirArrivalsFixed(float (&pressure)[chunk],int out,const float* ring) const noexcept {
     const int nTaps=airTapCount[out];
     const AirTap* list=airTaps[out];
-    if(frames==chunk){
-      Float4 acc[chunk/4];
-      for(int i=0;i<chunk/4;++i)acc[i]=Float4::Load(pressure+4*i);
-      for(int k=0;k<nTaps;++k){
-        const AirTap& tap=list[k];
-        int read=airAt-tap.delay;
-        if(read<0)read+=airSpan;
-        mulAddChunk(acc,ring+tap.pointOffset+read,tap.gain);
-      }
-      for(int i=0;i<chunk/4;++i)acc[i].Store(pressure+4*i);
-      return;
-    }
+    Float4 acc[vectors];
+    for(int i=0;i<vectors;++i)acc[i]=Float4::Load(pressure+4*i);
     for(int k=0;k<nTaps;++k){
       const AirTap& tap=list[k];
       int read=airAt-tap.delay;
       if(read<0)read+=airSpan;
-      const float* src=ring+tap.pointOffset+read;
-      const Float4 gv=Float4::Splat(tap.gain);
-      int s=0;
-      for(;s+4<=frames;s+=4)math::MulAdd(Float4::Load(pressure+s),gv,Float4::Load(src+s)).Store(pressure+s);
-      for(;s<frames;++s)pressure[s]+=tap.gain*src[s];
+      mulAddChunk(acc,ring+tap.pointOffset+read,tap.gain);
     }
+    for(int i=0;i<vectors;++i)acc[i].Store(pressure+4*i);
+  }
+  void addAirArrivalsTo(float (&pressure)[chunk],int out,int frames,const float* ring) const noexcept {
+    if(frames<=chunk/2)addAirArrivalsFixed<chunk/8>(pressure,out,ring);
+    else addAirArrivalsFixed<chunk/4>(pressure,out,ring);
   }
   void addAirArrivals(Radiation& path,int out,int frames) const noexcept {
     addAirArrivalsTo(path.pressure[out],out,frames,airRing);
   }
-  KEYRA_FORCE_INLINE void accumArrivalsChannel(Radiation& path,int out,int frames,float (&lfBuf)[chunk],bool& anyLf) const noexcept {
+  template<int vectors>
+  KEYRA_FORCE_INLINE void accumArrivalsFixed(Radiation& path,int out,float (&lfBuf)[chunk],bool& anyLf) const noexcept {
     float* pressure=path.pressure[out];
     const int count=tapCount[out],trebleCount=path.bassHistory?tapTrebleCount[out]:count;
     const Tap* arrivals=taps[out];
     const float* lfPt=lfPointNow[out];
     const int besideCount=tapBesideCount[out];
     const Tap* beside=tapsBeside[out];
-    if(frames==chunk){
-      Float4 acc[chunk/4],lfAcc[chunk/4]{};
-      for(int i=0;i<chunk/4;++i)acc[i]=Float4::Load(pressure+4*i);
-      for(int k=0;k<trebleCount;++k){
-        const Tap& tap=arrivals[k];
-        int read=lineAt-tap.delay;
-        if(read<0)read+=lineSpan;
-        mulAddChunk(acc,path.line+tap.pointOffset+read,tap.gain);
-      }
-      for(int k=trebleCount;k<count;++k){
-        const Tap& tap=arrivals[k];
-        int read=lineAt-tap.delay;
-        if(read<0)read+=lineSpan;
-        const float g=tap.gain,lg=g*lfPt[tap.point];
-        mulAddChunk(acc,path.line+tap.pointOffset+read,g);
-        if(lg!=0.f){
-          mulAddChunk(lfAcc,path.lineStruck+(tap.pointOffset-ribbed::kTreblePoints*lineStride)+read,lg);
-          anyLf=true;
-        }
-      }
-      for(int k=0;k<besideCount;++k){
-        const Tap& tap=beside[k];
-        int read=besideAt-tap.delay;
-        if(read<0)read+=besideSpan;
-        mulAddChunk(acc,path.lineBeside+tap.pointOffset+read,tap.gain);
-      }
-      for(int i=0;i<chunk/4;++i)acc[i].Store(pressure+4*i);
-      if(anyLf)for(int i=0;i<chunk/4;++i)lfAcc[i].Store(lfBuf+4*i);
-      return;
-    }
-    const auto mulAddSlice=[frames](float* dst,const float* src,float g) noexcept {
-      const Float4 gv=Float4::Splat(g);
-      int s=0;
-      for(;s+4<=frames;s+=4)math::MulAdd(Float4::Load(dst+s),gv,Float4::Load(src+s)).Store(dst+s);
-      for(;s<frames;++s)dst[s]+=g*src[s];
-    };
+    Float4 acc[vectors],lfAcc[vectors]{};
+    for(int i=0;i<vectors;++i)acc[i]=Float4::Load(pressure+4*i);
     for(int k=0;k<trebleCount;++k){
       const Tap& tap=arrivals[k];
       int read=lineAt-tap.delay;
       if(read<0)read+=lineSpan;
-      mulAddSlice(pressure,path.line+tap.pointOffset+read,tap.gain);
+      mulAddChunk(acc,path.line+tap.pointOffset+read,tap.gain);
     }
     for(int k=trebleCount;k<count;++k){
       const Tap& tap=arrivals[k];
       int read=lineAt-tap.delay;
       if(read<0)read+=lineSpan;
       const float g=tap.gain,lg=g*lfPt[tap.point];
-      mulAddSlice(pressure,path.line+tap.pointOffset+read,g);
+      mulAddChunk(acc,path.line+tap.pointOffset+read,g);
       if(lg!=0.f){
-        mulAddSlice(lfBuf,path.lineStruck+(tap.pointOffset-ribbed::kTreblePoints*lineStride)+read,lg);
+        mulAddChunk(lfAcc,path.lineStruck+(tap.pointOffset-ribbed::kTreblePoints*lineStride)+read,lg);
         anyLf=true;
       }
     }
@@ -8364,8 +8401,17 @@ struct Piano::Impl {
       const Tap& tap=beside[k];
       int read=besideAt-tap.delay;
       if(read<0)read+=besideSpan;
-      mulAddSlice(pressure,path.lineBeside+tap.pointOffset+read,tap.gain);
+      mulAddChunk(acc,path.lineBeside+tap.pointOffset+read,tap.gain);
     }
+    for(int i=0;i<vectors;++i)acc[i].Store(pressure+4*i);
+    if(anyLf)for(int i=0;i<vectors;++i)lfAcc[i].Store(lfBuf+4*i);
+  }
+  KEYRA_FORCE_INLINE void accumArrivalsChannel(Radiation& path,int out,int frames,float (&lfBuf)[chunk],bool& anyLf) const noexcept {
+    // Air buffers start zeroed. Board pressure is reused, so initialize
+    // the unused lanes here before loading the last vector.
+    if(frames<chunk)std::fill_n(path.pressure[out]+frames,chunk-frames,0.f);
+    if(frames<=chunk/2)accumArrivalsFixed<chunk/8>(path,out,lfBuf,anyLf);
+    else accumArrivalsFixed<chunk/4>(path,out,lfBuf,anyLf);
   }
   void addArrivals(Radiation& path,int out,int frames) noexcept {
     float lfBuf[chunk]{};
@@ -8509,8 +8555,10 @@ struct Piano::Impl {
     const int unblended=earlyUnblendedCount[cIdx],total=earlyTapCount[cIdx];
     const int splitWh=earlySize-frames;
     constexpr int earlyMask=earlySize-1;
-    if(frames==chunk&&!filterPass){
-      for(int s=0;s<chunk;s+=8){
+    // Each early ring has chunk+1 mirrored samples and sum has a full
+    // chunk. The extra lanes of the last pair are discarded.
+    if(!filterPass){
+      for(int s=0;s<frames;s+=8){
         Float4 acc0=Float4::Splat(0.f),acc1=Float4::Splat(0.f);
         for(int t=0;t<unblended;++t){
           const auto& tp=taps[t];
