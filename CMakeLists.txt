@@ -178,6 +178,17 @@ if(KEYRA_BUILD_PLUGIN)
         AU_SANDBOX_SAFE TRUE
         COPY_PLUGIN_AFTER_BUILD FALSE)
 
+    # Xcode signs after its build phases. Other macOS generators leave
+    # linker-only signatures or sign before JUCE writes moduleinfo.json.
+    if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND NOT CMAKE_GENERATOR STREQUAL "Xcode")
+        foreach(format IN LISTS KEYRA_PLUGIN_FORMATS)
+            add_custom_command(TARGET Keyra_${format} POST_BUILD
+                COMMAND /bin/bash "${CMAKE_CURRENT_SOURCE_DIR}/scripts/seal-local-macos.sh"
+                        "$<TARGET_BUNDLE_DIR:Keyra_${format}>"
+                VERBATIM)
+        endforeach()
+    endif()
+
     if(KEYRA_BUILD_CLAP)
         # CLAP is supplied by the JUCE extension, outside JUCE's FORMATS list.
         # Its wrapper inherits Keyra's product name, version and artefacts

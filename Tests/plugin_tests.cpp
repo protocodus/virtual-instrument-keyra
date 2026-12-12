@@ -1034,6 +1034,19 @@ int main()
             require(exactEqual(raw(reopened, "age"), initial.age) && exactEqual(raw(reopened, "micDistant"), initial.mic[keyra::model::micDistant])
                 && exactEqual(raw(reopened, "detune"), initial.detune) && exactEqual(raw(reopened, "lid"), initial.lid),
                 "a 1.x session left a control it did not have off its default");
+            // Unchanged defaults used to be saved without a value, causing
+            // the next load to reject the whole migrated session.
+            juce::MemoryBlock migrated;
+            reopened.getStateInformation(migrated);
+            auto saved = juce::AudioProcessor::getXmlFromBinary(migrated.getData(), static_cast<int>(migrated.getSize()));
+            for (auto* child : saved->getChildIterator())
+                require(child->getStringAttribute("value").isNotEmpty(), "a migrated parameter has no saved value");
+            KeyraAudioProcessor reloaded;
+            reloaded.setCurrentProgram(14);
+            reloaded.setStateInformation(migrated.getData(), static_cast<int>(migrated.getSize()));
+            require(reloaded.getCurrentProgram() == 2 && exactEqual(raw(reloaded, "tuning"), 442.f)
+                && exactEqual(raw(reloaded, "hammer"), .5f) && exactEqual(raw(reloaded, "preparation"), 0.f),
+                "reopening the re-saved 1.x session lost its program or values");
             // The upright where its strings were mostly the upright's, by the
             // weights or by the older piano choice.
             for (const auto& upright : { session1(5, { { "strings1", "0.2" }, { "strings2", "0.8" } }), session1(5, { { "model", "1" } }) }) {
@@ -1046,6 +1059,13 @@ int main()
             reopened.setStateInformation(third.getData(), static_cast<int>(third.getSize()));
             require(exactEqual(raw(reopened, "body"), static_cast<float>(keyra::model::Body::concertGrand)),
                 "a 1.x session of another grand did not load the concert grand");
+            for (const auto* model : { "0", "1" }) {
+                const auto mixed = session1(0, { { "model", model }, { "strings", "0.75" } });
+                reopened.setStateInformation(mixed.getData(), static_cast<int>(mixed.getSize()));
+                const auto other = *model == '0' ? keyra::model::Body::upright : keyra::model::Body::concertGrand;
+                require(exactEqual(raw(reopened, "body"), static_cast<float>(other)),
+                    "the early Strings control did not move toward the opposite piano");
+            }
             // What is not a 1.x session is refused whole.
             const auto kept = reopened.parameters.copyState().toXmlString();
             for (const auto& data : { session1(0, { { "gain", "7" } }), session1(0, { { "tuning", "abc" } }),
@@ -1053,6 +1073,36 @@ int main()
                 reopened.setStateInformation(data.getData(), static_cast<int>(data.getSize()));
                 require(reopened.parameters.copyState().toXmlString() == kept, "a malformed 1.x session changed parameters");
             }
+        }
+        {
+            // Schema 2 as an older build re-saved a schema-1 upright. The
+            // converter copied its eleven controls first. JUCE appended
+            // the rest alphabetically, writing values only when changed.
+            const auto imported = session1(5, { { "hammer", "0.25" }, { "gain", "0.6" }, { "mechanics", "0.35" },
+                { "mute", "0" }, { "sympathetic", "0.5" }, { "soft", "0" }, { "sostenuto", "0" }, { "sustain", "0" },
+                { "tuning", "443" }, { "width", "0.5" }, { "body", "3" } });
+            auto xml = juce::AudioProcessor::getXmlFromBinary(imported.getData(), static_cast<int>(imported.getSize()));
+            xml->setAttribute("schemaVersion", 2);
+            for (const char* id : { "age", "detune", "duplex", "dynamics", "felt", "lid", "micClose", "micDistant",
+                                    "micLive", "micXY", "room", "soundboard", "stretch" })
+                xml->createNewChildElement("PARAM")->setAttribute("id", id);
+            xml->getChildByAttribute("id", "room")->setAttribute("value", "0.75");
+            juce::MemoryBlock saved;
+            juce::AudioProcessor::copyXmlToBinary(*xml, saved);
+            KeyraAudioProcessor recovered;
+            set(recovered, "age", .9f);
+            recovered.setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
+            require(recovered.getCurrentProgram() == 4 && exactEqual(raw(recovered, "body"), 3)
+                && exactEqual(raw(recovered, "age"), 0) && exactEqual(raw(recovered, "room"), .75f)
+                && exactEqual(raw(recovered, "tuning"), 443.f), "the old import lost its defaults, edits or program");
+            // Missing a real saved value must still reject the state atomically.
+            xml->getChildByAttribute("id", "tuning")->removeAttribute("value");
+            juce::AudioProcessor::copyXmlToBinary(*xml, saved);
+            recovered.setCurrentProgram(1);
+            const auto kept = recovered.parameters.copyState().toXmlString();
+            recovered.setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
+            require(recovered.getCurrentProgram() == 1 && recovered.parameters.copyState().toXmlString() == kept,
+                "a damaged retained field was mistaken for a generated default");
         }
         {
             // Every control reaches the engine: a strike under it plays

@@ -28,6 +28,31 @@ int programNamed(const juce::String& name)
         if (name == programs[i].name) return static_cast<int>(i);
     return -1;
 }
+// Older schema-1 imports wrote the eight retained controls, Hammer,
+// Sympathetic and Body first. JUCE appended the remaining controls in ID
+// order, omitting the value on unchanged defaults. Only recover that layout
+// from the three shipped schema-2 parameter sets. The caller still checks
+// every ID, duplicate and explicit value before replacing any live state.
+bool oldImportLayout(const juce::ValueTree& state)
+{
+    size_t count = 0, highest = 0;
+    juce::String previous;
+    for (const auto child : state) {
+        const auto id = child.getProperty("id").toString();
+        size_t i = 0;
+        while (i < ids.size() && id != ids[i]) ++i;
+        if (i + 1 > highest) highest = i + 1;
+        if (count < savedBefore + 3) {
+            if (i >= savedBefore && id != "hammer" && id != "sympathetic" && id != "body") return false;
+            if (!child.hasProperty("value")) return false;
+        } else {
+            if (id <= previous) return false;
+            previous = id;
+        }
+        ++count;
+    }
+    return highest == count && (count == tubeIndex || count == temperamentIndex || count == 34);
+}
 // A saved value: one strict finite decimal number (locale-independent) and nothing after it.
 bool parse(const juce::String& text, float& value)
 {
@@ -523,7 +548,7 @@ void KeyraAudioProcessor::setStateInformation(const void* data, int bytes)
             child.setProperty("value", value, nullptr);
             converted.appendChild(child, nullptr);
         };
-        float upright = 0, others = 0;
+        float upright = 0, others = 0, model = 0, toward = 0;
         bool mechanics = false;
         juce::StringArray seenIds;
         for (const auto child : state) {
@@ -542,22 +567,25 @@ void KeyraAudioProcessor::setStateInformation(const void* data, int bytes)
                 mechanics = mechanics || id == "mechanics";
             } else if (id == "brightness") put("hammer", juce::jlimit(-1.0f, 1.0f, 2 * value - 1));
             else if (id == "resonance") put("sympathetic", juce::jlimit(0.0f, 1.0f, 2 * value));
-            else if (id == "strings2" || id == "model") upright = juce::jmax(upright, value);
+            else if (id == "model") model = value;
+            else if (id == "strings") toward = value;
+            else if (id == "strings2") upright = juce::jmax(upright, value);
             else if (id.startsWith("strings")) others = juce::jmax(others, value);
         }
-        put("body", static_cast<float>(upright > others || (upright >= .5f && others <= 0.0f) ? keyra::model::Body::upright
-                                                                                              : keyra::model::Body::concertGrand));
+        // Before the per-piano weights, "strings" moved from the selected
+        // model toward the other piano (0.4.1 buildToward).
+        if (seenIds.contains("model") || seenIds.contains("strings")) {
+            if (model < 0 || model > 1 || toward < 0 || toward > 1) return;
+            upright = model >= .5f ? 1 - toward : toward;
+            others = 1 - upright;
+        }
+        put("body", static_cast<float>(upright > others ? keyra::model::Body::upright : keyra::model::Body::concertGrand));
         // Sessions older than the Mechanics control played the action at
         // gain 1; the quieter default is for new instruments.
         if (!mechanics) put("mechanics", keyra::legacyMechanicsGain);
         if (program >= static_cast<int>(programs.size())) program = 0;
-        parameters.replaceState(converted);
-        currentProgram.store(program, std::memory_order_relaxed);
-        publishPanelPedals();
-        stateRestored.store(true, std::memory_order_release);
-        return;
-    }
-    if (state.hasProperty("programName")) {
+        state = converted;
+    } else if (state.hasProperty("programName")) {
         if (const auto named = programNamed(state.getProperty("programName").toString()); named >= 0) program = named;
     } else if (program < static_cast<int>(std::size(programsBefore216))) {
         program = programNamed(programsBefore216[program]);
@@ -565,24 +593,31 @@ void KeyraAudioProcessor::setStateInformation(const void* data, int bytes)
     if (program < 0 || program >= static_cast<int>(programs.size())) return;
     // Reject malformed or future state atomically. Never apply half a preset.
     std::array<bool, ids.size()> seen {};
-    for (const auto child : state) {
+    bool recoveringImport = false;
+    for (auto child : state) {
         if (!child.hasType("PARAM")) return;
         const auto id = child.getProperty("id").toString();
         size_t index = 0;
         while (index < ids.size() && id != ids[index]) ++index;
-        if (index == ids.size() || seen[index] || !child.hasProperty("value")) return;
-        float value = 0;
+        if (index == ids.size() || seen[index]) return;
         const auto* parameter = parameters.getParameter(id);
-        if (parameter == nullptr || !parse(child.getProperty("value").toString(), value)
+        if (parameter == nullptr) return;
+        if (!child.hasProperty("value")) {
+            if (!recoveringImport && !oldImportLayout(state)) return;
+            recoveringImport = true;
+            child.setProperty("value", parameter->convertFrom0to1(parameter->getDefaultValue()), nullptr);
+        }
+        float value = 0;
+        if (!parse(child.getProperty("value").toString(), value)
             || value < parameter->getNormalisableRange().start
             || value > parameter->getNormalisableRange().end) return;
         seen[index] = true;
     }
-    // A session from before 2.15 has no tube or polarities: they start at
-    // their defaults, not at what this instance last held.
+    // Materialise every new control before replaceState. Otherwise an
+    // unchanged default can be saved as an empty PARAM on the next save.
     for (size_t i = 0; i < ids.size(); ++i) {
         if (seen[i]) continue;
-        if (i < tubeIndex) return;
+        if (i < tubeIndex && schema != "1") return;
         auto* parameter = parameters.getParameter(ids[i]);
         juce::ValueTree child("PARAM");
         child.setProperty("id", ids[i], nullptr);

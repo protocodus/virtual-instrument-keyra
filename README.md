@@ -54,6 +54,7 @@ committed; `Docs/decisions.md` records the verdicts. The
 
 - **Smooth, not a hard edge.** 3.3.2's uneven touch kept its full spread until a blow neared the softest or hardest one, then narrowed abruptly to the room left. It now gives way smoothly toward both ends, the way a player's effort saturates (`model::touchDb`: the widest move times the tanh of each end's room over it): at the default Dynamics 97 % of the spread at velocity 16, 80 % at 64, less and less above, and none at 1 and 127, which still land exactly. It still never clips and moves a blow as far up as down, so every velocity keeps its level on average (`Keyra.Engine`, all five pianos at velocities 40 to 127). Mid-high velocities scatter a little less than in 3.3.2.
 - **Output re-pinned.** Typical playing moved 0.1 to 0.4 dB; `pascalScale` is re-pinned and every piano's default sound is at −9 VU.
+- **Reopening older sessions.** The plug-in now saves a value for every control after importing a 1.x session. Older builds could leave new controls blank, causing the next load to discard the whole preset. Keyra can also recover those earlier saves when the original controls and the order of the added fields identify the old import. For early builds with a Strings blend, Keyra now picks the upright or the concert grand according to which piano supplied most of the strings. These are still approximations of the retired measured pianos.
 
 ### 3.3.2 — 2026-12-12 — an uneven touch that keeps every velocity's level
 
