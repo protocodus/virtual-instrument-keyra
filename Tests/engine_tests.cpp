@@ -226,21 +226,63 @@ int main(){
     check(steady<.05,"steady strikes land alike");
   }
   {
-    // The hardest key strike is always the hardest blow: a player's uneven
-    // touch narrows at the top rather than clipping there, where it only
-    // ever landed softer and velocity 127 sounded like 100 to 120 on about
-    // half its strikes (3.3.1).
-    const auto landing=[&](bool steady,int strikes){
-      e.setSteadyStrikesForMeasurement(steady);auto p=strings();p.body=keyra::model::Body::babyGrand;
-      b.start(p);double low=1e9,high=-1e9;
-      for(int k=0;k<strikes;++k){const double t=b.now();e.noteOn(72,1.f);b.run(.3);e.noteOff(72);b.run(.7);
-        const double level=b.take.db(t,t+.3);low=std::min(low,level);high=std::max(high,level);}
+    // A player's uneven touch is unbiased at every velocity: its move never
+    // takes a blow past the softest or hardest one, where a clip would only
+    // ever land the top velocities softer and the bottom ones louder (to
+    // 3.3.0, velocity 127 sounded like 100 to 120 on about half its
+    // strikes), and it moves as far up as down, so a velocity's blow stays
+    // where it is on average. Every MIDI velocity at five Dynamics.
+    namespace model=keyra::model;
+    const float widest=static_cast<float>(2*1.085*2*std::sqrt(3.));
+    bool inside=true,symmetric=true,wideInMiddle=true;
+    for(float dynamics:{0.f,.25f,.5f,.75f,1.f})
+      for(int midi=1;midi<=127;++midi){
+        const float v=midi/127.f;
+        for(int k=-100;k<=100;++k){
+          const float draw=k/100.f,db=model::touchDb(v,dynamics,widest,draw);
+          const float to=model::touched(v,db,dynamics);
+          if(!(to>=model::softestVelocity*(1-1e-5f)&&to<=model::hardestVelocity*(1+1e-5f)))inside=false;
+          if(db!=-model::touchDb(v,dynamics,widest,-draw))symmetric=false;
+        }
+        // Under the default Dynamics the keyboard spans too few dB of hammer
+        // speed for the widest move in the middle too (12 dB from 1 to 127
+        // at Dynamics 0), so there it narrows wherever it would clip.
+        if(dynamics>=.75f&&midi>=16&&midi<=64&&model::touchDb(v,dynamics,widest,1)<widest*(1-1e-6f))wideInMiddle=false;
+      }
+    check(inside,"an uneven touch never moves a blow past the softest or hardest one");
+    check(symmetric,"an uneven touch moves a blow as far up as down");
+    check(wideInMiddle,"at the default Dynamics and over, an uneven touch keeps its full spread from velocity 16 to 64");
+    check(model::touchDb(1.f,.75f,widest,1)==0&&model::touchDb(1/127.f,.75f,widest,-1)==0,
+          "velocities 1 and 127 land exactly");
+
+    // And through the whole engine on every piano: strikes played with the
+    // uneven touch land, on average, where steady ones do, and never over
+    // the hardest blow.
+    const auto landings=[&](model::Body body,int midi,bool steady,int strikes){
+      e.setSteadyStrikesForMeasurement(steady);auto p=strings();p.body=body;b.start(p);
+      std::vector<double> levels;
+      for(int k=0;k<strikes;++k){const double t=b.now();e.noteOn(67,midi/127.f);b.run(.25);e.noteOff(67);b.run(.45);
+        levels.push_back(b.take.db(t,t+.25));}
       e.setSteadyStrikesForMeasurement(true);
-      return std::pair<double,double>{low,high};
+      return levels;
     };
-    const auto hardest=landing(true,1),varied=landing(false,10);
-    std::cout<<"ten velocity-127 C5s land "<<hardest.first-varied.first<<" to "<<hardest.first-varied.second<<" dB under the steady one\n";
-    check(varied.first>hardest.first-.5&&varied.second<hardest.first+.5,"velocity 127 always lands the hardest blow");
+    for(int body=0;body<model::bodyCount;++body){
+      const auto piano=static_cast<model::Body>(body);
+      const double hardest=landings(piano,127,true,1)[0];
+      double worstBias=0,highest=-1e9,spreadAt127=0;
+      for(int midi:{40,100,120,126,127}){
+        const double steadyDb=landings(piano,midi,true,1)[0];
+        const auto varied=landings(piano,midi,false,16);
+        double mean=0;for(double l:varied){mean+=l/varied.size();highest=std::max(highest,l);}
+        if(std::abs(mean-steadyDb)>std::abs(worstBias))worstBias=mean-steadyDb;
+        if(midi==127)spreadAt127=*std::max_element(varied.begin(),varied.end())-*std::min_element(varied.begin(),varied.end());
+      }
+      std::cout<<keyra::bodyNames[body]<<": uneven strikes at velocity 40 to 127 land "<<worstBias
+               <<" dB from steady ones at worst, highest "<<highest-hardest<<" dB over the hardest, 127 spread "<<spreadAt127<<" dB\n";
+      check(std::abs(worstBias)<.6,"uneven strikes keep each velocity's level on average");
+      check(highest<hardest+.3,"no uneven strike lands over the hardest blow");
+      check(spreadAt127<.3,"velocity 127 always lands the hardest blow");
+    }
   }
   {
     // A key belongs to every channel that holds it; its damper falls when

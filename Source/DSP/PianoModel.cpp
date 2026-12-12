@@ -8766,9 +8766,13 @@ double temperamentCents(Temperament temperament,int key) noexcept {
 float touched(float velocity,float decibels,float dynamics) noexcept {
   return static_cast<float>((velocity+softest)*math::Pow(10.,decibels/(20*dynamicsPower(dynamics)))-softest);
 }
-float touchHeadroomDb(float velocity,float dynamics) noexcept {
-  const double v=std::max(0.,std::min(1.,static_cast<double>(velocity)));
-  return static_cast<float>(20*dynamicsPower(dynamics)*math::Log((1+softest)/(v+softest))/math::Log(10.));
+float touchDb(float velocity,float dynamics,float widestDb,float draw) noexcept {
+  const double v=std::max<double>(softestVelocity,std::min<double>(hardestVelocity,velocity));
+  const double perDecade=20*dynamicsPower(dynamics)/math::Log(10.);
+  const double up=perDecade*math::Log((hardestVelocity+softest)/(v+softest));
+  const double down=perDecade*math::Log((v+softest)/(softestVelocity+softest));
+  const double reach=std::max(0.,std::min<double>(widestDb,std::min(up,down)));
+  return static_cast<float>(reach*std::max(-1.f,std::min(1.f,draw)));
 }
 
 Piano::Piano():impl(new Impl){static_assert(alignof(Impl)<=8,"Piano::Impl must not require >8-byte heap alignment (phdsp64)");for(float& gain:impl->pull)gain=-1;for(float& gain:impl->pullOpen)gain=-1;for(int& in:impl->catchIn)in=-1;prepare(48000);}

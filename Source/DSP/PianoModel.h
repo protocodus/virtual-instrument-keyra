@@ -125,9 +125,15 @@ double temperamentCents(Temperament temperament,int key) noexcept;
 // The velocity whose blow is `decibels` harder than `velocity`'s at these
 // Dynamics: a player's uneven touch is so many dB of hammer speed.
 float touched(float velocity,float decibels,float dynamics) noexcept;
-// How many dB harder than `velocity`'s the hardest blow (velocity 1) is at
-// these Dynamics: the room an uneven touch has above it.
-float touchHeadroomDb(float velocity,float dynamics) noexcept;
+// The softest and hardest velocities a strike is given (MIDI 1 and 127).
+constexpr float softestVelocity=1/127.f,hardestVelocity=1.f;
+// How many dB an uneven touch moves a blow of `velocity` at these Dynamics,
+// for `draw` from -1 to 1 of its widest move, `widestDb`. The widest move
+// narrows to what lies between the blow and the softest and hardest blows,
+// the same both ways: touched() then never leaves that range, nothing is
+// clipped, and a draw symmetric about 0 leaves every velocity's blow where
+// it was on average (in dB of hammer speed).
+float touchDb(float velocity,float dynamics,float widestDb,float draw) noexcept;
 
 // Allocation-free, bounded and C++17 after prepare().
 class Piano {

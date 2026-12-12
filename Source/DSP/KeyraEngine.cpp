@@ -114,21 +114,21 @@ struct Engine::Impl {
     lastStrikeFrame[key]=clock;
     // No two strikes land alike: each moves the blow's level by a draw of
     // spread touchSpreadDb (four uniform draws summed, within 2*sqrt(3)
-    // spreads). The spread narrows so that its widest draw still fits under
-    // the hardest blow: clipped there, the top velocities only ever landed
-    // softer, and velocity 127 sounded like 100 to 120 on about half its
-    // strikes (3.3.1). So 127 is always the hardest blow, and every other
-    // velocity keeps its intended level on average.
+    // spreads). Near either end of the velocity range the widest move
+    // narrows to the room left (model::touchDb), the same both ways: clipped
+    // there instead (to 3.3.0), the top velocities only ever landed softer,
+    // 127 sounding like 100 to 120 on about half its strikes, and the bottom
+    // ones only louder. Every velocity now keeps its level on average, and
+    // 1 and 127 land exactly.
     double draw=0.;
     for(int k=0;k<4;++k)draw+=touchRng.Uniform()-.5;
-    const double spreadDb=std::min(touchSpreadDb,
-        model::touchHeadroomDb(static_cast<float>(vel),set.dynamics)/(2*protocodus::dsp::math::Sqrt(3.)));
-    const double touchDb=steady?0.:spreadDb*protocodus::dsp::math::Sqrt(3.)*draw;
+    const double touchDb=steady?0.:model::touchDb(static_cast<float>(vel),set.dynamics,
+        static_cast<float>(touchSpreadDb*2*protocodus::dsp::math::Sqrt(3.)),static_cast<float>(draw/2));
     const std::uint32_t strikeWord=steady?0u:static_cast<std::uint32_t>(touchRng.Next());
     const std::uint32_t strikeChance=steady?0u:(strikeWord?strikeWord:1u);
     piano.holdDamper(key,true);
     piano.triggerKeyDown(key,static_cast<float>(vel),nextChance());
-    piano.strike(key,bounded(model::touched(velocity,static_cast<float>(touchDb),set.dynamics),1/127.f,1.f),
+    piano.strike(key,bounded(model::touched(static_cast<float>(vel),static_cast<float>(touchDb),set.dynamics),model::softestVelocity,model::hardestVelocity),
                  static_cast<float>(pedal),strikeChance);
   }
   void syncKeyDamper(int key) noexcept {

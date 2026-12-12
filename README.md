@@ -50,6 +50,11 @@ committed; `Docs/decisions.md` records the verdicts. The
 
 ## Version history
 
+### 3.3.2 — 2026-12-12 — an uneven touch that keeps every velocity's level
+
+- **One rule for the whole range.** 3.3.1 narrowed a player's uneven touch near the top so that velocities 120 to 127 no longer land soft; the same clip stood at the bottom, where the softest velocities could only ever land louder, and at low Dynamics, where the whole keyboard spans only 12 to 25 dB of hammer speed and the touch was clipped at both ends well inside the range. Each strike's move now narrows to the room left between its blow and the softest and hardest blows, the same both ways, at every velocity and Dynamics (`model::touchDb`): nothing is clipped, every velocity keeps its level on average, and 1 and 127 land exactly. At the default Dynamics the full spread holds from velocity 6 to 68; only velocities 1 to 5 change against 3.3.1.
+- **Held by tests.** `Keyra.Engine` checks every MIDI velocity at five Dynamics (the move never leaves the range and is as far up as down) and, through the engine on all five pianos at velocities 40, 100, 120, 126 and 127, that sixteen uneven strikes average within 0.6 dB of a steady one and none lands over the hardest blow. On 3.3.0 every piano failed it, 1.3 to 1.5 dB soft on average and 127 spread over 5 dB. Levels stand where 3.3.1 put them (−9 VU).
+
 ### 3.3.1 — 2026-12-11 — velocity 127 is always the hardest blow
 
 - **The hardest strike no longer lands soft at random.** Each strike's level moves by a player's uneven touch (spread 2.17 dB), but at the top of the range that draw was clipped at the hardest blow, so it could only ever land softer: on about half the strikes at velocity 127 a note sounded like velocity 100 to 120, 1 to 7 dB under the one before (the baby grand's C5 at 127 landed anywhere from 0 to 6.8 dB under its hardest blow). The spread now narrows near the top so that its widest draw still fits under the hardest blow: velocity 127 always lands it (ten C5s within 0.1 dB, `Keyra.Engine`), every velocity keeps its intended level on average, and from velocity 68 down the spread is as before. Above it the variation is smaller, to none at 127.
