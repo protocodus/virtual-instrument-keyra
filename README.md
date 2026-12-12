@@ -50,6 +50,16 @@ committed; `Docs/decisions.md` records the verdicts. The
 
 ## Version history
 
+### 3.4.0 — in development — repeated notes
+
+Rapid repeats respond to how long the key has been up and how far the
+previous blow compressed the felt. A grand can repeat with less key lift
+than the upright. Hard repeats have more variation in attack colour,
+with the same player touch as 3.3.3. MIDI 1 and 127
+still reach the ends of the velocity range. Existing presets keep their
+settings. Passages with rapid repeats can sound different. See the
+[comparison and range checks](Docs/validation/repeated-notes-2026-12-12.md).
+
 ### 3.3.3 — 2026-12-12 — an uneven touch that gives way smoothly at the ends
 
 - **Smooth, not a hard edge.** 3.3.2's uneven touch kept its full spread until a blow neared the softest or hardest one, then narrowed abruptly to the room left. It now gives way smoothly toward both ends, the way a player's effort saturates (`model::touchDb`: the widest move times the tanh of each end's room over it): at the default Dynamics 97 % of the spread at velocity 16, 80 % at 64, less and less above, and none at 1 and 127, which still land exactly. It still never clips and moves a blow as far up as down, so every velocity keeps its level on average (`Keyra.Engine`, all five pianos at velocities 40 to 127). Mid-high velocities scatter a little less than in 3.3.2.
@@ -1499,14 +1509,25 @@ A0 (5.7 m/s at C2, 5.0 at A0), which the owner chose by ear against the
 recorded bass (2.22.0). That fortissimo is the owner's choice by ear and
 harder than the recorded grand's hardest layer (Known gaps).
 
-**No two strikes alike.** Each strike draws its own level, by a spread of
-2.2 dB (the upright library's genuine second strikes spread 1.1 dB; twice
-that is the owner's choice by ear, 2.23.0), and the hammer its own landing:
-a tilt across the unison's strings, 0.3 mm along the string and felt 5 %
-softer or harder, which are estimates from an action's tolerances that the
-recordings only bound (Known gaps). The action catches the hammer sooner or
-later and harder or softer, and a key struck again meets its string as it
-moves. The draws restart with the engine, so a render repeats exactly.
+**Repeated strikes.** A player's touch varies around the intended velocity.
+The spread starts at 2.17 dB of hammer speed and tapers to zero at MIDI 1
+and 127. Each strike gets its own independent draw, even in a fast run on
+one key. Resetting the engine restarts the same sequence of variations.
+
+For strokes 4 to 180 ms apart, Keyra estimates how far the hammer has
+returned since leaving the strings and how far the key has risen since the
+last finger lifted. The key can rise while the pedal holds the damper up.
+The model uses separate return times for a held and a released key, and
+allows a grand's repetition lever to reset after partial lift. These are
+[estimates from the action experiment](Experiments/docs/STRIKE_REPETITION.md).
+The model keeps the player's note timing, even on overlapping notes.
+
+A deeply compressed hammer can land a little differently on the next hard
+strike. Its tilt changes how the unison strings share the blow. Its contact
+point and felt stiffness vary within the two ranges tried in the
+[2.23.0 listening study](Docs/decisions.md#2026-11-16--2230-no-two-strikes-alike-chosen-by-ear).
+These ranges are voicing choices. The model limits the shift on the
+shortest strings so that the felt stays inside the speaking length.
 
 **Unisons.** The strings of a key, each in two polarisations, share the
 bridge, whose admittance couples them (Weinreich 1977): that gives the
@@ -1796,8 +1817,7 @@ at their sample positions. Each MIDI channel owns its keys and pedals. CC1
 controls the felt mute. CC120 silences the whole piano and preserves its
 current pitch bend. CC121 resets the sending channel’s controllers and
 recentres the strings if that channel last set their bend. CC123 releases the
-sending channel’s keys and switches. Every
-strike lands a little harder or softer than its velocity, as a player's do.
+sending channel’s keys and switches.
 The plug-in saves 34 parameters; Piano (`body`) and `Temperament` are not
 offered for automation. A
 1.x session loads as the Version history describes. The

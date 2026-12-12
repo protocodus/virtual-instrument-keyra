@@ -7406,3 +7406,15 @@ with their room, are gone.
 mixes against 3.2.0's, and the
 ones owed on 3.2.0 and 3.1.0 stand. By the project's rule the candidate
 stands until the owner says otherwise.
+
+## 2026-12-12 — Repeated notes, option B
+
+The owner heard the same short phrase on the concert grand and upright
+and chose **B** for further development ("i like b"). A was 3.3.3. B
+modelled hammer return and key lift separately and let the previous felt
+compression influence how the next hard strike lands. C added smoothing
+of the player's touch across rapid strikes. Keep B's action with the
+independent touch variation and full velocity range of 3.3.3.
+
+This is a listening preference. The [comparison and range checks](validation/repeated-notes-2026-12-12.md)
+describe the stimulus, matching trims and limits of the model.

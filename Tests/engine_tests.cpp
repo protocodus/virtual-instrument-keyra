@@ -126,6 +126,65 @@ void checkReleaseVelocity(Bench& b){
   check(actionDb(.95f,fast)>actionDb(.1f,slow)+2.,"faster release makes a louder key return");
 }
 
+void checkRepetition(Bench& b){
+  // Sostenuto holds the damper clear and Mechanics is silent. The second
+  // hammer alone can reveal the interval from final finger lift to impact.
+  auto& e=b.engine;
+  for(auto body:{keyra::model::Body::concertGrand,keyra::model::Body::upright}){
+    const auto pair=[&](bool early,float speed,bool twoHands=false,bool allOff=false,double rest=0.){
+      auto p=strings();p.body=body;p.roomHeard=false;p.gain=.15f;b.start(p);
+      e.noteOn(60,.85f);e.controlChange(66,127);
+      if(twoHands)e.noteOn(60,.85f,2);
+      b.run(.060);
+      const auto release=[&]{
+        if(allOff)e.controlChange(123,0);
+        else e.noteOff(60,speed,1);
+      };
+      if(early)release();
+      b.run(.018);
+      if(!early)release();
+      if(twoHands)e.noteOff(60,.5f,2);
+      b.run(.002+rest);
+      b.take={};e.noteOn(60,1.f);b.run(.06);
+      return b.take;
+    };
+    const auto shortLift=pair(false,.5f),longLift=pair(true,.5f);
+    check(shortLift.safe()&&longLift.safe()&&shortLift.audio!=longLift.audio,
+          "rapid forte repeats respond to key lift under sostenuto");
+    check(pair(false,.05f).audio!=pair(false,.95f).audio,
+          "a partial lift depends on release velocity with the damper held up");
+    check(shortLift.audio==pair(false,.5f,false,true).audio,
+          "All Notes Off starts the same return as neutral key release");
+    check(pair(true,.5f,true).audio==pair(false,.5f,true).audio,
+          "lifting one finger cannot start return while another owns the key");
+    check(pair(false,.5f,false,false,.2).audio==pair(true,.5f,false,false,.2).audio,
+          "the lift interval no longer colours a fully recovered hammer");
+  }
+  // Keep the 3.3.3 player touch. On this fixed sequence the attacks at
+  // velocity 64 spanned 8.30 dB in 3.3.3 and 5.46 dB with touch smoothing.
+  // The chosen action changes the contact and leaves the player alone.
+  e.setSteadyStrikesForMeasurement(false);
+  const auto figure=[&](int velocity){
+    b.start(keyra::Parameters{});
+    double lo=1e9,hi=-1e9;
+    for(int i=0;i<16;++i){
+      const double start=b.now();
+      e.noteOn(60,velocity/127.f);b.run(.080);e.noteOff(60);b.run(.045);
+      const double level=b.take.db(start+.002,start+.072);
+      lo=std::min(lo,level);hi=std::max(hi,level);
+    }
+    check(b.take.safe(),"repeated strikes stay finite and bounded");
+    return hi-lo;
+  };
+  const double fast=figure(64);
+  const auto first=b.take.audio;
+  figure(64);
+  check(first==b.take.audio,"reset restores the touch sequence and per-key contact history");
+  check(fast>7.5&&fast<9.,"rapid mezzo-forte repeats preserve the chosen touch spread");
+  check(figure(127)<2.,"rapid full-velocity attacks keep their power");
+  e.setSteadyStrikesForMeasurement(true);
+}
+
 void checkPedalSpeed(Bench& b){
   // Disable sympathetic motion so the first audible event is the end stop.
   const auto contact=[&](double interval,int stepsBeforeEdge){
@@ -150,7 +209,7 @@ void checkPedalSpeed(Bench& b){
 
 int main(){
   auto bench=std::make_unique<Bench>();auto& b=*bench;auto& e=b.engine;
-  checkReleaseVelocity(b);checkPedalSpeed(b);
+  checkReleaseVelocity(b);checkPedalSpeed(b);checkRepetition(b);
   {
     check(keyra::Parameters{}.mechanics==keyra::defaultMechanicsGain,
           "a new instrument uses the chosen Mechanics gain");

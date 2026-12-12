@@ -473,6 +473,8 @@ constexpr double catchSpreadDb=2,catchSpreadTime=.2;
 // and with these middle C's first eight partials spread 0.5 dB from strike
 // to strike.
 constexpr double strikeTiltSpread=.05,strikeShiftSpread=.0003,strikeFeltSpread=.02;
+// The outer nap reaches the firmer felt at this share of the core depth.
+constexpr double napKnee=.45;
 constexpr double keyboardWidth=1.23;    // m, centred on the board's edge
 // A string struck at an eighth of its length leans seven eighths of the blow
 // on its near end, in the iron frame. That lean moves the iron the strings
@@ -1961,9 +1963,17 @@ struct Piano::Impl {
   double harpLossOpen=0.,harpLossDamp=0.;
   Biquad harpInHp,harpInLp;
   float bassInertia[keyCount]{};
-  std::uint64_t lastStrikeClock[keyCount]{};
-  bool hasLastStrike[keyCount]{};
-  float pendingRestrikeComp[keyCount]{};
+  // Key motion is independent of the damper and the optional action audio.
+  // Only the newest contact can start this return.
+  struct KeyReturn {
+    const Contact* contact=nullptr;
+    std::uint64_t down=0,up=0;
+    int contactFrames=0;
+    float compression=0;
+    bool released=false;
+    void lift(std::uint64_t now) noexcept {up=now;released=true;}
+  };
+  KeyReturn returns[keyCount]{};
   // A chunk's open strings, four keys abreast: a lane for each key, a row for
   // each mode, so that a key's pulls add up without crossing lanes.
   struct OpenState {Float4 re,im;};
@@ -2193,6 +2203,9 @@ struct Piano::Impl {
   }
   void emitKeyUp(int key,float strikeVelocity,float heldSeconds,float damperContact,
                  std::uint32_t chance,float rv) noexcept {
+    // A body change can delay both the hammer and the key-up. Start return
+    // on that same timeline. A cancelled release never lifts this key.
+    returns[key].lift(pedalClock);
     if(!(controls.mechanics>0.f||mechBusEnabled))return;
     const double v=clamp(static_cast<double>(strikeVelocity),0.,1.);
     const double dc=clamp(static_cast<double>(damperContact),0.,1.);
@@ -3071,7 +3084,46 @@ struct Piano::Impl {
     const double voiced=blowSpeed(index,voicedVelocity,measured),slowest=blowSpeed(index,softVoicedVelocity,measured);
     return static_cast<float>(clamp(math::Log(voiced/blowSpeed(index,velocity,controls.dynamics))/math::Log(voiced/slowest),0.,1.));
   }
-  void startContact(int index,float velocity,float soft,double late,double strength,std::uint32_t chance) noexcept {
+  struct Repetition {
+    double compliance=0,shortRun=0,play=0;
+  };
+  Repetition repetition(int index,double velocity) const noexcept {
+    const auto& last=returns[index];
+    if(!last.contact)return {};
+    const double interval=static_cast<double>(pedalClock-last.down)/sampleRate;
+    if(interval<=.004||interval>=.18)return {};
+    const double window=cosineRamp((.18-interval)/.15)*cosineRamp((interval-.004)/.016);
+    // Keep the 3.3.3 window and its soft grand response for overlapping
+    // note-ons. Without a physical key-up there is no measured lift interval.
+    const double soft=cosineRamp((.65-velocity)/.45);
+    const bool upright=table->design.upright;
+    double compliance=upright?0.:window*soft;
+    if(last.released){
+      // Analytic form of the return estimates in Experiments/docs/STRIKE_REPETITION.md.
+      // The hammer starts back after contact. A lifted key frees it to
+      // return faster. The two paths can recover at different times.
+      const double gap=static_cast<double>(pedalClock-last.up)/sampleRate;
+      const double returning=last.contactFrames>0?
+          std::max(0.,interval-last.contactFrames/sampleRate):0.;
+      const double free=std::min(returning,gap);
+      const double hammerLeft=math::Exp(-(returning-free)/.035-free/.012);
+      // Estimate key travel from the same release-speed grade as the key
+      // return sound. A grand's lever lets the jack reset at partial lift.
+      // Full lift for the upright is a voicing assumption, not a gate.
+      const double lift=1.-math::Exp(-gap*mix(.65,1.35,releaseVel[index])/.018);
+      const double jack=cosineRamp(lift/(upright?1.:.20));
+      compliance=window*(1.-jack*(1.-hammerLeft));
+    }
+    const double shortRun=last.released?compliance*soft:compliance;
+    // Let a deep first impression widen the next hard blow's range of
+    // contact. Use the actual compression at the last impact, including
+    // any motion already in the strings. The window weights variance.
+    const double play=controls.preparation==Preparation::plucked?0.:
+        math::Sqrt(window)*last.compression*(1.-soft);
+    return {compliance,shortRun,play};
+  }
+  void startContact(int index,float velocity,float soft,double late,double strength,std::uint32_t chance,
+                    Repetition repeat) noexcept {
     const KeyData& key=table->keys[index];
     Contact& c=claimContact(index);
     const Voice& v=voices[index];
@@ -3147,9 +3199,16 @@ struct Piano::Impl {
     // An upright's soft pedal halves hammer run; a grand shifts onto ungrooved
     // side felt with slightly more lateral compliance (shank flex). Practice
     // felt adds inelastic impact absorption before the string.
-    const double strikeSpeed=blowSpeed(index,velocity,controls.dynamics);
-    const double restrikeComp=static_cast<double>(pendingRestrikeComp[index]);
-    c.velocity=strikeSpeed*(upright?math::Sqrt(1-.5*soft):(1-.18*soft))*(1-.15*controls.felt)*(1.-.05*restrikeComp);
+    // At wide Dynamics the lowest hammer speeds are almost equal. A loss
+    // applied to the total speed could make a harder blow slower than MIDI 1.
+    // Shorten only the throw above that floor. At forte shortRun is zero.
+    double strikeSpeed=blowSpeed(index,velocity,controls.dynamics);
+    if(repeat.shortRun>0.){
+      const double floor=blowSpeed(index,softestVelocity,controls.dynamics);
+      strikeSpeed-=.05*repeat.shortRun*std::max(0.,strikeSpeed-floor);
+    }
+    const double restrikeComp=repeat.compliance;
+    c.velocity=strikeSpeed*(upright?math::Sqrt(1-.5*soft):(1-.18*soft))*(1-.15*controls.felt);
     // Start just touching the closest string of the unison so no string begins embedded.
     c.position=c.start=minMet;c.deepest=0;
     c.mass=key.hammerMass*c.strings;
@@ -3212,6 +3271,7 @@ struct Piano::Impl {
         c.pluckPeak[j]=fBase*share;
       }
     }
+    returns[index]=c.hammerActive?KeyReturn{&c,pedalClock}:KeyReturn{};
     const double placeAt=index/(keyCount-1.)*(points-1);
     const int kPlace=std::min(points-2,static_cast<int>(placeAt));
     const float kShare=static_cast<float>(placeAt-kPlace);
@@ -3274,7 +3334,7 @@ struct Piano::Impl {
   // Piecewise-smooth 2-layer Stulov felt: compliant outer wool nap (pp warmth/intimacy)
   // transitions C1-smoothly onto firmer inner core (ff overtone bite).
   static KEYRA_FORCE_INLINE void evalTwoLayerFelt(double x,double power,double p,double pPlus3,double invCore,double& felt,double& dFelt) noexcept {
-    constexpr double napSoft=.68,napKnee=.45,invNapKnee=1./napKnee,coreCoeff=1.24;
+    constexpr double napSoft=.68,invNapKnee=1./napKnee,coreCoeff=1.24;
     const double uC=x*invCore;
     double layer=1.,rLayerPrime=0.;
     if(uC<napKnee){
@@ -3287,7 +3347,7 @@ struct Piano::Impl {
     dFelt=power*(p*layer+rLayerPrime+pPlus3*u3);
   }
   static KEYRA_FORCE_INLINE double evalTwoLayerFeltValue(double x,double p,double invCore) noexcept {
-    constexpr double napSoft=.68,napKnee=.45,invNapKnee=1./napKnee,coreCoeff=1.24;
+    constexpr double napSoft=.68,invNapKnee=1./napKnee,coreCoeff=1.24;
     const double uC=x*invCore;
     double layer=1.;
     if(uC<napKnee){
@@ -3582,6 +3642,11 @@ struct Piano::Impl {
       const bool departed=c.velocity<0&&c.position-c.start<-2*c.deepest-1e-5;
       if(departed||c.age>sampleRate*.08){
         c.hammerActive=false;
+        auto& last=returns[c.key];
+        if(last.contact==&c){
+          last.contactFrames=c.age;
+          last.compression=static_cast<float>(clamp(c.deepest*c.invCore/napKnee,0.,1.))*c.hammerWeight;
+        }
         if(departed){
           const float mCatch=cachedStrikeMechanicsGain;
           const Design& d=table->design;const double back=-c.velocity;
@@ -5349,9 +5414,7 @@ struct Piano::Impl {
     harpAt=0;harpActive=false;harpQuiet=0;harpHeard=harpWild=false;harpLpState[0]=harpLpState[1]=Float4::Splat(0.f);
     harpInHp.z1=harpInHp.z2=harpInLp.z1=harpInLp.z2=0.;
     harpGainNow[0]=harpGainNow[1]=harpGainTarget[0]=harpGainTarget[1]=Float4::Splat(0.f);harpSympMix=0.f;
-    std::fill_n(lastStrikeClock,keyCount,0);
-    std::fill_n(hasLastStrike,keyCount,false);
-    std::fill_n(pendingRestrikeComp,keyCount,0.f);
+    std::fill_n(returns,keyCount,KeyReturn{});
     for(float& x:knocks)x=0;
     for(float& x:casePulse)x=0;
     for(float& x:caseLow)x=0;
@@ -5687,7 +5750,7 @@ struct Piano::Impl {
       mainWooshEnv=mainWooshTarget=mainWooshChord=0.f;mainWooshBp.z1=mainWooshBp.z2=0.;
       math::MemSet(harpRing,0,sizeof(harpRing));harpAt=0;harpActive=false;harpQuiet=0;harpHeard=harpWild=false;harpLpState[0]=harpLpState[1]=Float4::Splat(0.f);
       harpInHp.z1=harpInHp.z2=harpInLp.z1=harpInLp.z2=0.;
-      std::fill_n(lastStrikeClock,keyCount,0);std::fill_n(hasLastStrike,keyCount,false);std::fill_n(pendingRestrikeComp,keyCount,0.f);
+      std::fill_n(returns,keyCount,KeyReturn{});
       rest();}
   }
   // `mics` as Piano::process has it, already at this chunk's first sample.
@@ -8947,18 +9010,10 @@ void Piano::strike(int key,float velocity,float soft,std::uint32_t chance) noexc
     p.recomputeFadeOutLag();
     return;
   }
+  const auto repeat=p.repetition(key,velocity);
   p.releaseVel[key]=.5f;
   p.clearScheduledRelease(key);
   if(p.fadeLag>0)p.fadeTimingActive[key]=true;
-  {
-    const double dtSec=p.hasLastStrike[key]?static_cast<double>(p.pedalClock-p.lastStrikeClock[key])/p.sampleRate:10.;
-    p.lastStrikeClock[key]=p.pedalClock;p.hasLastStrike[key]=true;
-    if(!p.table->design.upright&&dtSec>.004&&dtSec<.18){
-      const double rTime=cosineRamp((.18-dtSec)/.15)*cosineRamp((dtSec-.004)/.016);
-      const double softBias=cosineRamp((.65-static_cast<double>(velocity))/.45);
-      p.pendingRestrikeComp[key]=static_cast<float>(rTime*softBias);
-    }else p.pendingRestrikeComp[key]=0.f;
-  }
   Voice& v=p.voices[key];
   p.wake();
   // No previous blow of an idle voice is part of this key's own drive.
@@ -8986,6 +9041,7 @@ void Piano::strike(int key,float velocity,float soft,std::uint32_t chance) noexc
   // softer than the last time.
   double late=1,strength=1,shift=0;
   p.strikeTilt=p.strikeFelt=0;
+  const KeyData& made=p.table->keys[key];
   if(chance){
     chance=chance*747796405u+2891336453u;if(!chance)chance=1;
     const auto draw=[&chance]{ // near enough normal: four uniform draws summed, within 3.5 spreads
@@ -8993,8 +9049,16 @@ void Piano::strike(int key,float velocity,float soft,std::uint32_t chance) noexc
       for(int k=0;k<4;++k){chance^=chance<<13;chance^=chance>>17;chance^=chance<<5;sum+=chance*(1./4294967296.)-.5;}
       return math::Sqrt(3.)*sum;};
     late=math::Exp(catchSpreadTime*draw());strength=math::Pow(10.,catchSpreadDb*draw()/20);
-    p.strikeTilt=strikeTiltSpread*draw();shift=strikeShiftSpread*draw();p.strikeFelt=strikeFeltSpread*draw();}
-  const KeyData& made=p.table->keys[key];
+    // Interpolate between the two action tolerances in the 2.23.0 listening
+    // study (Docs/decisions.md, 2026-11-16, C and D). These are estimates.
+    // Keep the draw order and the full MIDI velocity range.
+    p.strikeTilt=mix(strikeTiltSpread,.12,repeat.play)*draw();
+    // At C8 there is only about a millimetre between the felt and the
+    // string end. Limit both sides of the draw before moving the hammer.
+    const double room=std::max(0.,made.length*made.strike-.5*feltWidth(key));
+    const double spread=std::min(mix(strikeShiftSpread,.0008,repeat.play),room/(2*math::Sqrt(3.)));
+    shift=spread*draw();
+    p.strikeFelt=mix(strikeFeltSpread,.05,repeat.play)*draw();}
   if(shift==0){
     std::copy_n(made.shape,v.partials,p.strikeShape);
   }else{
@@ -9043,7 +9107,7 @@ void Piano::strike(int key,float velocity,float soft,std::uint32_t chance) noexc
     p.blowEnters=sharedSum>0?math::Sqrt(blowSum/sharedSum):1.;p.pluckEnters=sharedSum>0?math::Sqrt(pluckSum/sharedSum):1.;
   }
   p.setDrive(v,key,clampf(soft,0,1));
-  p.startContact(key,clampf(velocity,0,1),clampf(soft,0,1),late,strength,chance);
+  p.startContact(key,clampf(velocity,0,1),clampf(soft,0,1),late,strength,chance,repeat);
 }
 void Piano::holdDamper(int key,bool held) noexcept {
   if(key>=0&&key<keyCount)impl->held[key]=held;
