@@ -108,20 +108,23 @@ All 3,960 velocity increases raised the level over both 0–600 and
 50–500 ms. Two 70 ms attacks fell slightly, Upright MIDI 46 by 0.25 dB
 from velocity 1 to 8, and Studio MIDI 90 by 0.29 dB from 112 to 127.
 No impulse flags. The peak over 4,400 strikes was −1.50 dBFS.
-100 strikes on 20 keys had a left/right difference over 10 dB.
+75 strikes had a left/right difference over 10 dB across the five presets.
+No strike lost more than 10 dB in mono.
 
-Eight strikes lost over 10 dB in mono, all on the Baby Grand's A5.
-At velocity 64 the strongest component near 882 Hz reached 172° between
-channels over 50–500 ms. At full level Close alone lost 6.06 dB and XY
-alone 5.01 dB. The factory 83% Close and 62% XY blend lost 10.92 dB.
-At 72% on both it lost 11.82 dB. These are mic path interactions and
-depend on the mix.
+### Baby Grand factory mix
 
-An alternative using 99% Close and 31% XY with the original 75% Width
-brought the worst mono loss across the Baby Grand's 880 strikes to
-9.61 dB. At 65% Width it was 8.52 dB, with seven channel differences
-over 10 dB, down from 32. The narrower mix averaged 0.35 dB quieter
-over 50–500 ms. Width scales the stereo difference, so the improvement
-in the mono signal itself comes from changing the microphone blend.
-The factory patch stays as voiced. The alternative is a listening tip
-for mixes that need to survive a mono fold.
+In the first candidate, eight strikes lost over 10 dB in mono, all
+on the Baby Grand's A5. At velocity 64 the strongest component near
+882 Hz reached 172° between channels over 50–500 ms. At full level
+Close alone lost 6.06 dB and XY alone 5.01 dB. The previous 83% Close
+and 62% XY blend lost 10.92 dB. At 72% on both it lost 11.82 dB.
+
+The factory Baby Grand now uses 99% Close, 31% XY and 65% Width.
+At the original 75% Width, the new mic balance brought the worst mono
+loss across all 880 Baby Grand strikes to 9.61 dB. At 65% Width it was
+8.52 dB, with seven channel differences over 10 dB, down from 32.
+A5 at velocity 64 lost 7.27 dB. The narrower mix averaged 0.35 dB
+quieter over 50–500 ms. Width scales the stereo difference, so the
+improvement in the mono signal itself comes from changing the microphone
+blend. The preset name, program order and other fourteen patches are
+unchanged. Sessions retain their saved levels.

@@ -60,9 +60,9 @@ in the mix and on its own output.
 
 Check a passage in mono with Width at zero. Sound takes different paths
 to the microphones, so a note can recede when you combine them. Listen
-to Close and XY separately, then blend them. On the Baby Grand, try
-Close at 99%, XY at 31% and Width at 65% for a narrower stereo image
-that holds A5 more evenly in mono.
+to Close and XY separately, then blend them. The Baby Grand preset uses
+99% Close, 31% XY and 65% Width. This keeps A5 more audible when
+you sum the channels to mono.
 
 | Control | Behavior |
 | --- | --- |

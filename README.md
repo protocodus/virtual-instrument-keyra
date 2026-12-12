@@ -55,6 +55,8 @@ committed; `Docs/decisions.md` records the verdicts. The
 On rapid loud repeats, the hammer can meet firmer or softer felt and
 transfer slightly different weight to the strings. The first strike,
 MIDI timing, velocity endpoints and saved settings stay the same.
+The Baby Grand factory preset uses more Close, less XY and a narrower
+stereo image to reduce cancellation around A5 in mono.
 See the [listening choice and repeat tests](Docs/validation/fortissimo-2026-12-12.md).
 
 ### 3.4.1 — 2026-12-12 — damper release and close microphones
