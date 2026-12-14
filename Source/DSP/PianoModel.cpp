@@ -6,14 +6,19 @@
 #include "KeyVoicing.h"
 #include "ClosePickup.h"
 #include "RibbedBoardData.h"
+#include "ProtocodusDSP/Control/Temperament.h"
 #include "ProtocodusDSP/Filters/Biquad.h"
 #include "ProtocodusDSP/Filters/OnePole.h"
 #include "ProtocodusDSP/Math/Builtins.h"
 #include "ProtocodusDSP/Math/Complex.h"
 #include "ProtocodusDSP/Math/FastMath.h"
 #include "ProtocodusDSP/Math/Random.h"
+#include "ProtocodusDSP/Math/RandomBits.h"
+#include "ProtocodusDSP/Modal/SympatheticBank.h"
+#include "ProtocodusDSP/Physics/HertzContact.h"
 #include "ProtocodusDSP/Reverbs/ConcertHall.h"
 #include "ProtocodusDSP/Microphones/Microphone.h"
+#include "ProtocodusDSP/Spatial/RoomGeometry.h"
 #include <algorithm>
 #include <cassert>
 #include <cstdint>
@@ -55,6 +60,10 @@ namespace keyra { namespace model {
 namespace {
 namespace math=protocodus::dsp::math;
 namespace filters=protocodus::dsp::filters;
+namespace control=protocodus::dsp::control;
+namespace modal=protocodus::dsp::modal;
+namespace physics=protocodus::dsp::physics;
+namespace spatial=protocodus::dsp::spatial;
 using math::Float4;
 using math::Double2;
 inline Float4 flushBelow(Float4 x,Float4 thr) noexcept {
@@ -114,7 +123,7 @@ constexpr double frameBeta=1/.25;
 
 struct Rng {
   std::uint32_t s;
-  double uniform() noexcept {s=s*1664525u+1013904223u;return (s>>8)*(1./16777216.);}
+  double uniform() noexcept {s=math::Lcg32(s);return (s>>8)*(1./16777216.);}
   double symmetric() noexcept {return 2*uniform()-1;}
   // Four uniforms summed: unit variance, within 3.5 deviations.
   double normal() noexcept {
@@ -152,81 +161,27 @@ KEYRA_FORCE_INLINE double fastSqrt(double x) noexcept {return math::Sqrt(x);}
 KEYRA_FORCE_INLINE std::uint32_t floatMagBits(float x) noexcept {
   return math::BitsOf(x)&0x7fffffffu;
 }
-KEYRA_FORCE_INLINE std::uint32_t maxChunkMagBits(const float* data,int count) noexcept {
-  std::uint32_t peak=0;
-  for(int s=0;s<count;++s){const std::uint32_t m=floatMagBits(data[s]);if(m>peak)peak=m;}
-  return peak;
+KEYRA_FORCE_INLINE bool chunkMagBitsExceed(const float* data,int count,std::uint32_t limitBits) noexcept {
+  int s=0;
+  for(;s+4<=count;s+=4){
+    if(math::AnyMagBitsExceed(Float4::Load(data+s),limitBits))return true;
+  }
+  for(;s<count;++s){
+    if(floatMagBits(data[s])>limitBits)return true;
+  }
+  return false;
 }
 constexpr std::uint32_t maxVoiceForceBits=0x49742400u;  // 1.0e6f N (>50x fff peak)
 constexpr std::uint32_t maxBusPressureBits=0x47c35000u; // 1.0e5f Pa (~194 dB SPL)
 // The width of felt on the string, metres (the keys' shape, below).
 double feltWidth(int key) noexcept {return mix(.008,.003,key/87.);}
-// Fast positive fractional power x^p via IEEE-754 decomposition + Chebyshev
-// minimax log2/exp2 (max relative error < 5e-9 for x > 1e-30, 0 < p < 4).
-inline double fastLog2Pos(double x) noexcept {
-  std::uint64_t bits=math::BitsOf(x);
-  int e=static_cast<int>(bits>>52)-1023;
-  std::uint64_t mant=bits&0x000FFFFFFFFFFFFFULL;
-  if(mant>=0x0006A09E667F3BCDULL){++e;mant|=0x3FE0000000000000ULL;}
-  else mant|=0x3FF0000000000000ULL;
-  const double m=math::DoubleFromBits(mant);
-  const double u=(m-1.)/(m+1.),u2=u*u;
-  return static_cast<double>(e)+u*(2.8853900798033369+u2*(0.96179883880138539+u2*(0.57671518608320949+u2*0.43171769614164396)));
-}
-inline double fastExp2(double y) noexcept {
-  if(!(y>-1022.))return 0.;
-  if(y>=1023.)y=1023.;
-  const double rounded=(y+6755399441055744.)-6755399441055744.;
-  const double f=y-rounded;
-  const std::int64_t k=static_cast<std::int64_t>(rounded);
-  const std::uint64_t scaleBits=static_cast<std::uint64_t>(k+1023)<<52;
-  const double scale=math::DoubleFromBits(scaleBits);
-  const double p=1.0000000000000002+f*(0.69314720670283336+f*(0.2402265092228959+f*(0.055503272266699183+f*(0.0096180566784577273+f*(0.0013400428177711935+f*0.00015461444721026165)))));
-  return p*scale;
-}
+// Fast positive fractional power x^p via ProtocodusDSP/Math/FastMath.h + Simd.h
+// (max relative error < 5e-9 for x > 1e-30, 0 < p < 4).
 inline double fastPowPos(double x,double exp) noexcept {
-  return x>1e-30?fastExp2(exp*fastLog2Pos(x)):0.;
-}
-inline Double2 fastLog2Pos2(Double2 x) noexcept {
-  std::uint64_t bits[2];
-  math::MemCopy(bits,&x,sizeof(bits));
-  int e0=static_cast<int>(bits[0]>>52)-1023;
-  int e1=static_cast<int>(bits[1]>>52)-1023;
-  std::uint64_t m0=bits[0]&0x000FFFFFFFFFFFFFULL;
-  std::uint64_t m1=bits[1]&0x000FFFFFFFFFFFFFULL;
-  if(m0>=0x0006A09E667F3BCDULL){++e0;m0|=0x3FE0000000000000ULL;}else m0|=0x3FF0000000000000ULL;
-  if(m1>=0x0006A09E667F3BCDULL){++e1;m1|=0x3FE0000000000000ULL;}else m1|=0x3FF0000000000000ULL;
-  const Double2 m=Double2::Of(math::DoubleFromBits(m0),math::DoubleFromBits(m1));
-  const Double2 one=Double2::Splat(1.);
-  const Double2 u=(m-one)/(m+one),u2=u*u;
-  const Double2 poly=math::MulAdd(Double2::Splat(0.57671518608320949),u2,Double2::Splat(0.43171769614164396));
-  const Double2 poly2=math::MulAdd(Double2::Splat(0.96179883880138539),u2,poly);
-  const Double2 poly3=math::MulAdd(Double2::Splat(2.8853900798033369),u2,poly2);
-  return math::MulAdd(Double2::Of(static_cast<double>(e0),static_cast<double>(e1)),u,poly3);
-}
-inline Double2 fastExp2_2(Double2 y) noexcept {
-  const bool z0=!(y[0]>-1022.),z1=!(y[1]>-1022.);
-  const double y0=z0?-1022.:(y[0]>=1023.?1023.:y[0]);
-  const double y1=z1?-1022.:(y[1]>=1023.?1023.:y[1]);
-  const Double2 yc=Double2::Of(y0,y1),magic=Double2::Splat(6755399441055744.);
-  const Double2 rounded=(yc+magic)-magic,f=yc-rounded;
-  const std::int64_t k0=static_cast<std::int64_t>(rounded[0]);
-  const std::int64_t k1=static_cast<std::int64_t>(rounded[1]);
-  const Double2 scale=Double2::Of(z0?0.:math::DoubleFromBits(static_cast<std::uint64_t>(k0+1023)<<52),
-                            z1?0.:math::DoubleFromBits(static_cast<std::uint64_t>(k1+1023)<<52));
-  const Double2 p=math::MulAdd(Double2::Splat(1.0000000000000002),f,
-              math::MulAdd(Double2::Splat(0.69314720670283336),f,
-              math::MulAdd(Double2::Splat(0.2402265092228959),f,
-              math::MulAdd(Double2::Splat(0.055503272266699183),f,
-              math::MulAdd(Double2::Splat(0.0096180566784577273),f,
-              math::MulAdd(Double2::Splat(0.0013400428177711935),f,Double2::Splat(0.00015461444721026165)))))));
-  return p*scale;
+  return math::PowFast(x,exp);
 }
 inline Double2 fastPowPos2(double x0,double x1,double exp) noexcept {
-  const bool ok0=x0>1e-30,ok1=x1>1e-30;
-  if(!ok0&&!ok1)return Double2::Splat(0.);
-  const Double2 r=fastExp2_2(Double2::Splat(exp)*fastLog2Pos2(Double2::Of(ok0?x0:1.,ok1?x1:1.)));
-  return Double2::Of(ok0?r[0]:0.,ok1?r[1]:0.);
+  return math::PowFast(Double2::Of(x0,x1),exp);
 }
 // cos and sin of an angle in radians via FastMath::SinCos (0.8 ulp across all
 // angles, keeping unit-circle length without renormalization); every partial
@@ -252,15 +207,19 @@ inline float strikeMechanicsGain(float mechanics) noexcept {
   return static_cast<float>(math::Pow(pos/static_cast<double>(defaultMechanicsPosition),1.19897785));
 }
 
-struct Vec {double x,y,z;};
-Vec operator-(Vec a,Vec b) noexcept {return {a.x-b.x,a.y-b.y,a.z-b.z};}
-double dot(Vec a,Vec b) noexcept {return a.x*b.x+a.y*b.y+a.z*b.z;}
-double norm(Vec a) noexcept {return math::Sqrt(dot(a,a));}
-Vec unit(Vec a) noexcept {const double n=norm(a);return {a.x/n,a.y/n,a.z/n};}
-// A reflecting plane n.p = d, and a point's or a direction's image in it.
+using Vec=spatial::Vec3;
+double dot(Vec a,Vec b) noexcept {return spatial::Dot(a,b);}
+double norm(Vec a) noexcept {return spatial::Length(a);}
+Vec unit(Vec a) noexcept {return spatial::Unit(a);}
+// A reflecting plane n.p = d, and a point's or a direction's image in it
+// (delegated to ProtocodusDSP/Spatial/RoomGeometry.h).
 struct Plane {Vec n;double d;};
-Vec mirror(Vec p,Plane m) noexcept {const double h=2*(dot(m.n,p)-m.d);return {p.x-h*m.n.x,p.y-h*m.n.y,p.z-h*m.n.z};}
-Vec mirrorDirection(Vec a,Plane m) noexcept {const double h=2*dot(m.n,a);return {a.x-h*m.n.x,a.y-h*m.n.y,a.z-h*m.n.z};}
+Vec mirror(Vec p,Plane m) noexcept {
+  return spatial::Plane{m.d*m.n,m.n}.MirrorPoint(p);
+}
+Vec mirrorDirection(Vec a,Plane m) noexcept {
+  return spatial::Plane{m.d*m.n,m.n}.MirrorDirection(a);
+}
 
 // A microphone pair. The board lies in z = 0, its strings on the z > 0 side
 // of a grand; `side` is the face of the board the pair hears.
@@ -277,8 +236,8 @@ struct MicSpec {
   // Angular average of the two first-order patterns in an isotropic field,
   // divided by each capsule's mean-square response.
   double diffuseCoherence() const noexcept {
-    const double omni=1-cardioid/2,figure=cardioid/2;
-    return (omni*omni+figure*figure*dot(axis[0],axis[1])/3)/(omni*omni+figure*figure/3);
+    const double g=0.5*cardioid;
+    return spatial::FirstOrderMicPair{{},{},axis[0],axis[1],g,g}.DiffuseCoherence(0.0);
   }
 };
 // A piano as built. The dimensions are typical of each kind of piano, not
@@ -2121,10 +2080,10 @@ struct Piano::Impl {
   KeyReturn returns[keyCount]{};
   // A chunk's open strings, four keys abreast: a lane for each key, a row for
   // each mode, so that a key's pulls add up without crossing lanes.
-  struct OpenState {Float4 re,im;};
-  struct OpenCoeff {Float4 turnRe,turnIm,backRatio,lagInRe,lagInIm;};
+  using OpenState=modal::SympatheticBank<1,1>::RowState;
+  using OpenCoeff=modal::SympatheticBank<1,1>::RowCoeff;
   static_assert(sizeof(OpenCoeff)==80&&alignof(OpenCoeff)==4,"OpenCoeff layout");
-  struct OpenRowEnd {Float4 re,im;};
+  using OpenRowEnd=modal::SympatheticBank<1,1>::RowEndCoeff;
   struct BankGroup {int laneKey[4]{-1,-1,-1,-1};int lanes=0,rows=0,row=0,speakRows=0;bool upper=false,hasDuplex=false,duplexRows=false,allDuplex=false;};
   static constexpr int openGroups=(keyCount+3)/4+1,openRowsMost=openGroups*(bankSlots+bankUpperSlots);
   OpenState openStates[openRowsMost]{};
@@ -3484,29 +3443,13 @@ struct Piano::Impl {
     }else c.feltSlot=-1;
   }
   // Piecewise-smooth 2-layer Stulov felt: compliant outer wool nap (pp warmth/intimacy)
-  // transitions C1-smoothly onto firmer inner core (ff overtone bite).
-  static KEYRA_FORCE_INLINE void evalTwoLayerFelt(double x,double power,double p,double pPlus3,double invCore,double& felt,double& dFelt) noexcept {
-    constexpr double napSoft=.68,invNapKnee=1./napKnee,coreCoeff=1.24;
-    const double uC=x*invCore;
-    double layer=1.,rLayerPrime=0.;
-    if(uC<napKnee){
-      const double u=uC*invNapKnee,u2=u*u;
-      layer=napSoft+(1.-napSoft)*u2*(3.-2.*u);
-      rLayerPrime=(1.-napSoft)*6.*u2*(1.-u);
-    }
-    const double u3=coreCoeff*uC*uC*uC;
-    felt=power*x*(layer+u3);
-    dFelt=power*(p*layer+rLayerPrime+pPlus3*u3);
+  // transitions C1-smoothly onto firmer inner core (ff overtone bite),
+  // delegated to ProtocodusDSP/Physics/HertzContact.h.
+  static KEYRA_FORCE_INLINE void evalTwoLayerFelt(double x,double power,double p,double /*pPlus3*/,double invCore,double& felt,double& dFelt) noexcept {
+    physics::EvaluateTwoLayerStulovFelt(x,power,p,invCore,felt,dFelt);
   }
   static KEYRA_FORCE_INLINE double evalTwoLayerFeltValue(double x,double p,double invCore) noexcept {
-    constexpr double napSoft=.68,invNapKnee=1./napKnee,coreCoeff=1.24;
-    const double uC=x*invCore;
-    double layer=1.;
-    if(uC<napKnee){
-      const double u=uC*invNapKnee;
-      layer=napSoft+(1.-napSoft)*u*u*(3.-2.*u);
-    }
-    return fastPowPos(x,p)*(layer+coreCoeff*uC*uC*uC);
+    return physics::EvaluateTwoLayerStulovFeltValue(x,p,invCore);
   }
   // Contacts run one at a time through the whole span. Several blows
   // on one key can leave the strings in the opposite order. The first
@@ -6171,7 +6114,7 @@ struct Piano::Impl {
         }
         v.bloomLp=lpS;v.bloomEnv=env;v.bloomBandLp=xbS;v.bloomHpState=hpS;
       }
-      if(maxChunkMagBits(each,frames)>maxVoiceForceBits){
+      if(chunkMagBitsExceed(each,frames,maxVoiceForceBits)){
         std::fill_n(each,frames,0.f);
         retireVoice(i);
         continue;
@@ -6932,7 +6875,7 @@ struct Piano::Impl {
         if(energy>0.)hasAnswered=true;
         bankEnergy[k.key]+=energy;
       }else{
-        if(maxChunkMagBits(from,frames)>maxVoiceForceBits){
+        if(chunkMagBitsExceed(from,frames,maxVoiceForceBits)){
           zeroBankKeyState(k.key,bankSlots,bankUpperActive[k.key]);
           bankAwake[k.key]=false;bankEnergy[k.key]=0;
           continue;
@@ -7387,12 +7330,12 @@ struct Piano::Impl {
       }
       roomDesign.AdvanceBlock(frames);
     }
-    bool busExceeded=stemExceeded||maxChunkMagBits(left,frames)>maxBusPressureBits||maxChunkMagBits(right,frames)>maxBusPressureBits;
+    bool busExceeded=stemExceeded||chunkMagBitsExceed(left,frames,maxBusPressureBits)||chunkMagBitsExceed(right,frames,maxBusPressureBits);
     if(!busExceeded&&mics){
-      for(int c=0;c<2*micCount;++c)if(mics[c]&&maxChunkMagBits(mics[c],frames)>maxBusPressureBits){busExceeded=true;break;}
+      for(int c=0;c<2*micCount;++c)if(mics[c]&&chunkMagBitsExceed(mics[c],frames,maxBusPressureBits)){busExceeded=true;break;}
     }
     if(!busExceeded&&mechOut){
-      for(int c=0;c<2;++c)if(mechOut[c]&&maxChunkMagBits(mechOut[c],frames)>maxBusPressureBits){busExceeded=true;break;}
+      for(int c=0;c<2;++c)if(mechOut[c]&&chunkMagBitsExceed(mechOut[c],frames,maxBusPressureBits)){busExceeded=true;break;}
     }
     if(busExceeded){
       std::fill_n(left,frames,0.f);std::fill_n(right,frames,0.f);
@@ -8000,7 +7943,7 @@ struct Piano::Impl {
     // LF filters below still run until their own states have cleared.
     path.bassHistory=std::max(0,path.bassHistory-frames);
     for(int p=ribbed::kTreblePoints;p<points;++p){
-      if(maxChunkMagBits(struck[p],frames)!=0){path.bassHistory=lineSpan+chunk;break;}
+      if(chunkMagBitsExceed(struck[p],frames,0u)){path.bassHistory=lineSpan+chunk;break;}
     }
     const int bridgeCount=totalCount-rimCount;
     const int* bridgeIdx=pushIdx+rimCount;
@@ -9005,26 +8948,7 @@ double temperamentCents(Temperament temperament,int key) noexcept {
   if(temperament==Temperament::equal||key<0||key>=keyCount)return 0.;
   const int idx=static_cast<int>(temperament);
   if(idx<0||idx>=temperamentCount)return 0.;
-  // Pitch class relative to C (0=C..9=A..11=B); Keyra key 0 is A0.
-  const int pc=(key+9)%12;
-  // Pythagorean fifth deviation from 12-TET: 1200*log2(3/2) - 700,
-  // syntonic comma: 1200*log2(81/80), quarter-comma meantone fifth: P - SC/4.
-  constexpr double P=1.955000865387433;
-  constexpr double SC=21.506289596714828;
-  constexpr double M=P-0.25*SC;
-  static constexpr double table[temperamentCount][12]{
-    {0.,0.,0.,0.,0.,0.,0.,0.,0.,0.,0.,0.},
-    {-3*P,4*P,-P,-6*P,P,-4*P,3*P,-2*P,5*P,0.,-5*P,2*P},
-    {15.641287000552548,27.37257227033032,19.551288731327414,31.282574001105096,
-     1.955000865387388,13.686286135165115,5.865002596162254,17.59628786593998,
-     29.327573135717708,0.,33.23757486649253,3.910001730774778},
-    {-3*M,4*M,-M,-6*M,M,-4*M,3*M,-2*M,5*M,0.,-5*M,2*M},
-    {6*P,P,2*P,3*P,P,5*P,0.,4*P,2*P,0.,4*P,2*P},
-    {-3*M,-3*M-5*P,-M,-3*M-3*P,M,-3*M-P,M+2*P,-2*M,-3*M-4*P,0.,-3*M-2*P,M+P},
-    {3*P,0.,P,2*P,-P,4*P,-P,2*P,P,0.,3*P,-2*P},
-    {4.2*P,-0.8*P,1.4*P,1.2*P,-1.4*P,3.2*P,-1.8*P,2.8*P,0.2*P,0.,2.2*P,-0.4*P}
-  };
-  return table[idx][pc];
+  return control::TemperamentCentsForPianoKey(static_cast<control::HistoricalTemperament>(idx),key);
 }
 float touched(float velocity,float decibels,float dynamics) noexcept {
   return static_cast<float>((velocity+softest)*math::Pow(10.,decibels/(20*dynamicsPower(dynamics)))-softest);
