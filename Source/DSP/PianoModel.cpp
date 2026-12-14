@@ -5942,22 +5942,49 @@ struct Piano::Impl {
       const float zero[chunk]{};
       const float* inL=connected?(extIn[0]?extIn[0]:extIn[1]):zero;
       const float* inR=connected?(extIn[1]?extIn[1]:extIn[0]):zero;
-      float cleanL[chunk],cleanR[chunk];
+      float cleanL[chunk],cleanR[chunk],sanL[chunk],sanR[chunk],yL[chunk],yR[chunk];
       bool extAny=false;
-      const double dcR=extDcR;
-      double x0=extDcX[0],x1=extDcX[1],y0=extDcY[0],y1=extDcY[1];
-      for(int s=0;s<frames;++s){
-        const double a=math::IsFinite(inL[s])?clamp(static_cast<double>(inL[s]),-16.,16.):0.;
-        const double b=math::IsFinite(inR[s])?clamp(static_cast<double>(inR[s]),-16.,16.):0.;
-        y0=a-x0+dcR*y0;x0=a;
-        y1=b-x1+dcR*y1;x1=b;
-        if(fastAbs(y0)<1e-18)y0=0.;
-        if(fastAbs(y1)<1e-18)y1=0.;
-        cleanL[s]=static_cast<float>(1.5*math::Tanh(y0/1.5));
-        cleanR[s]=static_cast<float>(1.5*math::Tanh(y1/1.5));
+      const Float4 loF=Float4::Splat(-16.f),hiF=Float4::Splat(16.f),zeroF=Float4::Splat(0.f);
+      const math::UInt4 infMask=math::UInt4::Splat(0x7f800000u);
+      int s=0;
+      for(;s+4<=frames;s+=4){
+        const Float4 vl=Float4::Load(inL+s),vr=Float4::Load(inR+s);
+        const math::Int4 finL=(math::BitsOf(vl)&infMask)<infMask;
+        const math::Int4 finR=(math::BitsOf(vr)&infMask)<infMask;
+        math::Select(finL,math::Min(math::Max(vl,loF),hiF),zeroF).Store(sanL+s);
+        math::Select(finR,math::Min(math::Max(vr,loF),hiF),zeroF).Store(sanR+s);
+      }
+      for(;s<frames;++s){
+        sanL[s]=math::IsFinite(inL[s])?static_cast<float>(clamp(static_cast<double>(inL[s]),-16.,16.)):0.f;
+        sanR[s]=math::IsFinite(inR[s])?static_cast<float>(clamp(static_cast<double>(inR[s]),-16.,16.)):0.f;
+      }
+      Double2 x=Double2::Of(extDcX[0],extDcX[1]),y=Double2::Of(extDcY[0],extDcY[1]);
+      const Double2 vDcR=Double2::Splat(extDcR),vInv15=Double2::Splat(1./1.5);
+      for(int i=0;i<frames;++i){
+        const Double2 in=Double2::Of(static_cast<double>(sanL[i]),static_cast<double>(sanR[i]));
+        y=(in-x)+vDcR*y;x=in;
+        if(fastAbs(y[0])<1e-18||fastAbs(y[1])<1e-18)
+          y=Double2::Of(fastAbs(y[0])<1e-18?0.:y[0],fastAbs(y[1])<1e-18?0.:y[1]);
+        const Double2 u=y*vInv15;
+        yL[i]=static_cast<float>(u[0]);yR[i]=static_cast<float>(u[1]);
+      }
+      extDcX[0]=x[0];extDcX[1]=x[1];extDcY[0]=y[0];extDcY[1]=y[1];
+      s=0;
+      const Float4 scaleF=Float4::Splat(1.5f);
+      math::Int4 anyMask=math::Int4::Splat(0);
+      for(;s+4<=frames;s+=4){
+        const Float4 l=scaleF*math::Tanh(Float4::Load(yL+s));
+        const Float4 r=scaleF*math::Tanh(Float4::Load(yR+s));
+        l.Store(cleanL+s);r.Store(cleanR+s);
+        anyMask=anyMask|(l!=zeroF)|(r!=zeroF);
+      }
+      if(math::AnyTrue(anyMask))extAny=true;
+      for(;s<frames;++s){
+        const Double2 sat=Double2::Splat(1.5)*math::Tanh(Double2::Of(static_cast<double>(yL[s]),static_cast<double>(yR[s])));
+        cleanL[s]=static_cast<float>(sat[0]);
+        cleanR[s]=static_cast<float>(sat[1]);
         extAny=extAny||cleanL[s]!=0.f||cleanR[s]!=0.f;
       }
-      extDcX[0]=x0;extDcX[1]=x1;extDcY[0]=y0;extDcY[1]=y1;
       if(extAny){
         const float extLid=table->design.upright?1.f:static_cast<float>(mix(.38,1.,math::Pow(clamp(controls.lid,0.,1.),.7)));
         const float brScale=extBridgeGain*extLid,bdScale=extBoardGain*extLid;

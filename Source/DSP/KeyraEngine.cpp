@@ -1,10 +1,14 @@
 #include "KeyraEngine.h"
+#if defined(KEYRA_FORCE_SCALAR) && !defined(PROTOCODUSDSP_SCALAR_LANES)
+#define PROTOCODUSDSP_SCALAR_LANES 1
+#endif
 #include "ForteOutput.h"
 #include "ProtocodusDSP/Control/Smoother.h"
 #include "ProtocodusDSP/Filters/OnePole.h"
 #include "ProtocodusDSP/Math/Builtins.h"
 #include "ProtocodusDSP/Math/FastMath.h"
 #include "ProtocodusDSP/Math/Random.h"
+#include "ProtocodusDSP/Math/Simd.h"
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -228,16 +232,38 @@ struct Engine::Impl {
       }
     }
     if(mechOut){
-      const auto limitMech=[](double v) noexcept -> float {
-        const double a=protocodus::dsp::math::Abs(v);
-        if(a<=.88)return static_cast<float>(v);
-        const double shaped=.88+.10*protocodus::dsp::math::Tanh((a-.88)/.10);
-        return static_cast<float>(v<0.?-shaped:shaped);
+      namespace math=protocodus::dsp::math;
+      const auto limitMechSpan=[scale](const float* src,float* out,int count) noexcept {
+        const math::Float4 vScale=math::Float4::Splat(static_cast<float>(scale));
+        const math::Float4 vKnee=math::Float4::Splat(.88f);
+        const math::Float4 vHead=math::Float4::Splat(.10f);
+        const math::Float4 vInvHead=math::Float4::Splat(10.f);
+        const math::Float4 vZero=math::Float4::Splat(0.f);
+        int i=0;
+        for(;i+4<=count;i+=4){
+          const math::Float4 v=vScale*math::Float4::Load(src+i);
+          const math::Float4 a=math::Abs(v);
+          const math::Int4 over=a>vKnee;
+          if(!math::AnyTrue(over)){
+            v.Store(out+i);
+          }else{
+            const math::Float4 excess=math::Max(a-vKnee,vZero)*vInvHead;
+            const math::Float4 shaped=math::MulAdd(vKnee,vHead,math::Tanh(excess));
+            math::Select(over,math::Copysign(shaped,v),v).Store(out+i);
+          }
+        }
+        for(;i<count;++i){
+          const double v=scale*src[i];
+          const double a=math::Abs(v);
+          if(a<=.88){out[i]=static_cast<float>(v);continue;}
+          const double shaped=.88+.10*math::Tanh((a-.88)/.10);
+          out[i]=static_cast<float>(v<0.?-shaped:shaped);
+        }
       };
       for(int c=0;c<2;++c)if(mechOut[c]){
         auto& line=mechDelay[c];const float* src=mechChunk[c].data();float* dst=mechOut[c];
-        for(int i=0;i<firstW;++i)line[writeAt+i]=limitMech(scale*src[i]);
-        for(int i=firstW;i<frames;++i)line[i-firstW]=limitMech(scale*src[i]);
+        limitMechSpan(src,line.data()+writeAt,firstW);
+        if(firstW<frames)limitMechSpan(src+firstW,line.data(),frames-firstW);
         std::copy_n(line.data()+readAt,firstR,dst);
         if(firstR<frames)std::copy_n(line.data(),frames-firstR,dst+firstR);
       }
