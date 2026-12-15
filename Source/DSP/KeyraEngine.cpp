@@ -4,6 +4,7 @@
 #endif
 #include "ForteOutput.h"
 #include "ProtocodusDSP/Control/Smoother.h"
+#include "ProtocodusDSP/Filters/DelayLine.h"
 #include "ProtocodusDSP/Filters/OnePole.h"
 #include "ProtocodusDSP/Math/Builtins.h"
 #include "ProtocodusDSP/Math/FastMath.h"
@@ -69,10 +70,9 @@ struct Engine::Impl {
   static_assert(ForteOutput::maxDelay+chunk<=micRing,"the microphone ring holds the output stage's delay and a chunk");
   static_assert((micRing&(micRing-1))==0,"the rings are indexed by a mask");
   std::array<std::array<float,chunk>,2*model::micCount> micChunk{};
-  std::array<std::array<float,micRing>,2*model::micCount> micDelay{};
+  std::array<protocodus::dsp::filters::LazyRing<float,micRing>,2*model::micCount> micDelay{};
   std::array<std::array<float,chunk>,2> mechChunk{};
-  std::array<std::array<float,micRing>,2> mechDelay{};
-  int micAt=0;
+  std::array<protocodus::dsp::filters::LazyRing<float,micRing>,2> mechDelay{};
   bool micWanted[2*model::micCount]{};
   bool mechWanted[2]{};
   double sampleRate=48000,gain=.7,width=Parameters{}.width;
@@ -208,11 +208,11 @@ struct Engine::Impl {
     // A channel not asked for leaves its delay behind; asked for again, it
     // starts from silence rather than from what it held then.
     for(int c=0;c<2*model::micCount;++c){const bool wanted=mics&&mics[c];
-      if(wanted&&!micWanted[c])micDelay[c].fill(0.f);
+      if(wanted&&!micWanted[c])micDelay[c].Reset();
       micWanted[c]=wanted;own[c]=wanted?micChunk[c].data():nullptr;}
     float* mechOwn[2]{};
     for(int c=0;c<2;++c){const bool wanted=mechOut&&mechOut[c];
-      if(wanted&&!mechWanted[c])mechDelay[c].fill(0.f);
+      if(wanted&&!mechWanted[c])mechDelay[c].Reset();
       mechWanted[c]=wanted;mechOwn[c]=wanted?mechChunk[c].data():nullptr;}
     const double scale=pascalScale[static_cast<int>(piano.soundingBody())];
     const bool wasActive=!piano.silent();
@@ -220,15 +220,12 @@ struct Engine::Impl {
     if(wasActive||!piano.silent())silentDrain=output.DelaySamples();
     else silentDrain=std::max(0,silentDrain-frames);
     const int late=output.DelaySamples();
-    const int writeAt=micAt&(micRing-1),firstW=std::min(frames,micRing-writeAt);
-    const int readAt=(micAt-late)&(micRing-1),firstR=std::min(frames,micRing-readAt);
     if(mics){
       for(int c=0;c<2*model::micCount;++c)if(mics[c]){
         auto& line=micDelay[c];const float* src=micChunk[c].data();float* dst=mics[c];
-        for(int i=0;i<firstW;++i)line[writeAt+i]=static_cast<float>(scale*src[i]);
-        for(int i=firstW;i<frames;++i)line[i-firstW]=static_cast<float>(scale*src[i]);
-        std::copy_n(line.data()+readAt,firstR,dst);
-        if(firstR<frames)std::copy_n(line.data(),frames-firstR,dst+firstR);
+        for(int i=0;i<frames;++i)line.Write(static_cast<float>(scale*src[i]));
+        const float* win=line.Window(late+frames-1,frames,dst);
+        if(win!=dst)std::copy_n(win,frames,dst);
       }
     }
     if(mechOut){
@@ -262,13 +259,13 @@ struct Engine::Impl {
       };
       for(int c=0;c<2;++c)if(mechOut[c]){
         auto& line=mechDelay[c];const float* src=mechChunk[c].data();float* dst=mechOut[c];
-        limitMechSpan(src,line.data()+writeAt,firstW);
-        if(firstW<frames)limitMechSpan(src+firstW,line.data(),frames-firstW);
-        std::copy_n(line.data()+readAt,firstR,dst);
-        if(firstR<frames)std::copy_n(line.data(),frames-firstR,dst+firstR);
+        float limited[chunk];
+        limitMechSpan(src,limited,frames);
+        for(int i=0;i<frames;++i)line.Write(limited[i]);
+        const float* win=line.Window(late+frames-1,frames,dst);
+        if(win!=dst)std::copy_n(win,frames,dst);
       }
     }
-    micAt=(micAt+frames)&(micRing-1);
     for(int i=0;i<frames;++i){
       width=protocodus::dsp::control::SettlingGlide(width,static_cast<double>(set.width),smooth);
       gain=protocodus::dsp::control::SettlingGlide(gain,static_cast<double>(set.gain),smooth);
@@ -284,7 +281,10 @@ struct Engine::Impl {
   }
 };
 
-Engine::Engine(double sampleRate):impl(new Impl){prepare(sampleRate);}
+Engine::Engine(double sampleRate):impl(new Impl){
+  static_assert(alignof(Impl)<=8,"Engine::Impl must not require >8-byte heap alignment (phdsp64)");
+  prepare(sampleRate);
+}
 Engine::~Engine()=default;
 void Engine::prepare(double sampleRate){
   auto& p=*impl;p.sampleRate=sampleRate==sampleRate?std::max(8000.,std::min(192000.,sampleRate)):48000.;
@@ -304,7 +304,7 @@ void Engine::reset() noexcept {
   p.clock=0;p.touchRng=protocodus::dsp::math::Random(1);p.chanceRng=protocodus::dsp::math::Random(1);p.gain=p.set.gain;p.width=p.set.width;
   p.sleeping=true;p.silentDrain=0;
   p.dcL.Reset();p.dcR.Reset();
-  p.output.Reset();for(auto& line:p.micDelay)line.fill(0.f);for(auto& line:p.mechDelay)line.fill(0.f);p.micAt=0;
+  p.output.Reset();for(auto& line:p.micDelay)line.Reset();for(auto& line:p.mechDelay)line.Reset();
   for(int ch=0;ch<16;++ch)p.capture(ch);
   p.pedalHeld=false;p.pedalEdge(false);
   p.piano.reset();p.wheelMute=-1;p.syncPiano();
@@ -375,7 +375,7 @@ void Engine::controlChange(int cc,int value,int channel) noexcept {
     state.presses.fill(0);state.keySwitches.fill(0);state.captured.fill(false);p.capture(ch);p.pedalEdge(false);
     p.piano.reset();
     if(p.bendChannel>=0)p.piano.setBend(p.channels[p.bendChannel].bend);
-    p.dcL.Reset();p.dcR.Reset();p.output.Reset();for(auto& line:p.micDelay)line.fill(0.f);for(auto& line:p.mechDelay)line.fill(0.f);p.micAt=0;
+    p.dcL.Reset();p.dcR.Reset();p.output.Reset();for(auto& line:p.micDelay)line.Reset();for(auto& line:p.mechDelay)line.Reset();
     p.sleeping=true;p.silentDrain=0;
   }else if(cc==121){
     state.sustain=state.sostenuto=state.soft=state.mute=state.bend=0;
@@ -445,9 +445,8 @@ void Engine::process(float* left,float* right,float* const* mics,float* const* m
   if(p.piano.silent()&&p.silentDrain==0&&protocodus::dsp::math::Abs(p.dcL.y1)+protocodus::dsp::math::Abs(p.dcR.y1)<1e-14){
     p.sleeping=true;p.silentDrain=0;p.dcL.Reset();p.dcR.Reset();
     p.output.Reset();
-    for(auto& line:p.micDelay)line.fill(0.f);
-    for(auto& line:p.mechDelay)line.fill(0.f);
-    p.micAt=0;
+    for(auto& line:p.micDelay)line.Reset();
+    for(auto& line:p.mechDelay)line.Reset();
   }
 }
 }

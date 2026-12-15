@@ -67,10 +67,12 @@ namespace spatial=protocodus::dsp::spatial;
 using math::Float4;
 using math::Double2;
 inline Float4 flushBelow(Float4 x,Float4 thr) noexcept {
-  const math::UInt4 mag=math::BitsOf(x)&0x7fffffffu;
-  const math::UInt4 tMag=math::BitsOf(thr)&0x7fffffffu;
-  const math::Int4 keep=(mag>tMag)&(mag<=math::UInt4::Splat(0x7f800000u));
-  return math::Select(keep,x,Float4::Splat(0.0f));
+  const Float4 clean=math::Sanitize(x,std::numeric_limits<float>::max());
+  return Float4::Of(
+    math::FlushTiny(clean[0],thr[0]),
+    math::FlushTiny(clean[1],thr[1]),
+    math::FlushTiny(clean[2],thr[2]),
+    math::FlushTiny(clean[3],thr[3]));
 }
 using filters::Biquad;
 using filters::Shape;
@@ -175,14 +177,6 @@ constexpr std::uint32_t maxVoiceForceBits=0x49742400u;  // 1.0e6f N (>50x fff pe
 constexpr std::uint32_t maxBusPressureBits=0x47c35000u; // 1.0e5f Pa (~194 dB SPL)
 // The width of felt on the string, metres (the keys' shape, below).
 double feltWidth(int key) noexcept {return mix(.008,.003,key/87.);}
-// Fast positive fractional power x^p via ProtocodusDSP/Math/FastMath.h + Simd.h
-// (max relative error < 5e-9 for x > 1e-30, 0 < p < 4).
-inline double fastPowPos(double x,double exp) noexcept {
-  return math::PowFast(x,exp);
-}
-inline Double2 fastPowPos2(double x0,double x1,double exp) noexcept {
-  return math::PowFast(Double2::Of(x0,x1),exp);
-}
 // cos and sin of an angle in radians via FastMath::SinCos (0.8 ulp across all
 // angles, keeping unit-circle length without renormalization); every partial
 // sounding is retuned through here while the pitch bends.
@@ -1860,10 +1854,9 @@ struct Contact {
   StringMotion attack;
   float attackForce[4][chunk]{};
   int key=0,partials=0,apart=0,strings=1,age=0,shankSlot=-1,feltSlot=-1;
-  double position=0,velocity=0,lastAccel=0,mass=0,exponent=0,alpha=0,invCore=0,deepest=0;
-  double instant[3]{},memory[3]{},hist[3]{},prevX[3]{};
+  physics::StulovUnisonContact unison{};
+  double invCore=0;
   double start=0;            // where the hammer met the string, m
-  double giveLo=0,giveHi=0;  // per-string and common yielding at the hammer within a step, m/N
   double late=1,strength=1,catchMass=0; // this blow's catch against the middle one's
   float reS[3][maxKv]{},imS[3][maxKv]{},turnReS[3][maxKv]{},turnImS[3][maxKv]{};
   float reHi[maxK]{},imHi[maxK]{},turnReHi[maxK]{},turnImHi[maxK]{};
@@ -3267,8 +3260,8 @@ struct Piano::Impl {
     if(c.attackLeft)c.attack={};
     c.active=true;c.key=index;c.age=0;c.partials=v.partials;c.strings=v.strings;
     c.apart=v.strings>1?std::min(v.partials,v.apart):0;
-    c.giveLo=c.giveHi=0;c.late=late;c.strength=strength;
-    c.lastAccel=0;
+    double giveLo=0,giveHi=0;
+    c.late=late;c.strength=strength;
     c.pendingForce[0]=c.pendingForce[1]=c.pendingForce[2]=c.pendingFHi=0.f;
     static_assert((maxKv&7)==0&&(maxK&7)==0,"Contact SIMD padding requires 8-aligned capacities");
     const double invRate=1./rate;
@@ -3299,14 +3292,14 @@ struct Piano::Impl {
       c.shape[k]=meets[k];
       c.drive[k]=static_cast<float>(static_cast<double>(meets[k])*v.subDriveBase[k]);
       const double term=static_cast<double>(c.shape[k])*sSub*c.drive[k];
-      if(k<c.apart)c.giveLo+=term;
+      if(k<c.apart)giveLo+=term;
       else{
         const double together=c.strings>1?c.strings:1.;
         bridgeTurnWithGain(k,together,subGain(k),cSub,sSub,c.turnReHi[k],c.turnImHi[k]);
         float bre,bim;bankOf(k,bre,bim);
         c.reHi[k]=v.re[k]/v.strings+bre;c.imHi[k]=v.im[k]/v.strings+bim;
         metHi+=static_cast<double>(c.shape[k])*c.imHi[k];
-        c.giveHi+=term;
+        giveHi+=term;
       }
     }
     const int nUp8=(c.partials+7)&~7,apartUp8=(c.apart+7)&~7;
@@ -3341,15 +3334,17 @@ struct Piano::Impl {
       strikeSpeed-=.05*repeat.shortRun*std::max(0.,strikeSpeed-floor);
     }
     const double restrikeComp=repeat.compliance;
-    c.velocity=strikeSpeed*(upright?math::Sqrt(1-.5*soft):(1-.18*soft))*(1-.15*controls.felt);
+    const double initVelocity=strikeSpeed*(upright?math::Sqrt(1-.5*soft):(1-.18*soft))*(1-.15*controls.felt);
     // Start just touching the closest string of the unison so no string begins embedded.
-    c.position=c.start=minMet;c.deepest=0;
-    c.mass=key.hammerMass*c.strings;
+    c.start=minMet;
+    physics::StulovUnisonContact::Setup contactSetup{};
+    contactSetup.stringCount=c.strings;
+    contactSetup.mass=key.hammerMass*c.strings;
     // A short, stiff impact couples less of the flexible shank to
     // the head. For F = K x^p at fixed speed the contact time scales
     // as K^(-1/(p+1)). Using that ratio for effective impact inertia
     // is an estimate. Launch speed and the mass at the catch are fixed.
-    if(repeat.patchHardness!=0.)c.mass*=math::Pow(10.,-repeat.patchHardness/(1.+key.hammerExponent));
+    if(repeat.patchHardness!=0.)contactSetup.mass*=math::Pow(10.,-repeat.patchHardness/(1.+key.hammerExponent));
     c.catchMass=key.hammerMass;
     // Stulov finite-memory hereditary felt:
     // F(t) = K_inst * [ x(t)^p - (eps/tau) int_0^t x(xi)^p exp(-(t-xi)/tau) dxi ]
@@ -3358,18 +3353,22 @@ struct Piano::Impl {
     const double kRel=key.hammerStiffness*math::Pow(10.,strikeFelt+repeat.patchHardness+1.0*controls.hammer-4.15*controls.felt-(upright?0:.4*soft)-.14*restrikeComp+ageKeyJitter);
     const double kInst=kRel/(1-eps);
     const double tau=key.hammerTau*(upright?1.:1.+.22*soft)*(1.+.18*restrikeComp);
-    c.alpha=tau>0?math::Exp(-1/(rate*tau)):0.;
-    const double instScale=1-eps*(1-c.alpha),memScale=eps*c.alpha;
+    contactSetup.alpha=tau>0?math::Exp(-1/(rate*tau)):0.;
+    const double instScale=1-eps*(1-contactSetup.alpha),memScale=eps*contactSetup.alpha;
     const double core=std::max(key.hammerCore,key.feltCore*math::Pow(10.,1.2*controls.felt))
       *math::Pow(10.,-.40*(controls.hammer+repeat.patchHardness)+(upright?0:.15*soft));
     c.invCore=core>0?1/core:0.;
-    c.exponent=key.hammerExponent;
-    for(int j=0;j<3;++j){c.hist[j]=0;c.prevX[j]=0;c.instant[j]=0;c.memory[j]=0;}
+    contactSetup.invCore=c.invCore;
+    contactSetup.exponent=key.hammerExponent;
+    contactSetup.givePerString=giveLo;
+    contactSetup.giveCommon=giveHi;
+    contactSetup.dt=1./rate;
     for(int j=0;j<c.strings;++j){
       const double share=std::max(1e-4,stringShare(key,c.strings,soft,j));
-      c.instant[j]=kInst*instScale*share;
-      c.memory[j]=kInst*memScale*share;
+      contactSetup.instant[j]=kInst*instScale*share;
+      contactSetup.memory[j]=kInst*memScale*share;
     }
+    c.unison.Start(contactSetup,minMet,initVelocity);
     c.pluckMode=false;c.pluckActive=false;c.hammerActive=true;
     c.hammerWeight=c.hammerForce=1.f;c.pluckFeltWeight=0.f;
     c.pluckAge=c.pluckMuteEnd=c.pluckMaxSamples=0;
@@ -3469,15 +3468,6 @@ struct Piano::Impl {
       fb.rng=math::Random(seed);
     }else c.feltSlot=-1;
   }
-  // Piecewise-smooth 2-layer Stulov felt: compliant outer wool nap (pp warmth/intimacy)
-  // transitions C1-smoothly onto firmer inner core (ff overtone bite),
-  // delegated to ProtocodusDSP/Physics/HertzContact.h.
-  static KEYRA_FORCE_INLINE void evalTwoLayerFelt(double x,double power,double p,double /*pPlus3*/,double invCore,double& felt,double& dFelt) noexcept {
-    physics::EvaluateTwoLayerStulovFelt(x,power,p,invCore,felt,dFelt);
-  }
-  static KEYRA_FORCE_INLINE double evalTwoLayerFeltValue(double x,double p,double invCore) noexcept {
-    return physics::EvaluateTwoLayerStulovFeltValue(x,p,invCore);
-  }
   // Contacts run one at a time through the whole span. Several blows
   // on one key can leave the strings in the opposite order. The first
   // departure cancels a pending backcheck, the last sets the next one.
@@ -3512,13 +3502,11 @@ struct Piano::Impl {
       }
     }
     if(!c.hammerActive){c.active=c.pluckActive;return;}
-    const double dt=1./(sampleRate*substeps),halfDt=.5*dt,halfDt2=.5*dt*dt;
+    const double dt=1./(sampleRate*substeps),halfDt=.5*dt;
     const int sCount=c.strings,apart=c.apart,n=c.partials;
     const int apartUp8=(apart+7)&~7;
     const int hiEnd=(apart<n&&(apart&7)==0)?((n+7)&~7):n;
-    const double invMass=1./c.mass,invSCount=1./sCount,invSubsteps=1./substeps;
-    const double g=c.giveLo,a=halfDt2*invMass+c.giveHi*invSCount,p=c.exponent,pMinus1=p-1.,pPlus3=p+3.;
-    const double oneMinusAlpha=1.-c.alpha;
+    const double invSCount=1./sCount,invSubsteps=1./substeps;
     for(int s=0;s<frames;++s){
       double total[3]{},compRate=0;
       for(int sub=0;sub<substeps;++sub){
@@ -3646,108 +3634,23 @@ struct Piano::Impl {
             ?rotateAndSum1(std::true_type{},c.reHi,c.imHi,c.turnReHi,c.turnImHi,apart,hiEnd,c.pendingFHi)
             :rotateAndSum1(std::false_type{},c.reHi,c.imHi,c.turnReHi,c.turnImHi,apart,hiEnd,0.f);
         }
-        const double vHalf=c.velocity+halfDt*c.lastAccel,posPred=c.position+dt*vHalf;
-        double u[3]{},x[3]{};bool any=false;
-        for(int j=0;j<sCount;++j){
-          u[j]=posPred-(yLo[j]+yHi);
-          if(u[j]>0){x[j]=c.prevX[j]>0.?c.prevX[j]:u[j];any=true;}
+        const double freeDisp[physics::StulovUnisonContact::kMaxStrings]{
+          yLo[0]+yHi,
+          sCount>1?yLo[1]+yHi:0.,
+          sCount>2?yLo[2]+yHi:0.
+        };
+        const auto step=c.unison.Step(freeDisp);
+        total[0]+=step.force[0];
+        total[1]+=step.force[1];
+        total[2]+=step.force[2];
+        if(step.totalForce>0.){
+          const double vHalf=c.unison.Velocity()-halfDt*c.unison.LastAcceleration();
+          if(vHalf>0.)compRate=std::max(compRate,vHalf);
         }
-        double lastFelt[3]{},lastDFelt[3]{},lastDx[3]{};
-        bool hasLast[3]{},converged=false;
-        if(any){
-          for(int iter=0;iter<8;++iter){
-            double sumF=0,F[3]{},dF[3]{};
-            if(sCount>=2&&u[0]>0&&u[1]>0&&x[0]>0&&x[1]>0){
-              const Double2 pw01=fastPowPos2(x[0],x[1],pMinus1);
-              for(int j=0;j<2;++j){
-                double felt,dFelt;
-                evalTwoLayerFelt(x[j],pw01[j],p,pPlus3,c.invCore,felt,dFelt);
-                lastFelt[j]=felt;lastDFelt[j]=dFelt;hasLast[j]=true;
-                const double fj=c.instant[j]*felt-c.memory[j]*c.hist[j];
-                if(fj>0){F[j]=fj;dF[j]=c.instant[j]*dFelt;sumF+=fj;}
-              }
-              if(sCount==3&&u[2]>0&&x[2]>0){
-                double felt,dFelt;
-                evalTwoLayerFelt(x[2],fastPowPos(x[2],pMinus1),p,pPlus3,c.invCore,felt,dFelt);
-                lastFelt[2]=felt;lastDFelt[2]=dFelt;hasLast[2]=true;
-                const double fj=c.instant[2]*felt-c.memory[2]*c.hist[2];
-                if(fj>0){F[2]=fj;dF[2]=c.instant[2]*dFelt;sumF+=fj;}
-              }else hasLast[2]=false;
-            }else{
-              for(int j=0;j<sCount;++j){
-                if(u[j]<=0||x[j]<=0){hasLast[j]=false;continue;}
-                double felt,dFelt;
-                evalTwoLayerFelt(x[j],fastPowPos(x[j],pMinus1),p,pPlus3,c.invCore,felt,dFelt);
-                lastFelt[j]=felt;lastDFelt[j]=dFelt;hasLast[j]=true;
-                const double fj=c.instant[j]*felt-c.memory[j]*c.hist[j];
-                if(fj>0){F[j]=fj;dF[j]=c.instant[j]*dFelt;sumF+=fj;}
-              }
-            }
-            double sumW=0,sumWV=0,invD[3]{},V[3]{};
-            if(sCount>=2&&u[0]>0&&u[1]>0){
-              const Double2 invD01=Double2::Splat(1.)/Double2::Of(1.+g*dF[0],1.+g*dF[1]);
-              invD[0]=invD01[0];invD[1]=invD01[1];
-              for(int j=0;j<2;++j){
-                const double rj=x[j]+g*F[j]+a*sumF-u[j];
-                V[j]=rj*invD[j];
-                const double wj=dF[j]*invD[j];
-                sumW+=wj;sumWV+=dF[j]*V[j];
-              }
-              if(sCount==3&&u[2]>0){
-                const double rj=x[2]+g*F[2]+a*sumF-u[2];
-                invD[2]=1./(1.+g*dF[2]);V[2]=rj*invD[2];
-                const double wj=dF[2]*invD[2];
-                sumW+=wj;sumWV+=dF[2]*V[2];
-              }
-            }else{
-              for(int j=0;j<sCount;++j){
-                if(u[j]<=0)continue;
-                const double rj=x[j]+g*F[j]+a*sumF-u[j];
-                invD[j]=1./(1.+g*dF[j]);V[j]=rj*invD[j];
-                const double wj=dF[j]*invD[j];
-                sumW+=wj;sumWV+=dF[j]*V[j];
-              }
-            }
-            const double coeff=a*sumWV/(1+a*sumW);
-            double maxStep=0;bool changed=false;
-            for(int j=0;j<sCount;++j){
-              if(u[j]<=0)continue;
-              const double dx=V[j]-coeff*invD[j];
-              lastDx[j]=dx;
-              const double nextX=std::max(x[j]-dx,0.);
-              if(nextX<=0.)hasLast[j]=false;
-              if(nextX!=x[j])changed=true;
-              x[j]=nextX;
-              maxStep=std::max(maxStep,fastAbs(dx));
-            }
-            if(maxStep<1e-12||!changed){converged=true;break;}
-          }
-        }
-        double totalForce=0,force[3]{};
-        for(int j=0;j<sCount;++j){
-          double felt=0,fj=0;
-          if(u[j]>0){
-            if(x[j]<=0.)felt=0.;
-            else if(converged&&hasLast[j]&&fastAbs(lastDx[j])<=1e-10*x[j])
-              felt=std::max(0.,lastFelt[j]-lastDFelt[j]*lastDx[j]);
-            else felt=evalTwoLayerFeltValue(x[j],p,c.invCore);
-            fj=c.instant[j]*felt-c.memory[j]*c.hist[j];
-            if(fj<0)fj=0;
-            c.deepest=std::max(c.deepest,x[j]);
-            c.prevX[j]=x[j];
-          }else c.prevX[j]=0.;
-          c.hist[j]=c.alpha*c.hist[j]+oneMinusAlpha*felt;
-          force[j]=fj;totalForce+=fj;total[j]+=fj;
-        }
-        const double accel=-totalForce*invMass;
-        c.position=posPred+halfDt2*accel;
-        c.velocity=vHalf+halfDt*accel;
-        c.lastAccel=accel;
-        if(totalForce>0&&vHalf>0)compRate=std::max(compRate,vHalf);
-        c.pendingForce[0]=static_cast<float>(force[0]);
-        c.pendingForce[1]=static_cast<float>(force[1]);
-        c.pendingForce[2]=static_cast<float>(force[2]);
-        c.pendingFHi=static_cast<float>(totalForce*invSCount);
+        c.pendingForce[0]=static_cast<float>(step.force[0]);
+        c.pendingForce[1]=static_cast<float>(step.force[1]);
+        c.pendingForce[2]=static_cast<float>(step.force[2]);
+        c.pendingFHi=static_cast<float>(step.totalForce*invSCount);
       }
       float sumAvg=0;
       for(int j=0;j<sCount;++j){
@@ -3765,17 +3668,19 @@ struct Piano::Impl {
       }
       ++c.age;
       // The hammer has left once it is falling back clear of the strings.
-      const bool departed=c.velocity<0&&c.position-c.start<-2*c.deepest-1e-5;
+      const double vel=c.unison.Velocity();
+      const double deepest=c.unison.DeepestCompression();
+      const bool departed=vel<0&&c.unison.Position()-c.start<-2*deepest-1e-5;
       if(departed||c.age>sampleRate*.08){
         c.hammerActive=false;
         auto& last=returns[c.key];
         if(last.contact==&c){
           last.contactFrames=c.age;
-          last.compression=static_cast<float>(clamp(c.deepest*c.invCore/napKnee,0.,1.))*c.hammerWeight;
+          last.compression=static_cast<float>(clamp(deepest*c.invCore/napKnee,0.,1.))*c.hammerWeight;
         }
         if(departed){
           const float mCatch=cachedStrikeMechanicsGain;
-          const Design& d=table->design;const double back=-c.velocity;
+          const Design& d=table->design;const double back=-vel;
           // A grand's hammer falls to the backcheck: catchRun at the speed it
           // left with and under gravity, which tells only on slow blows (at
           // 1.4 m/s 7.7 ms for 7.9, at 0.1 m/s 38 ms for 110). An upright's
@@ -5991,8 +5896,7 @@ struct Piano::Impl {
       for(int i=0;i<frames;++i){
         const Double2 in=Double2::Of(static_cast<double>(sanL[i]),static_cast<double>(sanR[i]));
         y=(in-x)+vDcR*y;x=in;
-        if(fastAbs(y[0])<1e-18||fastAbs(y[1])<1e-18)
-          y=Double2::Of(fastAbs(y[0])<1e-18?0.:y[0],fastAbs(y[1])<1e-18?0.:y[1]);
+        y=math::FlushTiny(y,1e-18);
         const Double2 u=y*vInv15;
         yL[i]=static_cast<float>(u[0]);yR[i]=static_cast<float>(u[1]);
       }
