@@ -50,6 +50,54 @@ committed; `Docs/decisions.md` records the verdicts. The
 
 ## Version history
 
+### 3.4.4 — 2026-12-12 — stereo balance and consistent treble
+
+Close microphones give a steadier image on quiet notes across the five
+pianos. The deepest grand notes settle sooner after release, and changing
+sample rate keeps the treble closer to its original level. Studio Grand
+F♯6 responds more evenly to the hardest blows. Fast overlapping strikes
+follow the order the hammers leave the strings. Earlier presets keep their
+settings and play through the revised model. See the [calibration and
+tests](Docs/validation/pickup-2026-12-12.md).
+
+### 3.4.3 preview — 2026-12-12 — short releases and pedal catches
+
+Short notes keep more of their upper partials as the damper seats.
+When sustain or sostenuto catches a note, the speed of the earlier
+key release no longer changes the later pedal release. The Close pair
+picks up less opposing sound from the top of the treble bridge. This
+reduces several left-right jumps and narrows the image on some high
+notes. Existing presets and velocity mapping carry over. The new
+response applies to saved sessions too.
+See [damper and microphone measurements](Docs/validation/dampers-2026-12-12.md).
+
+### 3.4.2 — 2026-12-12 — more varied fortissimo repeats
+
+On rapid loud repeats, the hammer can meet firmer or softer felt and
+transfer slightly different weight to the strings. The first strike,
+MIDI timing, velocity endpoints and saved settings stay the same.
+The Baby Grand factory preset uses more Close, less XY and a narrower
+stereo image to reduce cancellation around A5 in mono.
+See the [listening choice and repeat tests](Docs/validation/fortissimo-2026-12-12.md).
+
+### 3.4.1 — 2026-12-12 — damper release and close microphones
+
+Short, hard repeats retain more of their upper partials as the damper
+seats. Several notes that lost much of their level in mono now come
+through more clearly. The five pianos keep 3.4.0's touch and action.
+Existing patches keep their settings and may sound different. See the
+[keyboard sweep and recording comparisons](Docs/validation/keyboard-2026-12-12.md).
+
+### 3.4.0 — 2026-12-12 — repeated notes
+
+Rapid repeats respond to how long the key has been up and how far the
+previous blow compressed the felt. A grand can repeat with less key lift
+than the upright. Hard repeats have more variation in attack colour,
+with the same player touch as 3.3.3. MIDI 1 and 127
+still reach the ends of the velocity range. Existing presets keep their
+settings. Passages with rapid repeats can sound different. See the
+[comparison and range checks](Docs/validation/repeated-notes-2026-12-12.md).
+
 ### 3.3.3 — 2026-12-12 — an uneven touch that gives way smoothly at the ends
 
 - **Smooth, not a hard edge.** 3.3.2's uneven touch kept its full spread until a blow neared the softest or hardest one, then narrowed abruptly to the room left. It now gives way smoothly toward both ends, the way a player's effort saturates (`model::touchDb`: the widest move times the tanh of each end's room over it): at the default Dynamics 97 % of the spread at velocity 16, 80 % at 64, less and less above, and none at 1 and 127, which still land exactly. It still never clips and moves a blow as far up as down, so every velocity keeps its level on average (`Keyra.Engine`, all five pianos at velocities 40 to 127). Mid-high velocities scatter a little less than in 3.3.2.
@@ -1499,14 +1547,28 @@ A0 (5.7 m/s at C2, 5.0 at A0), which the owner chose by ear against the
 recorded bass (2.22.0). That fortissimo is the owner's choice by ear and
 harder than the recorded grand's hardest layer (Known gaps).
 
-**No two strikes alike.** Each strike draws its own level, by a spread of
-2.2 dB (the upright library's genuine second strikes spread 1.1 dB; twice
-that is the owner's choice by ear, 2.23.0), and the hammer its own landing:
-a tilt across the unison's strings, 0.3 mm along the string and felt 5 %
-softer or harder, which are estimates from an action's tolerances that the
-recordings only bound (Known gaps). The action catches the hammer sooner or
-later and harder or softer, and a key struck again meets its string as it
-moves. The draws restart with the engine, so a render repeats exactly.
+**Repeated strikes.** A player's touch varies around the intended velocity.
+The spread starts at 2.17 dB of hammer speed and tapers to zero at MIDI 1
+and 127. Each strike gets its own independent draw, even in a fast run on
+one key. Resetting the engine restarts the same sequence of variations.
+
+For strokes 4 to 180 ms apart, Keyra estimates how far the hammer has
+returned since leaving the strings and how far the key has risen since the
+last finger lifted. The key can rise while the pedal holds the damper up.
+The model uses separate return times for a held and a released key, and
+allows a grand's repetition lever to reset after partial lift. These are
+[estimates from the action experiment](Experiments/docs/STRIKE_REPETITION.md).
+The model keeps the player's note timing, even on overlapping notes.
+
+A deeply compressed hammer can land a little differently on the next hard
+strike. Its tilt changes how the unison strings share the blow. Its contact
+point and baseline stiffness vary within the two ranges tried in the
+[2.23.0 listening study](Docs/decisions.md#2026-11-16--2230-no-two-strikes-alike-chosen-by-ear).
+[Fast, hard repeats](Docs/validation/fortissimo-2026-12-12.md) add a
+change in stiffness coupled to the depth of the firmer felt and the
+hammer's effective inertia. The model limits how far the contact point
+can move on the shortest strings and tapers the extra stiffness variation
+in the treble.
 
 **Unisons.** The strings of a key, each in two polarisations, share the
 bridge, whose admittance couples them (Weinreich 1977): that gives the
@@ -1609,6 +1671,22 @@ speaking string's damper is down. At a strike, sympathetic motion already on
 the speaking string enters the hammer contact. Other strings keep driving it
 through the bridge and frame while the key sounds. The upright has no duplex
 scales.
+
+At full velocity each blow still starts at full hammer speed. On a
+rapid restrike the previous felt compression affects how much the next
+contact can vary. A firmer part of the felt reaches the dense core
+sooner. Keyra estimates how much of the flexible shank moves with the
+hammer from the duration of contact. The effect tapers towards the
+shortest strings and disappears when the action has recovered.
+
+A damper touches a length of string. Local compression absorbs energy
+across the felt. To model the pad rocking as a whole, Keyra averages the
+string slope over that length before computing the energy lost to rocking.
+Opposing slopes partly cancel. The first fibres to touch the string
+follow the motion shared across the pad. The denser felt absorbs
+more of the local motion as the pad seats. Key-up speed influences
+this movement while the finger controls the damper. If the pedal
+catches the note, the pedal controls the next fall.
 
 ### Five pianos
 
@@ -1720,6 +1798,13 @@ recordings at hand show no steady lean of low keys to one side and high
 keys to the other, so the model adds none: where a key sits in the image
 is what the board and the microphones give it.
 
+For the close pair, Keyra also checks how the board modes combine with
+delayed sound at each string's fundamental from 400 Hz to the crossover.
+At setup it adjusts the scattered part of the pickup where the sum would
+leave a deep mono cancellation or a large difference between channels.
+The microphones share these adjustments across all the notes exciting a
+mode. The check assumes an open lid at 48 kHz.
+
 ### Controls
 
 | Control | Range | What it changes |
@@ -1796,8 +1881,7 @@ at their sample positions. Each MIDI channel owns its keys and pedals. CC1
 controls the felt mute. CC120 silences the whole piano and preserves its
 current pitch bend. CC121 resets the sending channel’s controllers and
 recentres the strings if that channel last set their bend. CC123 releases the
-sending channel’s keys and switches. Every
-strike lands a little harder or softer than its velocity, as a player's do.
+sending channel’s keys and switches.
 The plug-in saves 34 parameters; Piano (`body`) and `Temperament` are not
 offered for automation. A
 1.x session loads as the Version history describes. The
@@ -1972,19 +2056,14 @@ is written independently of it.
   thump arrives up to 10 ms later.
   That library's five layers cover wide velocity ranges; the velocity each
   was played at is not documented.
-- **An image right in the mean, not mode by mode.** How alike a pair's
-  two channels are is the sound field's average at each frequency; which
-  side each mode falls on is the smeared plate's and the draw of the
-  room's phases, not a ribbed board's. In the octave at 250 Hz the close
-  pair's channels are 0.01 alike where the Salamander grand's are −0.17
-  (150 notes, each within 0.04), and single octaves of other pairs stand
-  up to 0.3 off the law's mean: the upright's close pair is −0.29 alike
-  in the octave at 1 kHz, where the mean is near 0. The benchmark's
-  stereo balance stands 4.8 to 5.0 dB from the
-  recording's, and its other stereo score cannot tell in step from out of
-  step. The benchmark's upright is recorded with a coincident ribbon pair
-  and none of its recordings is of a pair out in a room, so the upright's
-  image and the room pairs' have no recording beside them.
+- **Stereo placement varies by key.** The ribbed board, the microphones
+  and the phases of scattered sound determine where a note sits. A single
+  note can still lean to one side or lose level in mono. The 3.4.1
+  [keyboard sweep](Docs/validation/keyboard-2026-12-12.md) found the
+  largest remaining mono loss on the Baby Grand's soft F4. The open-lid
+  check covers a range of fundamentals and cannot predict every partial,
+  lid position or room. The Helsinki upright uses a coincident ribbon
+  pair, so its balance is a limited reference for Keyra's spaced pair.
 - **Less top end than 1.0.0.** On the first demo's phrase the concert grand
   holds 2 dB less in the 4 kHz octave and 7 dB less at 8 kHz than 1.0.0's
   grand; Hammer at +0.6 holds 4, 7 and 18 dB more in the 2, 4 and 8 kHz

@@ -7406,3 +7406,52 @@ with their room, are gone.
 mixes against 3.2.0's, and the
 ones owed on 3.2.0 and 3.1.0 stand. By the project's rule the candidate
 stands until the owner says otherwise.
+
+## 2026-12-12 — Repeated notes, option B
+
+The owner heard the same short phrase on the concert grand and upright
+and chose **B** for further development ("i like b"). A was 3.3.3. B
+modelled hammer return and key lift separately and let the previous felt
+compression influence how the next hard strike lands. C added smoothing
+of the player's touch across rapid strikes. Keep B's action with the
+independent touch variation and full velocity range of 3.3.3.
+
+This is a listening preference. The [comparison and range checks](validation/repeated-notes-2026-12-12.md)
+describe the stimulus, matching trims and limits of the model.
+
+## 2026-12-12 — Five pianos, option C
+
+The owner chose **C** from the five-piano comparison. A was 3.3.3,
+B was the chosen 3.4.0 repetition model, and C was 3.4.1 (`6504ca5`).
+Keep B's independent touch and action with C's damper, close
+microphone response and voicing. The earlier repeated-note study used
+the same letters for different versions.
+
+The owner still hears too much sameness in fast, loud repeats.
+The opening figure plays A2 eight times per second at MIDI velocity
+127, each key held for 88 ms. Use that figure to compare changes
+to the contact on rapid repeats. The listening choice establishes
+the baseline for that work. [Calibration and tradeoffs](validation/keyboard-2026-12-12.md).
+
+## 2026-12-12 — Fast, loud repeats, option C
+
+After choosing 3.4.1 the owner identified sameness in fast, loud
+repetitions. In the new comparison A was the chosen 3.4.1, B varied
+the local stiffness and depth of the hammer felt together, and C also
+varied effective impact inertia with estimated contact duration.
+
+The owner chose **C**. Use it for 3.4.2. Keep the existing velocity
+endpoints, independent touch sequence, MIDI timing and the 3.4.1 damper
+and microphone calibration. [Measurements and limitations](validation/fortissimo-2026-12-12.md).
+
+## 2026-12-12 — Short releases and treble pickup, option B
+
+In the level-matched comparison, **A** was 3.4.2 at `8898e31` with
+the revised Baby Grand preset. **B** was 3.4.3 at `fd31abd`. It changed
+how the damper felt meets the string, how a pedal catch affects the
+next release and how the Close pair picks up the top of the bridge.
+
+The owner said the new model sounded good. Keep **B** as the sound
+reference for further development. This listening decision covers the
+combined model. Keep the Baby Grand and Upright E7 tradeoffs in the
+[next listening checks](validation/dampers-2026-12-12.md).

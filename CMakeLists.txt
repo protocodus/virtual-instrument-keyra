@@ -22,7 +22,7 @@ endif()
 
 # C is required in addition to C++: JUCE's macOS plug-in wrappers (AU and
 # Standalone) compile C/Objective-C sources with non-Xcode generators too.
-project(Keyra VERSION 3.3.3 LANGUAGES C CXX)
+project(Keyra VERSION 3.4.4 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -178,17 +178,6 @@ if(KEYRA_BUILD_PLUGIN)
         AU_SANDBOX_SAFE TRUE
         COPY_PLUGIN_AFTER_BUILD FALSE)
 
-    # Xcode signs after its build phases. Other macOS generators leave
-    # linker-only signatures or sign before JUCE writes moduleinfo.json.
-    if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND NOT CMAKE_GENERATOR STREQUAL "Xcode")
-        foreach(format IN LISTS KEYRA_PLUGIN_FORMATS)
-            add_custom_command(TARGET Keyra_${format} POST_BUILD
-                COMMAND /bin/bash "${CMAKE_CURRENT_SOURCE_DIR}/scripts/seal-local-macos.sh"
-                        "$<TARGET_BUNDLE_DIR:Keyra_${format}>"
-                VERBATIM)
-        endforeach()
-    endif()
-
     if(KEYRA_BUILD_CLAP)
         # CLAP is supplied by the JUCE extension, outside JUCE's FORMATS list.
         # Its wrapper inherits Keyra's product name, version and artefacts
@@ -196,6 +185,21 @@ if(KEYRA_BUILD_PLUGIN)
         clap_juce_extensions_plugin(TARGET Keyra
             CLAP_ID "cz.protocodus.keyra"
             CLAP_FEATURES instrument piano stereo)
+    endif()
+
+    # Xcode signs after its build phases. Other macOS generators leave
+    # linker-only signatures or sign before JUCE writes moduleinfo.json.
+    # Register this after the CLAP wrapper copies its bundle resources.
+    if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND NOT CMAKE_GENERATOR STREQUAL "Xcode")
+        foreach(format IN LISTS KEYRA_PLUGIN_FORMATS ITEMS CLAP)
+            if(NOT TARGET Keyra_${format})
+                continue()
+            endif()
+            add_custom_command(TARGET Keyra_${format} POST_BUILD
+                COMMAND /bin/bash "${CMAKE_CURRENT_SOURCE_DIR}/scripts/seal-local-macos.sh"
+                        "$<TARGET_BUNDLE_DIR:Keyra_${format}>"
+                VERBATIM)
+        endforeach()
     endif()
 
     target_sources(Keyra PRIVATE
@@ -246,6 +250,8 @@ if(KEYRA_BUILD_TOOLS)
     # the piano model's own, below the engine (Tools/compare_model_notes.py).
     add_executable(keyra_render Tools/render.cpp)
     target_link_libraries(keyra_render PRIVATE KeyraDSP)
+    add_executable(KeyraKeyboardProbe EXCLUDE_FROM_ALL Tools/keyboard_probe.cpp)
+    target_link_libraries(KeyraKeyboardProbe PRIVATE KeyraDSP)
     add_executable(render_model Tools/render_model.cpp)
     target_link_libraries(render_model PRIVATE KeyraDSP)
 

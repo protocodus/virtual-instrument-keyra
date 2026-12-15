@@ -106,6 +106,31 @@ void operator delete(void* p) noexcept {std::free(p);}void operator delete[](voi
 void operator delete(void* p,std::size_t) noexcept {std::free(p);}void operator delete[](void* p,std::size_t) noexcept {std::free(p);}
 
 namespace {
+void checkIdleLevels(Bench& b){
+  auto& e=b.engine;
+  const auto attack=[&](float gain,float width,bool prime){
+    b.start(keyra::Parameters{});
+    auto p=keyra::Parameters{};p.gain=gain;p.width=width;
+    e.setParameters(p);
+    if(prime)b.run(1./b.take.rate);
+    b.take={};e.noteOn(60,.85f);b.run(.04);
+    return b.take;
+  };
+  const auto muted=attack(0,.82f,false);
+  check(std::all_of(muted.audio.begin(),muted.audio.end(),[](float v){return v==0.f;}),
+        "gain zero silences a same-frame attack on an idle piano");
+  const auto immediate=attack(.25f,0,false),primed=attack(.25f,0,true);
+  check(immediate.safe()&&immediate.audio==primed.audio,
+        "an idle gain or width change takes effect without a priming buffer");
+  b.start(keyra::Parameters{});
+  e.noteOn(55,.8f);b.run(.01);
+  auto p=keyra::Parameters{};p.gain=0.f;e.setParameters(p);
+  e.controlChange(120,0);
+  b.take={};e.noteOn(67,.8f);b.run(.04);
+  check(std::all_of(b.take.audio.begin(),b.take.audio.end(),[](float v){return v==0.f;}),
+        "All Sound Off clears the previous output glide on wake");
+}
+
 void checkReleaseVelocity(Bench& b){
   const auto release=[&](float velocity,float mechanics){
     auto p=strings();p.roomHeard=false;p.sympathetic=0;p.gain=.1f;
@@ -124,6 +149,220 @@ void checkReleaseVelocity(Bench& b){
     return t.db(.005,.08);
   };
   check(actionDb(.95f,fast)>actionDb(.1f,slow)+2.,"faster release makes a louder key return");
+
+  // After the pedal has caught the note, the pedal sets the speed of
+  // the next fall. Keep key-up speed on the hammer for quick restrikes.
+  const auto pedalTail=[&](int cc,int amount,float velocity,bool afterPedal){
+    auto p=strings();p.roomHeard=false;p.sympathetic=0;p.gain=.15f;
+    b.start(p);b.engine.noteOn(60,.9f);b.run(.05);
+    b.engine.controlChange(cc,amount);b.run(.05);b.engine.noteOff(60,velocity,1);
+    if(afterPedal){b.run(.5);b.engine.controlChange(cc,0);}
+    b.take={};b.run(.2);return b.take.db(.06,.18);
+  };
+  for(int cc:{64,66}){
+    const double delta=pedalTail(cc,127,.95f,true)-pedalTail(cc,127,.05f,true);
+    check(std::abs(delta)<.1,"pedal release after a held note is independent of the earlier key-up speed");
+  }
+  const auto muteTail=[&](float velocity){
+    auto p=strings();p.roomHeard=false;p.sympathetic=0;
+    b.start(p);b.engine.noteOn(96,.9f);b.run(.1);b.engine.noteOff(96,velocity,1);
+    b.run(.2);b.take={};p.mute=1.f;b.engine.setParameters(p);b.run(.15);
+    check(b.take.safe()&&b.take.db(0,.1)>-90.,"an undamped note is still audible when muted");
+    return b.take.audio;
+  };
+  check(muteTail(.05f)==muteTail(.95f),"Mute on a damperless key ignores prior key-up velocity");
+  const auto response=[&](int amount){
+    return pedalTail(64,amount,.05f,false)-pedalTail(64,amount,.95f,false);
+  };
+  const double half=response(60);
+  check(half>.02&&half<response(0)&&half>response(127),"half pedal keeps an intermediate key-up response");
+  check(std::abs(response(59)-half)<.2&&std::abs(response(61)-half)<.2,
+        "key-up response changes smoothly through the half pedal");
+}
+
+void checkReleaseSpectrum(Bench& b){
+  // Compare a hard A2 held open with the same strike released at 90 ms.
+  // The damper should quiet the body without stripping the upper partials
+  // as quickly as the old pointwise slope loss (over 14 dB on both pianos).
+  struct Bands{double body,treble;};
+  for(auto body:{keyra::model::Body::concertGrand,keyra::model::Body::upright}){
+    auto p=strings();p.body=body;p.roomHeard=false;p.sympathetic=0;p.gain=.15f;
+    const auto measure=[&](bool release){
+      b.start(p);
+      constexpr double gate=.090,span=.035;
+      const double from=.125+b.engine.outputLatencySamples()/b.take.rate;
+      b.engine.noteOn(45,1.f);b.run(gate);
+      if(release)b.engine.noteOff(45);
+      b.run(from+span-gate);
+      check(b.take.safe(),"forte release spectrum stays finite and bounded");
+      // Sum power in the Hann-windowed bins from 125 to 160 ms after impact.
+      const double bin=b.take.rate/(b.take.at(from+span)-b.take.at(from));
+      const auto band=[&](double lo,double hi){
+        double power=0;
+        for(int i=1;i*bin<hi;++i)
+          if(i*bin>=lo)power+=std::pow(10.,b.take.tone(i*bin,from,from+span)/10);
+        return 10*std::log10(power);
+      };
+      return Bands{band(200,1000),band(2500,6000)};
+    };
+    const auto held=measure(false),released=measure(true);
+    const double low=held.body-released.body,high=held.treble-released.treble;
+    std::cout<<keyra::bodyNames[static_cast<int>(body)]<<" A2 release attenuates 200-1000 Hz by "
+             <<low<<" dB and 2.5-6 kHz by "<<high<<" dB\n";
+    check(low>2&&low<10,"the damper attenuates the low and middle partials of A2");
+    check(high>5&&high<13,"a short forte A2 retains treble as the damper seats");
+    // In the close Disklavier A2 take, the high band lost 2.88 dB
+    // more than the body at release. Allow differences in instrument
+    // and recording while catching the previous 5–6 dB extra loss.
+    check(high-low<4.5,"the treble and body of a short A2 decay together");
+  }
+}
+
+void checkClosePair(Bench& b){
+  // The field of one board mode can be quite even while the delayed
+  // radiation cancels it. These were the biggest persistent losses at
+  // normal width. Measure the combined sound, including the room.
+  using Body=keyra::model::Body;
+  const auto energy=[&]{
+    b.run(.51);
+    double ll=0,rr=0,mm=0;
+    const auto delay=static_cast<std::size_t>(b.engine.outputLatencySamples());
+    for(auto i=b.take.at(.05)+delay;i<b.take.at(.5)+delay;++i){
+      const double l=b.take.audio[2*i],r=b.take.audio[2*i+1];
+      ll+=l*l;rr+=r*r;mm+=.25*(l+r)*(l+r);
+    }
+    return std::array<double,3>{ll,rr,mm};
+  };
+  struct Spot{Body body;int note;bool factory=false;};
+  for(auto spot:{Spot{Body::concertGrand,81},Spot{Body::upright,82},
+                 Spot{Body::studioGrand,94},Spot{Body::babyGrand,68},
+                 Spot{Body::parlorGrand,80},Spot{Body::upright,92},
+                 Spot{Body::babyGrand,83},
+                 // Neighbouring top notes used to jump from 10 dB left
+                 // to 13 dB right on the factory Concert Grand.
+                 Spot{Body::concertGrand,105,true},Spot{Body::concertGrand,106,true}}){
+    keyra::Parameters p;p.body=spot.body;
+    if(spot.factory)p=keyra::withPreset(p,keyra::factoryPresets.front());
+    b.engine.setSteadyStrikesForMeasurement(!spot.factory);
+    b.start(p);
+    b.engine.noteOn(spot.note,96.f/127);
+    const auto [ll,rr,mm]=energy();
+    check(b.take.safe()&&ll>0&&rr>0,"close pair has two live channels");
+    check(2*mm>.08*(ll+rr),"the close pair does not lose 11 dB when summed to mono");
+    check(std::max(ll,rr)<16*std::min(ll,rr),"neither close channel falls 12 dB behind");
+    if(spot.factory)check(std::max(ll,rr)<10*std::min(ll,rr),"factory high treble stays within 10 dB across channels");
+  }
+  // A weak fundamental can fall into a different radiation null at
+  // low velocity, with the lid partway open or after a tuning change.
+  struct FieldSpot { Body body; int note,velocity; float tuning,lid,detune; };
+  for(auto spot:{FieldSpot{Body::concertGrand,64,8,440,1,.3f},
+                 FieldSpot{Body::parlorGrand,65,8,440,1,.3f},
+                 FieldSpot{Body::babyGrand,80,25,436,.8f,.05f},
+                 FieldSpot{Body::babyGrand,65,8,440,1,.3f},
+                 FieldSpot{Body::upright,66,8,440,1,.3f},
+                 FieldSpot{Body::studioGrand,62,1,440,1,.3f},
+                 FieldSpot{Body::studioGrand,94,40,440,1,.3f}}){
+    keyra::Parameters p;p.body=spot.body;p.tuning=spot.tuning;p.lid=spot.lid;p.detune=spot.detune;
+    b.engine.setSteadyStrikesForMeasurement(false);
+    b.start(p);b.engine.noteOn(spot.note,spot.velocity/127.f);
+    const auto [ll,rr,mm]=energy();
+    check(b.take.safe()&&std::max(ll,rr)<10*std::min(ll,rr)&&2*mm>.1*(ll+rr),
+          "soft Close notes keep both channels and the mono sum within 10 dB");
+  }
+  b.engine.setSteadyStrikesForMeasurement(true);
+}
+
+void checkRepetition(Bench& b){
+  // Overlapping contacts on one key can end in reverse slot order.
+  // The backcheck follows the last departure in time, regardless of
+  // where the host splits the block.
+  const auto overlap=[&](int block){
+    b.start(keyra::Parameters{});
+    b.engine.noteOn(60,.7f,1);
+    render(b.engine,b.take,31./b.take.rate,block);
+    b.engine.noteOn(60,1.f,2);
+    render(b.engine,b.take,.05,block);
+    return b.take;
+  };
+  const auto full=overlap(32),split=overlap(1);
+  check(full.safe()&&full.audio==split.audio,"overlapping hammer catches are independent of host block size");
+
+  // Sostenuto holds the damper clear and Mechanics is silent. The second
+  // hammer alone can reveal the interval from final finger lift to impact.
+  auto& e=b.engine;
+  for(auto body:{keyra::model::Body::concertGrand,keyra::model::Body::upright}){
+    const auto pair=[&](bool early,float speed,bool twoHands=false,bool allOff=false,double rest=0.){
+      auto p=strings();p.body=body;p.roomHeard=false;p.gain=.15f;b.start(p);
+      e.noteOn(60,.85f);e.controlChange(66,127);
+      if(twoHands)e.noteOn(60,.85f,2);
+      b.run(.060);
+      const auto release=[&]{
+        if(allOff)e.controlChange(123,0);
+        else e.noteOff(60,speed,1);
+      };
+      if(early)release();
+      b.run(.018);
+      if(!early)release();
+      if(twoHands)e.noteOff(60,.5f,2);
+      b.run(.002+rest);
+      b.take={};e.noteOn(60,1.f);b.run(.06);
+      return b.take;
+    };
+    const auto shortLift=pair(false,.5f),longLift=pair(true,.5f);
+    check(shortLift.safe()&&longLift.safe()&&shortLift.audio!=longLift.audio,
+          "rapid forte repeats respond to key lift under sostenuto");
+    check(pair(false,.05f).audio!=pair(false,.95f).audio,
+          "a partial lift depends on release velocity with the damper held up");
+    check(shortLift.audio==pair(false,.5f,false,true).audio,
+          "All Notes Off starts the same return as neutral key release");
+    check(pair(true,.5f,true).audio==pair(false,.5f,true).audio,
+          "lifting one finger cannot start return while another owns the key");
+    check(pair(false,.5f,false,false,.2).audio==pair(true,.5f,false,false,.2).audio,
+          "the lift interval no longer colours a fully recovered hammer");
+  }
+  // Keep the 3.3.3 player touch. On this fixed sequence the attacks at
+  // velocity 64 spanned 8.30 dB in 3.3.3 and 5.46 dB with touch smoothing.
+  // The chosen action changes the contact and leaves the player alone.
+  e.setSteadyStrikesForMeasurement(false);
+  const auto figure=[&](int velocity){
+    b.start(keyra::Parameters{});
+    double lo=1e9,hi=-1e9;
+    for(int i=0;i<16;++i){
+      const double start=b.now();
+      e.noteOn(60,velocity/127.f);b.run(.080);e.noteOff(60);b.run(.045);
+      const double level=b.take.db(start+.002,start+.072);
+      lo=std::min(lo,level);hi=std::max(hi,level);
+    }
+    check(b.take.safe(),"repeated strikes stay finite and bounded");
+    return hi-lo;
+  };
+  const double fast=figure(64);
+  const auto first=b.take.audio;
+  figure(64);
+  check(first==b.take.audio,"reset restores the touch sequence and per-key contact history");
+  check(fast>7.5&&fast<9.,"rapid mezzo-forte repeats preserve the chosen touch spread");
+  check(figure(127)<2.,"rapid full-velocity attacks keep their power");
+
+  // The chosen first eight Upright A2s from the loud-repeat study.
+  // Leave the first, fully recovered blow out of the spread. Measure
+  // both colour and weight so pure gain variation cannot pass by itself.
+  keyra::Parameters upright;upright.body=keyra::model::Body::upright;
+  b.start(upright);
+  double sum=0,squares=0,lo=1e9,hi=-1e9;
+  for(int i=0;i<8;++i){
+    const double from=b.now()+e.outputLatencySamples()/b.take.rate;
+    e.noteOn(45,1.f);b.run(.088);e.noteOff(45);b.run(.037);
+    if(i==0)continue;
+    const double colour=b.take.above(2500,from,from+.070);
+    const double level=b.take.db(from,from+.070);
+    sum+=colour;squares+=colour*colour;
+    lo=std::min(lo,level);hi=std::max(hi,level);
+  }
+  const double spread=std::sqrt(std::max(0.,(squares-sum*sum/7)/7));
+  std::cout<<"Upright A2 repeats, attack colour SD "<<spread<<" dB, level range "<<hi-lo<<" dB\n";
+  check(b.take.safe()&&spread>.75&&spread<1.6,"fortissimo repeats vary in attack colour");
+  check(hi-lo>.6&&hi-lo<2.,"a flexible shank varies the weight of loud repeats within bounds");
+  e.setSteadyStrikesForMeasurement(true);
 }
 
 void checkPedalSpeed(Bench& b){
@@ -150,7 +389,32 @@ void checkPedalSpeed(Bench& b){
 
 int main(){
   auto bench=std::make_unique<Bench>();auto& b=*bench;auto& e=b.engine;
-  checkReleaseVelocity(b);checkPedalSpeed(b);
+  checkIdleLevels(b);checkReleaseVelocity(b);checkReleaseSpectrum(b);checkClosePair(b);checkPedalSpeed(b);checkRepetition(b);
+  {
+    // At G1 the Concert Grand's lowest board mode is nearly in tune
+    // with the string. Allow a rich low fundamental but keep its free
+    // ring from sounding like a lifted damper long after key release.
+    auto p=strings();p.roomHeard=false;p.sympathetic=p.duplex=0;
+    b.start(p);e.noteOn(31,96.f/127);b.run(.6);e.noteOff(31);b.run(1.01);
+    const double delay=e.outputLatencySamples()/b.take.rate;
+    const double held=b.take.db(delay+.05,delay+.50);
+    const double tail=b.take.db(delay+1.40,delay+1.60);
+    check(b.take.safe()&&held>-30&&tail<held-42,
+          "Concert Grand G1 rings down after the damper lands");
+  }
+  {
+    // The Studio Grand's Close and XY pairs nearly cancel on a held
+    // F#6. Carrying the whole correction into the first millisecond
+    // drove the limiter harder and made the stronger attack quieter.
+    const auto p=keyra::withPreset({},keyra::factoryPresets[1]);
+    const auto attack=[&](int velocity){
+      b.start(p);e.noteOn(90,velocity/127.f);b.run(.080);
+      const double delay=e.outputLatencySamples()/b.take.rate;
+      return b.take.db(delay,delay+.070);
+    };
+    const double strong=attack(112),full=attack(127);
+    check(full>strong+.3,"Studio Grand F#6 keeps its attack dynamics at full velocity");
+  }
   {
     check(keyra::Parameters{}.mechanics==keyra::defaultMechanicsGain,
           "a new instrument uses the chosen Mechanics gain");
@@ -1059,8 +1323,8 @@ int main(){
   }
   {
     // Sample rates: the same piano at each.
-    double level48=0;
-    for(const double rate:{48000.,44100.,88200.,96000.,192000.,22050.}){
+    double level48=0,treble48=0,pedal48=0;
+    for(const double rate:{48000.,44100.,88200.,96000.,176400.,192000.,22050.}){
       auto engine=std::make_unique<keyra::Engine>(rate);engine->setSteadyStrikesForMeasurement(true);engine->setParameters(strings());
       Take take;take.rate=rate;engine->noteOn(69,.7f);render(*engine,take,1.2);
       const double level=take.db(.02,.5),f=take.pitch(440,.2,1.2);
@@ -1069,6 +1333,38 @@ int main(){
       check(std::abs(cents(f,440))<2,"A4 is in tune at every sample rate");
       check(std::abs(level-level48)<1.5,"the level is the same at every sample rate");
       check(take.safe(),"every sample rate plays safely");
+      // The dry A4 check misses late treble reflections. The Baby
+      // Grand's factory E7 used to jump by several dB at double rate.
+      if(rate>=44100){
+        engine->setSteadyStrikesForMeasurement(false);
+        engine->setParameters(keyra::withPreset({},keyra::factoryPresets[3]));
+        engine->reset();engine->noteOn(100,64.f/127);
+        Take treble;treble.rate=rate;render(*engine,treble,.51,64);
+        const double delay=engine->outputLatencySamples()/rate;
+        const double levelE7=treble.db(.05+delay,.5+delay);
+        if(rate==48000)treble48=levelE7;
+        check(treble.safe()&&levelE7>-60&&std::abs(levelE7-treble48)<1.5,
+              "Baby Grand E7 keeps its voiced level across sample rates");
+
+        // A separate reflection path is audible with the pedal down.
+        // On Studio E6 it used to move by more than 6 dB from 44.1 to
+        // 96 kHz. Keep event times fixed in seconds across sample rates.
+        keyra::Parameters p{};p.body=keyra::model::Body::studioGrand;
+        p.age=.1f;p.detune=.4f;p.width=.75f;
+        engine->setParameters(p);engine->reset();engine->controlChange(64,127);
+        Take pedal;pedal.rate=rate;
+        const auto until=[&](double seconds){
+          const auto frames=std::lround(seconds*rate)-static_cast<long>(pedal.audio.size()/2);
+          render(*engine,pedal,frames/rate,64);
+        };
+        engine->noteOn(88,93.f/127);until(.089);engine->noteOff(88,.492f,1);
+        until(.101);engine->noteOn(88,93.f/127);until(.188);engine->noteOff(88,.492f,1);
+        until(.213);engine->noteOn(88,93.f/127);until(.521);
+        const double levelPedal=pedal.db(.047+delay,.511+delay);
+        if(rate==48000)pedal48=levelPedal;
+        check(pedal.safe()&&levelPedal>-60&&std::abs(levelPedal-pedal48)<1.,
+              "Studio E6 repeated under full pedal stays within 1 dB of 48 kHz");
+      }
     }
     for(const double rate:{0.,-1.,1e9,std::numeric_limits<double>::quiet_NaN()}){
       auto engine=std::make_unique<keyra::Engine>(rate);Take take;engine->noteOn(60,.8f);render(*engine,take,.1);

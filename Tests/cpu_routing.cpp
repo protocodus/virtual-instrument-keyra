@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <ctime>
 #include <fstream>
 #include <numeric>
@@ -36,8 +37,14 @@ void dispatch(keyra::Engine& engine, const protocodus::demos::MidiEvent& event) 
     }
 }
 
-bool measure(keyra::Engine& engine, int rate, bool direct, std::ostream& json) {
+bool measure(keyra::Engine& engine, int rate, bool direct, std::ostream& json, int startOffset = 0) {
     const auto events = protocodus::demos::StressPhrase();
+    // Shift the phrase within the same five seconds of 64-frame callbacks.
+    // The usual events all align to the DSP's 32-frame chunks at these rates.
+    // Starting off that grid exercises short microphone and reflection reads.
+    const auto eventAt = [&](std::size_t index) {
+        return static_cast<int>(std::llround(events[index].seconds * rate)) + startOffset;
+    };
     const int total = static_cast<int>(std::llround((events.back().seconds + 1.0) * rate));
     const double deadline = static_cast<double>(blockFrames) / rate;
     std::array<std::array<float, blockFrames>, channels> samples{};
@@ -60,9 +67,9 @@ bool measure(keyra::Engine& engine, int rate, bool direct, std::ostream& json) {
         const auto start = Clock::now();
         for (int offset = 0; offset < count;) {
             const int now = first + offset;
-            while (next < events.size() && std::llround(events[next].seconds * rate) <= now)
+            while (next < events.size() && eventAt(next) <= now)
                 dispatch(engine, events[next++]);
-            const int later = next < events.size() ? static_cast<int>(std::llround(events[next].seconds * rate)) : total;
+            const int later = next < events.size() ? eventAt(next) : total;
             const int n = std::min(count - offset, later - now);
             std::array<float*, channels - 2> microphones{};
             if (direct)
@@ -98,6 +105,7 @@ bool measure(keyra::Engine& engine, int rate, bool direct, std::ostream& json) {
     const bool audible = std::all_of(peaks.begin(), peaks.begin() + (direct ? channels : 2),
                                      [](float peak) { return peak > 1.0e-5f; });
     const bool valid = finite && audible && mainPeak <= ceiling && next == events.size();
+    if (startOffset) std::printf("Start offset %d samples. ", startOffset);
     const char* route = direct ? "main_and_five_mics" : "main";
     std::printf("%s %d Hz %s, 64 frames: %.3f ms mean / %.3f ms p99 / %.3f ms max, "
                 "%d/%zu over %.3f ms, main peak %.5f\n",
@@ -115,14 +123,18 @@ bool measure(keyra::Engine& engine, int rate, bool direct, std::ostream& json) {
         std::printf("  calling thread %.3f ms mean, %d/%d over deadline\n", cpuMean, cpuMissed, cpuSamples);
     }
 #endif
+    if (startOffset) json << ",\"offset_samples\":" << startOffset;
     json << "}";
     return valid;
 }
 }
 
 int main(int argc, char** argv) {
-    if (argc != 2) {
-        std::fprintf(stderr, "usage: KeyraCpuRouting OUTPUT.json\n");
+    char* end = nullptr;
+    const long offset = argc == 3 ? std::strtol(argv[2], &end, 10) : 0;
+    if ((argc != 2 && argc != 3) || (argc == 3 && (end == argv[2] || *end != '\0')) ||
+        offset < 0 || offset >= blockFrames) {
+        std::fprintf(stderr, "usage: KeyraCpuRouting OUTPUT.json [START_OFFSET_0_TO_63]\n");
         return 2;
     }
     std::ofstream json(argv[1]);
@@ -134,7 +146,7 @@ int main(int argc, char** argv) {
         engine.prepare(rate);
         for (bool direct : {false, true}) {
             if (rate != 48000 || direct) json << ",\n";
-            valid &= measure(engine, rate, direct, json);
+            valid &= measure(engine, rate, direct, json, static_cast<int>(offset));
         }
     }
     json << "\n]\n";

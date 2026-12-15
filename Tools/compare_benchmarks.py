@@ -161,11 +161,11 @@ def main():
             'comparator_sha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
             'input_sha256': {name: hashlib.sha256((directory / 'report.json').read_bytes()).hexdigest()
                              for name, directory in [('baseline', a.baseline), ('candidate', a.candidate)]}}
-    lines = [f'# Recording benchmark: {a.name[1]} against {a.name[0]}', '',
-             f'Every train and dev note of `{cand["split"]}` scored by `Tools/benchmark_recordings.py` '
-             '(metric definitions in its docstring; lower is better). Train recordings calibrated the '
-             'candidate; dev recordings were never fitted. The first tables retain each run\'s '
-             'independently filtered means; use the paired section for changes on the same observations.', '',
+    lines = [f'# Recording benchmark for {a.name[1]} against {a.name[0]}', '',
+             f'`Tools/benchmark_recordings.py` scored the train and dev cases from `{cand["split"]}`. '
+             'The split labels describe the corpus. They do not establish which recordings informed '
+             'the model. The first tables show independently filtered means. Compare the same '
+             'observations in the paired section. Lower errors are better.', '',
              f'## {a.name[0]}', ''] + table(base, keys) + ['', f'## {a.name[1]}', ''] + table(cand, keys) + [
              '', '## Independent-sample regressions (legacy)', '',
              f'Every note and role where {a.name[1]} is worse than {a.name[0]} by more than the tolerance '
@@ -179,7 +179,7 @@ def main():
     lines += ['', '## Paired changes', '',
               'Only observations measurable in both runs contribute to each metric. Both level errors '
               f'use the baseline full-case median gain ({paired["level_reference_db"]:.4f} dB). '
-              'Lower errors are better; no metric tolerance changed.', '',
+              'All metric tolerances are unchanged.', '',
               '| role | metric | paired n | baseline | candidate | change | baseline only | candidate only | neither |',
               '|---|---|---:|---:|---:|---:|---:|---:|---:|']
     for role, summary in paired['summary'].items():
@@ -199,8 +199,8 @@ def main():
     else:
         lines.append('None.')
     lines += ['', '### Metric availability changes', '',
-              'Gaining or losing a score is not an error delta. Every changed observation is listed; '
-              'lost coverage is not silently treated as improvement.', '']
+              'This table lists each change in the set of measurable observations. '
+              'Only observations with both scores contribute to error changes.', '']
     if paired['availability_changes']:
         lines += ['| case | note | role | metric | change | baseline | candidate |',
                   '|---|---|---|---|---|---:|---:|']

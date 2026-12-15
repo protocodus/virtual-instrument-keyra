@@ -9,12 +9,16 @@ air directly. What is not yet verified is listed in the README's Known gaps.
 
 ## Playing
 
-Send MIDI notes A0–C8 (21–108). Velocity sets how fast the hammer is thrown:
-a faster hammer is louder and, because its felt stiffens under the blow,
-brighter. Each strike lands a little harder or softer than its velocity, as a
-player's do. A note-on with velocity zero releases a key. Each MIDI channel
-owns its keys and pedals; the strings are one piano's, so all channels play
+Play A0 to C8 (MIDI 21 to 108). A faster hammer gives a louder, brighter
+sound. Touch varies slightly between strikes. Velocity 1 always gives the
+softest blow and 127 the hardest. A note-on at zero releases the key.
+Each MIDI channel controls its own keys and pedals. All channels play
 the same strings.
+
+Try eight short A2 notes (MIDI 45) at velocity 127, 125 ms apart. Listen
+to how the attack changes. The key and hammer have less time to return,
+and the next strike can land on firmer or softer felt. The notes keep
+their MIDI timing. Spread them out to hear the action recover.
 
 The panel has four views, Piano, Body, Mics and Prep, and the tables below
 follow them.
@@ -50,10 +54,15 @@ Four pairs and one valve microphone hear the piano, each with its own level.
 At the same level each plays the piano as loud as the close pair, so the
 levels are a balance. Each is a different kind of microphone, through its
 own circuit: its published response, the lift a cardioid gives in the bass
-close to the piano, and the little distortion its amplifier adds. They are
-wired so that the soundboard's bass reaches all of them in one polarity, so
-any mix of them adds up rather than cancelling. The Ø switch beside each
-inverts it, in the mix and on its own output.
+close to the piano, and the little distortion its amplifier adds. The microphones
+start with matching bass polarity. Each Ø switch reverses that microphone
+in the mix and on its own output.
+
+Check a passage in mono with Width at zero. Sound takes different paths
+to the microphones, so a note can recede when you combine them. Listen
+to Close and XY separately, then blend them. The Baby Grand preset uses
+99% Close, 31% XY and 65% Width. This keeps A5 more audible when
+you sum the channels to mono.
 
 | Control | Behavior |
 | --- | --- |
@@ -96,6 +105,12 @@ positions, in the piano's left-to-right order. Hold a pedal to press it and
 release to lift it; the continuous travel controls remain available for half
 pedalling. The display also follows MIDI pedals and keyswitches. The on-screen
 keyboard is playable. Pitch bend spans two semitones each way.
+
+If your keyboard sends release velocity, a fast key release seats the
+damper sooner. Try playing a short note twice, letting the key rise
+slowly the second time. With sustain fully down, the note rings until
+you lift the pedal. The earlier speed of your finger release no longer
+affects that pedal release. Half pedalling gives an intermediate response.
 
 ## Presets
 
