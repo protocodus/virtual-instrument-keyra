@@ -27,12 +27,12 @@ shipping engine.
 | # | Preset | Demo | Length | Peak |
 | --- | --- | --- | --- | --- |
 | 1 | Concert Grand | [01-concert-grand.wav](Docs/audio/01-concert-grand.wav) | 11.2 s | -1.5 dBFS |
-| 4 | Baby Grand | [04-baby-grand.wav](Docs/audio/04-baby-grand.wav) | 9.7 s | -9.1 dBFS |
-| 5 | Upright | [05-upright.wav](Docs/audio/05-upright.wav) | 11.6 s | -4.5 dBFS |
-| 6 | Felt Nocturne | [06-felt-nocturne.wav](Docs/audio/06-felt-nocturne.wav) | 10.7 s | -17.3 dBFS |
+| 4 | Baby Grand | [04-baby-grand.wav](Docs/audio/04-baby-grand.wav) | 9.7 s | -9.5 dBFS |
+| 5 | Upright | [05-upright.wav](Docs/audio/05-upright.wav) | 11.6 s | -4.6 dBFS |
+| 6 | Felt Nocturne | [06-felt-nocturne.wav](Docs/audio/06-felt-nocturne.wav) | 10.7 s | -17.4 dBFS |
 | 7 | Open Strings | [07-open-strings.wav](Docs/audio/07-open-strings.wav) | 11.7 s | -1.5 dBFS |
 | 8 | Distant Hall | [08-distant-hall.wav](Docs/audio/08-distant-hall.wav) | 10.8 s | -4.3 dBFS |
-| 9 | Warm Walnut | [09-warm-walnut.wav](Docs/audio/09-warm-walnut.wav) | 11.1 s | -11.1 dBFS |
+| 9 | Warm Walnut | [09-warm-walnut.wav](Docs/audio/09-warm-walnut.wav) | 11.1 s | -10.9 dBFS |
 | 12 | Pop Upright | [12-pop-upright.wav](Docs/audio/12-pop-upright.wav) | 11.6 s | -1.9 dBFS |
 
 <!-- audio-demos-end -->
@@ -1482,7 +1482,7 @@ it.
 ## Downloads
 
 <!-- build-download-begin -->
-**[Download main build 231](https://github.com/protocodus/virtual-instrument-keyra/actions/runs/49358249502/artifacts/16796958177)**, built from [`32192e09e22f`](https://github.com/protocodus/virtual-instrument-keyra/commit/32192e09e22fffbb094bd82ba3bcbae3387ecdd5). It holds the macOS, Windows and Linux packages, `SHA256SUMS` and `BUILD.txt`.
+**[Download main build 232](https://github.com/protocodus/virtual-instrument-keyra/actions/runs/49514008079/artifacts/16867504077)**, built from [`1f5c1f8712fc`](https://github.com/protocodus/virtual-instrument-keyra/commit/1f5c1f8712fc91393cf59956107a7383008cc468). It holds the macOS, Windows and Linux packages, `SHA256SUMS` and `BUILD.txt`.
 <!-- build-download-end -->
 
 ---
