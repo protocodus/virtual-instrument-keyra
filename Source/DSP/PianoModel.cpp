@@ -2128,6 +2128,9 @@ struct Piano::Impl {
   // Above the modes: each point's force, high-passed, delayed to each
   // microphone.
   struct Tap {int point,pointOffset,delay;float gain;};
+  struct SharedTap {int point,pointOffset,delay;float g0,g1;};
+  struct DualAdjTap {int point,pointOffset,delayHi;float gHi0,gLo0,gHi1,gLo1;};
+  struct AdjTap {int point,pointOffset,delayHi;float gHi,gLo;};
   static constexpr int lineSize=2048; // physical direct/floor/lid tap delays remain 0..2047 samples (max <= 1706 at 192 kHz)
   static constexpr int besideLineSize=8192; // 4-tap diffuse cabinet delays remain 0..8191 samples (up to 192 kHz)
   // Write one block ahead without overwriting the oldest tap it can still read.
@@ -2139,6 +2142,30 @@ struct Piano::Impl {
   // each microphone by the direct path, the floor, the lid and rib scatter.
   Tap tapsBeside[outs][points*hfDiffuseTaps]{};int tapBesideCount[outs]{};
   bool pairSharedMainTaps[micCount+1]{};
+  struct SinglePlan {
+    static constexpr int maxMain=points*hfTapsPerPoint+compactClosePoints;
+    static constexpr int maxBeside=points*hfDiffuseTaps;
+    AdjTap adjMain[maxMain]{};int adjMainTreble=0,adjMainCount=0;
+    Tap singleMain[maxMain]{};int singleMainTreble=0,singleMainCount=0;
+    AdjTap adjBeside[maxBeside]{};int adjBesideCount=0;
+    Tap singleBeside[maxBeside]{};int singleBesideCount=0;
+  };
+  struct PairPlan {
+    static constexpr int maxMain=points*hfTapsPerPoint+compactClosePoints;
+    static constexpr int maxBeside=points*hfDiffuseTaps;
+    SharedTap sharedMain[maxMain]{};int sharedMainTreble=0,sharedMainCount=0;
+    DualAdjTap dualAdjMain[maxMain]{};int dualAdjMainTreble=0,dualAdjMainCount=0;
+    AdjTap adjMain0[maxMain]{};int adjMain0Treble=0,adjMain0Count=0;
+    AdjTap adjMain1[maxMain]{};int adjMain1Treble=0,adjMain1Count=0;
+    Tap singleMain0[maxMain]{};int singleMain0Treble=0,singleMain0Count=0;
+    Tap singleMain1[maxMain]{};int singleMain1Treble=0,singleMain1Count=0;
+    SharedTap sharedBeside[maxBeside]{};int sharedBesideCount=0;
+    DualAdjTap dualAdjBeside[maxBeside]{};int dualAdjBesideCount=0;
+    AdjTap adjBeside0[maxBeside]{};int adjBeside0Count=0;
+    AdjTap adjBeside1[maxBeside]{};int adjBeside1Count=0;
+    Tap singleBeside0[maxBeside]{};int singleBeside0Count=0;
+    Tap singleBeside1[maxBeside]{};int singleBeside1Count=0;
+  };
   // Direct LF piston/dipole bass-bridge onset bypass (<= 122 Hz, above dipole,
   // focused on bass bridge points p >= kTreblePoints across bodies.
   static constexpr double lfHiHz=122.,lfBypassGain=.18;
@@ -5256,6 +5283,7 @@ struct Piano::Impl {
       }
       pairSharedMainTaps[m]=shared;
     }
+    buildTapPlans();
     // A board answers each frequency in its own way, so a key comes out of
     // the microphones stronger or weaker than its neighbours, as a piano's
     // keys do before it is voiced. KeyVoicing.h holds what each key's strings
@@ -8324,10 +8352,192 @@ struct Piano::Impl {
     return runMechBoardState(mechRim,mechRimmed,mechBoardRe,mechBoardIm,mechBoardActive,outL,outR,frames);
   }
   static_assert(chunk%8==0,"half chunks must be a whole number of SIMD vectors");
+  static KEYRA_FORCE_INLINE Float4 shift1(Float4 a,Float4 b) noexcept {
+#if defined(PROTOCODUSDSP_VECTOR_LANES) && defined(__clang__)
+    return {__builtin_shufflevector(a.v,b.v,1,2,3,4)};
+#else
+    return Float4::Of(a[1],a[2],a[3],b[0]);
+#endif
+  }
   template<int vectors>
   static KEYRA_FORCE_INLINE void mulAddChunk(Float4 (&dst)[vectors],const float* src,float g) noexcept {
     const Float4 gv=Float4::Splat(g);
     for(int i=0;i<vectors;++i)dst[i]=math::MulAdd(dst[i],gv,Float4::Load(src+4*i));
+  }
+  template<int vectors>
+  static KEYRA_FORCE_INLINE void mulAddAdjChunk(Float4 (&dst)[vectors],const float* src,float gHi,float gLo) noexcept {
+    const Float4 gh=Float4::Splat(gHi),gl=Float4::Splat(gLo);
+    Float4 cur=Float4::Load(src);
+    for(int i=0;i<vectors-1;++i){
+      const Float4 nxt=Float4::Load(src+4*(i+1));
+      const Float4 lo=shift1(cur,nxt);
+      dst[i]=math::MulAdd(math::MulAdd(dst[i],gh,cur),gl,lo);
+      cur=nxt;
+    }
+    const Float4 tail=Float4::Of(src[4*vectors],0.f,0.f,0.f);
+    const Float4 lo=shift1(cur,tail);
+    dst[vectors-1]=math::MulAdd(math::MulAdd(dst[vectors-1],gh,cur),gl,lo);
+  }
+  template<int vectors>
+  static KEYRA_FORCE_INLINE void mulAddDualAdjChunk(
+      Float4 (&dst0)[vectors],Float4 (&dst1)[vectors],const float* src,
+      float gHi0,float gLo0,float gHi1,float gLo1) noexcept {
+    const Float4 gh0=Float4::Splat(gHi0),gl0=Float4::Splat(gLo0);
+    const Float4 gh1=Float4::Splat(gHi1),gl1=Float4::Splat(gLo1);
+    Float4 cur=Float4::Load(src);
+    for(int i=0;i<vectors-1;++i){
+      const Float4 nxt=Float4::Load(src+4*(i+1));
+      const Float4 lo=shift1(cur,nxt);
+      dst0[i]=math::MulAdd(math::MulAdd(dst0[i],gh0,cur),gl0,lo);
+      dst1[i]=math::MulAdd(math::MulAdd(dst1[i],gh1,cur),gl1,lo);
+      cur=nxt;
+    }
+    const Float4 tail=Float4::Of(src[4*vectors],0.f,0.f,0.f);
+    const Float4 lo=shift1(cur,tail);
+    dst0[vectors-1]=math::MulAdd(math::MulAdd(dst0[vectors-1],gh0,cur),gl0,lo);
+    dst1[vectors-1]=math::MulAdd(math::MulAdd(dst1[vectors-1],gh1,cur),gl1,lo);
+  }
+  static int collectPointTaps(const Tap* src,int n,int p,Tap (&dst)[16]) noexcept {
+    int count=0;
+    for(int i=0;i<n;++i)if(src[i].point==p)dst[count++]=src[i];
+    std::sort(dst,dst+count,[](const Tap& a,const Tap& b){return a.delay<b.delay;});
+    int write=0;
+    for(int i=0;i<count;++i){
+      if(write>0&&dst[write-1].delay==dst[i].delay)dst[write-1].gain+=dst[i].gain;
+      else dst[write++]=dst[i];
+    }
+    int finalCount=0;
+    for(int i=0;i<write;++i)if(dst[i].gain!=0.f)dst[finalCount++]=dst[i];
+    return finalCount;
+  }
+  void buildTapPlans() noexcept {
+    const int maxMainDelay=lineSize-1,maxBesideDelay=besideSpan-chunk-1;
+    for(int out=0;out<outs;++out){
+      SinglePlan& sp=singlePlans[out];
+      sp.adjMainTreble=sp.adjMainCount=0;
+      sp.singleMainTreble=sp.singleMainCount=0;
+      sp.adjBesideCount=sp.singleBesideCount=0;
+      for(int p=0;p<points;++p){
+        Tap loc[16]{};
+        const int n=collectPointTaps(taps[out],tapCount[out],p,loc);
+        for(int i=0;i<n;){
+          if(i+1<n&&loc[i+1].delay==loc[i].delay+1&&loc[i+1].delay<=maxMainDelay){
+            sp.adjMain[sp.adjMainCount++]={p,loc[i+1].pointOffset,loc[i+1].delay,loc[i+1].gain,loc[i].gain};
+            i+=2;
+          }else{
+            sp.singleMain[sp.singleMainCount++]=loc[i++];
+          }
+        }
+        if(p==ribbed::kTreblePoints-1){
+          sp.adjMainTreble=sp.adjMainCount;
+          sp.singleMainTreble=sp.singleMainCount;
+        }
+        const int nb=collectPointTaps(tapsBeside[out],tapBesideCount[out],p,loc);
+        for(int i=0;i<nb;){
+          if(i+1<nb&&loc[i+1].delay==loc[i].delay+1&&loc[i+1].delay<=maxBesideDelay){
+            sp.adjBeside[sp.adjBesideCount++]={p,loc[i+1].pointOffset,loc[i+1].delay,loc[i+1].gain,loc[i].gain};
+            i+=2;
+          }else{
+            sp.singleBeside[sp.singleBesideCount++]=loc[i++];
+          }
+        }
+      }
+    }
+    const auto buildPairList=[](
+        const Tap* src0,int count0,const Tap* src1,int count1,int maxDelay,bool isMain,
+        SharedTap* shared,int& sharedTreble,int& sharedCount,
+        DualAdjTap* dualAdj,int& dualAdjTreble,int& dualAdjCount,
+        AdjTap* adj0,int& adj0Treble,int& adj0Count,
+        AdjTap* adj1,int& adj1Treble,int& adj1Count,
+        Tap* single0,int& single0Treble,int& single0Count,
+        Tap* single1,int& single1Treble,int& single1Count){
+      sharedTreble=sharedCount=0;
+      dualAdjTreble=dualAdjCount=0;
+      adj0Treble=adj0Count=0;
+      adj1Treble=adj1Count=0;
+      single0Treble=single0Count=0;
+      single1Treble=single1Count=0;
+      const auto findUnused=[](const Tap* arr,int n,const bool* used,int d)->int {
+        for(int i=0;i<n;++i)if(!used[i]&&arr[i].delay==d)return i;
+        return -1;
+      };
+      for(int p=0;p<points;++p){
+        Tap L[16]{},R[16]{};
+        const int nL=collectPointTaps(src0,count0,p,L);
+        const int nR=collectPointTaps(src1,count1,p,R);
+        bool usedL[16]{},usedR[16]{};
+        int minDelay=0;
+        for(;;){
+          int d=-1;
+          for(int i=0;i<nL;++i)if(!usedL[i]&&L[i].delay>=minDelay&&(d<0||L[i].delay<d))d=L[i].delay;
+          for(int i=0;i<nR;++i)if(!usedR[i]&&R[i].delay>=minDelay&&(d<0||R[i].delay<d))d=R[i].delay;
+          if(d<0)break;
+          const int l0=findUnused(L,nL,usedL,d),r0=findUnused(R,nR,usedR,d);
+          const int l1=(d+1<=maxDelay)?findUnused(L,nL,usedL,d+1):-1;
+          const int r1=(d+1<=maxDelay)?findUnused(R,nR,usedR,d+1):-1;
+          if(l1>=0||r1>=0){
+            const int offset=(l0>=0?L[l0].pointOffset:(r0>=0?R[r0].pointOffset:(l1>=0?L[l1].pointOffset:R[r1].pointOffset)));
+            const float gLo0=(l0>=0)?L[l0].gain:0.f,gHi0=(l1>=0)?L[l1].gain:0.f;
+            const float gLo1=(r0>=0)?R[r0].gain:0.f,gHi1=(r1>=0)?R[r1].gain:0.f;
+            const bool hasL=(l0>=0||l1>=0),hasR=(r0>=0||r1>=0);
+            if(hasL&&hasR){
+              if(l0>=0)usedL[l0]=true;
+              if(l1>=0)usedL[l1]=true;
+              if(r0>=0)usedR[r0]=true;
+              if(r1>=0)usedR[r1]=true;
+              dualAdj[dualAdjCount++]={p,offset,d+1,gHi0,gLo0,gHi1,gLo1};
+              minDelay=d+2;
+            }else if(l0>=0&&l1>=0){
+              usedL[l0]=true;usedL[l1]=true;
+              adj0[adj0Count++]={p,offset,d+1,gHi0,gLo0};
+              minDelay=d+2;
+            }else if(r0>=0&&r1>=0){
+              usedR[r0]=true;usedR[r1]=true;
+              adj1[adj1Count++]={p,offset,d+1,gHi1,gLo1};
+              minDelay=d+2;
+            }else{
+              minDelay=d+1;
+            }
+          }else if(l0>=0&&r0>=0){
+            usedL[l0]=true;usedR[r0]=true;
+            shared[sharedCount++]={p,L[l0].pointOffset,d,L[l0].gain,R[r0].gain};
+            minDelay=d+1;
+          }else{
+            minDelay=d+1;
+          }
+        }
+        for(int i=0;i<nL;++i)if(!usedL[i])single0[single0Count++]=L[i];
+        for(int i=0;i<nR;++i)if(!usedR[i])single1[single1Count++]=R[i];
+        if(isMain&&p==ribbed::kTreblePoints-1){
+          sharedTreble=sharedCount;
+          dualAdjTreble=dualAdjCount;
+          adj0Treble=adj0Count;
+          adj1Treble=adj1Count;
+          single0Treble=single0Count;
+          single1Treble=single1Count;
+        }
+      }
+    };
+    for(int m=0;m<=micCount;++m){
+      if(m==micTube)continue;
+      const int o0=m<micCount?2*m:roomOut,o1=o0+1;
+      PairPlan& pp=pairPlans[m];
+      buildPairList(taps[o0],tapCount[o0],taps[o1],tapCount[o1],maxMainDelay,true,
+                    pp.sharedMain,pp.sharedMainTreble,pp.sharedMainCount,
+                    pp.dualAdjMain,pp.dualAdjMainTreble,pp.dualAdjMainCount,
+                    pp.adjMain0,pp.adjMain0Treble,pp.adjMain0Count,
+                    pp.adjMain1,pp.adjMain1Treble,pp.adjMain1Count,
+                    pp.singleMain0,pp.singleMain0Treble,pp.singleMain0Count,
+                    pp.singleMain1,pp.singleMain1Treble,pp.singleMain1Count);
+      int b0=0,b1=0,b2=0,b3=0,b4=0,b5=0;
+      buildPairList(tapsBeside[o0],tapBesideCount[o0],tapsBeside[o1],tapBesideCount[o1],maxBesideDelay,false,
+                    pp.sharedBeside,b0,pp.sharedBesideCount,
+                    pp.dualAdjBeside,b1,pp.dualAdjBesideCount,
+                    pp.adjBeside0,b2,pp.adjBeside0Count,
+                    pp.adjBeside1,b3,pp.adjBeside1Count,
+                    pp.singleBeside0,b4,pp.singleBeside0Count,
+                    pp.singleBeside1,b5,pp.singleBeside1Count);
+    }
   }
   // Every ring has a full chunk of shadow space. A short host fragment
   // can use the same contiguous reads and register accumulators as a full
@@ -8356,38 +8566,63 @@ struct Piano::Impl {
   template<int vectors>
   KEYRA_FORCE_INLINE void accumArrivalsFixed(Radiation& path,int out,float (&lfBuf)[chunk],bool& anyLf) const noexcept {
     float* pressure=path.pressure[out];
-    const int count=tapCount[out],trebleCount=path.bassHistory?tapTrebleCount[out]:count;
-    const Tap* arrivals=taps[out];
+    const SinglePlan& sp=singlePlans[out];
     const float* lfPt=lfPointNow[out];
-    const int besideCount=tapBesideCount[out];
-    const Tap* beside=tapsBeside[out];
-    Float4 acc[vectors],lfAcc[vectors]{};
-    for(int i=0;i<vectors;++i)acc[i]=Float4::Load(pressure+4*i);
-    for(int k=0;k<trebleCount;++k){
-      const Tap& tap=arrivals[k];
-      int read=lineAt-tap.delay;
-      if(read<0)read+=lineSpan;
-      mulAddChunk(acc,path.line+tap.pointOffset+read,tap.gain);
-    }
-    for(int k=trebleCount;k<count;++k){
-      const Tap& tap=arrivals[k];
-      int read=lineAt-tap.delay;
-      if(read<0)read+=lineSpan;
-      const float g=tap.gain,lg=g*lfPt[tap.point];
-      mulAddChunk(acc,path.line+tap.pointOffset+read,g);
-      if(lg!=0.f){
-        mulAddChunk(lfAcc,path.lineStruck+(tap.pointOffset-ribbed::kTreblePoints*lineStride)+read,lg);
-        anyLf=true;
+    const int adjEnd=path.bassHistory?sp.adjMainCount:sp.adjMainTreble;
+    const int singleEnd=path.bassHistory?sp.singleMainCount:sp.singleMainTreble;
+    {
+      Float4 acc[vectors];
+      for(int i=0;i<vectors;++i)acc[i]=Float4::Load(pressure+4*i);
+      for(int k=0;k<sp.adjMainCount;++k){
+        const AdjTap& tap=sp.adjMain[k];
+        int read=lineAt-tap.delayHi;
+        if(read<0)read+=lineSpan;
+        mulAddAdjChunk(acc,path.line+tap.pointOffset+read,tap.gHi,tap.gLo);
       }
+      for(int k=0;k<sp.singleMainCount;++k){
+        const Tap& tap=sp.singleMain[k];
+        int read=lineAt-tap.delay;
+        if(read<0)read+=lineSpan;
+        mulAddChunk(acc,path.line+tap.pointOffset+read,tap.gain);
+      }
+      for(int k=0;k<sp.adjBesideCount;++k){
+        const AdjTap& tap=sp.adjBeside[k];
+        int read=besideAt-tap.delayHi;
+        if(read<0)read+=besideSpan;
+        mulAddAdjChunk(acc,path.lineBeside+tap.pointOffset+read,tap.gHi,tap.gLo);
+      }
+      for(int k=0;k<sp.singleBesideCount;++k){
+        const Tap& tap=sp.singleBeside[k];
+        int read=besideAt-tap.delay;
+        if(read<0)read+=besideSpan;
+        mulAddChunk(acc,path.lineBeside+tap.pointOffset+read,tap.gain);
+      }
+      for(int i=0;i<vectors;++i)acc[i].Store(pressure+4*i);
     }
-    for(int k=0;k<besideCount;++k){
-      const Tap& tap=beside[k];
-      int read=besideAt-tap.delay;
-      if(read<0)read+=besideSpan;
-      mulAddChunk(acc,path.lineBeside+tap.pointOffset+read,tap.gain);
+    if(path.bassHistory){
+      Float4 lfAcc[vectors]{};
+      for(int k=sp.adjMainTreble;k<adjEnd;++k){
+        const AdjTap& tap=sp.adjMain[k];
+        const float lp=lfPt[tap.point];
+        if(lp!=0.f){
+          int read=lineAt-tap.delayHi;
+          if(read<0)read+=lineSpan;
+          mulAddAdjChunk(lfAcc,path.lineStruck+(tap.pointOffset-ribbed::kTreblePoints*lineStride)+read,tap.gHi*lp,tap.gLo*lp);
+          anyLf=true;
+        }
+      }
+      for(int k=sp.singleMainTreble;k<singleEnd;++k){
+        const Tap& tap=sp.singleMain[k];
+        const float lg=tap.gain*lfPt[tap.point];
+        if(lg!=0.f){
+          int read=lineAt-tap.delay;
+          if(read<0)read+=lineSpan;
+          mulAddChunk(lfAcc,path.lineStruck+(tap.pointOffset-ribbed::kTreblePoints*lineStride)+read,lg);
+          anyLf=true;
+        }
+      }
+      if(anyLf)for(int i=0;i<vectors;++i)lfAcc[i].Store(lfBuf+4*i);
     }
-    for(int i=0;i<vectors;++i)acc[i].Store(pressure+4*i);
-    if(anyLf)for(int i=0;i<vectors;++i)lfAcc[i].Store(lfBuf+4*i);
   }
   KEYRA_FORCE_INLINE void accumArrivalsChannel(Radiation& path,int out,int frames,float (&lfBuf)[chunk],bool& anyLf) const noexcept {
     // Air buffers start zeroed. Board pressure is reused, so initialize
@@ -8412,86 +8647,194 @@ struct Piano::Impl {
       }
     }
   }
-  void addArrivalsPair(Radiation& path,int out0,int out1,int frames) noexcept {
-    float lfBuf0[chunk]{},lfBuf1[chunk]{};
-    bool anyLf0=false,anyLf1=false;
-#if (defined(__aarch64__) || defined(_M_ARM64)) && !defined(KEYRA_FORCE_SCALAR)
-    const int pairIdx=(out0==roomOut)?micCount:(out0/2);
-    if(frames==chunk&&pairSharedMainTaps[pairIdx]){
-      float* p0=path.pressure[out0],*p1=path.pressure[out1];
-      const int count=tapCount[out0],trebleCount=path.bassHistory?tapTrebleCount[out0]:count;
-      const Tap* a0=taps[out0],*a1=taps[out1];
-      const float* lfPt0=lfPointNow[out0],*lfPt1=lfPointNow[out1];
-      {
-        Float4 acc0[chunk/4],acc1[chunk/4];
-        for(int i=0;i<chunk/4;++i){
-          acc0[i]=Float4::Load(p0+4*i);
-          acc1[i]=Float4::Load(p1+4*i);
-        }
-        for(int k=0;k<count;++k){
-          const Tap& t0=a0[k];
-          const Tap& t1=a1[k];
-          int read=lineAt-t0.delay;
-          if(read<0)read+=lineSpan;
-          const float* src=path.line+t0.pointOffset+read;
-          const Float4 g0=Float4::Splat(t0.gain),g1=Float4::Splat(t1.gain);
-          for(int i=0;i<chunk/4;++i){
-            const Float4 v=Float4::Load(src+4*i);
-            acc0[i]=math::MulAdd(acc0[i],g0,v);
-            acc1[i]=math::MulAdd(acc1[i],g1,v);
-          }
-        }
-        for(int k=0;k<tapBesideCount[out0];++k){
-          const Tap& tap=tapsBeside[out0][k];
-          int read=besideAt-tap.delay;
-          if(read<0)read+=besideSpan;
-          mulAddChunk(acc0,path.lineBeside+tap.pointOffset+read,tap.gain);
-        }
-        for(int k=0;k<tapBesideCount[out1];++k){
-          const Tap& tap=tapsBeside[out1][k];
-          int read=besideAt-tap.delay;
-          if(read<0)read+=besideSpan;
-          mulAddChunk(acc1,path.lineBeside+tap.pointOffset+read,tap.gain);
-        }
-        for(int i=0;i<chunk/4;++i){
-          acc0[i].Store(p0+4*i);
-          acc1[i].Store(p1+4*i);
-        }
+  template<int vectors>
+  static KEYRA_FORCE_INLINE void runPairRing(
+      Float4 (&acc0)[vectors],Float4 (&acc1)[vectors],const float* ring,int at,int span,
+      const SharedTap* shared,int sharedCount,
+      const DualAdjTap* dualAdj,int dualAdjCount,
+      const AdjTap* adj0,int adj0Count,
+      const AdjTap* adj1,int adj1Count,
+      const Tap* single0,int single0Count,
+      const Tap* single1,int single1Count) noexcept {
+    for(int k=0;k<sharedCount;++k){
+      const SharedTap& tap=shared[k];
+      int r=at-tap.delay;
+      r=r<0?r+span:r;
+      const float* src=ring+tap.pointOffset+r;
+      const Float4 g0=Float4::Splat(tap.g0),g1=Float4::Splat(tap.g1);
+      for(int i=0;i<vectors;++i){
+        const Float4 v=Float4::Load(src+4*i);
+        acc0[i]=math::MulAdd(acc0[i],g0,v);
+        acc1[i]=math::MulAdd(acc1[i],g1,v);
       }
-      Float4 lfAcc0[chunk/4]{},lfAcc1[chunk/4]{};
-      for(int k=trebleCount;k<count;++k){
-        const Tap& t0=a0[k];
-        const Tap& t1=a1[k];
-        const float lg0=t0.gain*lfPt0[t0.point],lg1=t1.gain*lfPt1[t1.point];
+    }
+    if(dualAdjCount>0){
+      for(int k=0;k<dualAdjCount;++k){
+        const DualAdjTap& tap=dualAdj[k];
+        int r=at-tap.delayHi;
+        r=r<0?r+span:r;
+        mulAddDualAdjChunk(acc0,acc1,ring+tap.pointOffset+r,tap.gHi0,tap.gLo0,tap.gHi1,tap.gLo1);
+      }
+    }
+    if(adj0Count>0){
+      for(int k=0;k<adj0Count;++k){
+        const AdjTap& tap=adj0[k];
+        int r=at-tap.delayHi;
+        r=r<0?r+span:r;
+        mulAddAdjChunk(acc0,ring+tap.pointOffset+r,tap.gHi,tap.gLo);
+      }
+    }
+    if(adj1Count>0){
+      for(int k=0;k<adj1Count;++k){
+        const AdjTap& tap=adj1[k];
+        int r=at-tap.delayHi;
+        r=r<0?r+span:r;
+        mulAddAdjChunk(acc1,ring+tap.pointOffset+r,tap.gHi,tap.gLo);
+      }
+    }
+    if(single0Count>0){
+      for(int k=0;k<single0Count;++k){
+        const Tap& tap=single0[k];
+        int r=at-tap.delay;r=r<0?r+span:r;
+        mulAddChunk(acc0,ring+tap.pointOffset+r,tap.gain);
+      }
+    }
+    if(single1Count>0){
+      for(int k=0;k<single1Count;++k){
+        const Tap& tap=single1[k];
+        int r=at-tap.delay;r=r<0?r+span:r;
+        mulAddChunk(acc1,ring+tap.pointOffset+r,tap.gain);
+      }
+    }
+  }
+  template<int vectors>
+  void addArrivalsPairFixed(Radiation& path,int pairIdx,int out0,int out1,
+                            float (&lfBuf0)[chunk],bool& anyLf0,
+                            float (&lfBuf1)[chunk],bool& anyLf1) const noexcept {
+    const PairPlan& pp=pairPlans[pairIdx];
+    float* p0=path.pressure[out0],*p1=path.pressure[out1];
+    {
+      Float4 acc0[vectors],acc1[vectors];
+      for(int i=0;i<vectors;++i){
+        acc0[i]=Float4::Load(p0+4*i);
+        acc1[i]=Float4::Load(p1+4*i);
+      }
+      runPairRing(acc0,acc1,path.line,lineAt,lineSpan,
+                  pp.sharedMain,pp.sharedMainCount,
+                  pp.dualAdjMain,pp.dualAdjMainCount,
+                  pp.adjMain0,pp.adjMain0Count,
+                  pp.adjMain1,pp.adjMain1Count,
+                  pp.singleMain0,pp.singleMain0Count,
+                  pp.singleMain1,pp.singleMain1Count);
+      runPairRing(acc0,acc1,path.lineBeside,besideAt,besideSpan,
+                  pp.sharedBeside,pp.sharedBesideCount,
+                  pp.dualAdjBeside,pp.dualAdjBesideCount,
+                  pp.adjBeside0,pp.adjBeside0Count,
+                  pp.adjBeside1,pp.adjBeside1Count,
+                  pp.singleBeside0,pp.singleBeside0Count,
+                  pp.singleBeside1,pp.singleBeside1Count);
+      for(int i=0;i<vectors;++i){
+        acc0[i].Store(p0+4*i);
+        acc1[i].Store(p1+4*i);
+      }
+    }
+    if(path.bassHistory){
+      const float* lfPt0=lfPointNow[out0],*lfPt1=lfPointNow[out1];
+      Float4 lfAcc0[vectors]{},lfAcc1[vectors]{};
+      for(int k=pp.sharedMainTreble;k<pp.sharedMainCount;++k){
+        const SharedTap& tap=pp.sharedMain[k];
+        const float lg0=tap.g0*lfPt0[tap.point],lg1=tap.g1*lfPt1[tap.point];
         if(lg0!=0.f||lg1!=0.f){
-          int read=lineAt-t0.delay;
-          if(read<0)read+=lineSpan;
-          const float* src=path.lineStruck+(t0.pointOffset-ribbed::kTreblePoints*lineStride)+read;
+          int read=lineAt-tap.delay;if(read<0)read+=lineSpan;
+          const float* src=path.lineStruck+(tap.pointOffset-ribbed::kTreblePoints*lineStride)+read;
           if(lg0!=0.f&&lg1!=0.f){
             const Float4 g0=Float4::Splat(lg0),g1=Float4::Splat(lg1);
-            for(int i=0;i<chunk/4;++i){
+            for(int i=0;i<vectors;++i){
               const Float4 v=Float4::Load(src+4*i);
               lfAcc0[i]=math::MulAdd(lfAcc0[i],g0,v);
               lfAcc1[i]=math::MulAdd(lfAcc1[i],g1,v);
             }
             anyLf0=true;anyLf1=true;
-          }else if(lg0!=0.f){
-            mulAddChunk(lfAcc0,src,lg0);
-            anyLf0=true;
+          }else if(lg0!=0.f){mulAddChunk(lfAcc0,src,lg0);anyLf0=true;}
+          else{mulAddChunk(lfAcc1,src,lg1);anyLf1=true;}
+        }
+      }
+      for(int k=pp.dualAdjMainTreble;k<pp.dualAdjMainCount;++k){
+        const DualAdjTap& tap=pp.dualAdjMain[k];
+        const float lp0=lfPt0[tap.point],lp1=lfPt1[tap.point];
+        if(lp0!=0.f||lp1!=0.f){
+          int read=lineAt-tap.delayHi;if(read<0)read+=lineSpan;
+          const float* src=path.lineStruck+(tap.pointOffset-ribbed::kTreblePoints*lineStride)+read;
+          if(lp0!=0.f&&lp1!=0.f){
+            mulAddDualAdjChunk(lfAcc0,lfAcc1,src,tap.gHi0*lp0,tap.gLo0*lp0,tap.gHi1*lp1,tap.gLo1*lp1);
+            anyLf0=true;anyLf1=true;
+          }else if(lp0!=0.f){
+            mulAddAdjChunk(lfAcc0,src,tap.gHi0*lp0,tap.gLo0*lp0);anyLf0=true;
           }else{
-            mulAddChunk(lfAcc1,src,lg1);
-            anyLf1=true;
+            mulAddAdjChunk(lfAcc1,src,tap.gHi1*lp1,tap.gLo1*lp1);anyLf1=true;
           }
         }
       }
-      if(anyLf0)for(int i=0;i<chunk/4;++i)lfAcc0[i].Store(lfBuf0+4*i);
-      if(anyLf1)for(int i=0;i<chunk/4;++i)lfAcc1[i].Store(lfBuf1+4*i);
-    }else
-#endif
-    {
-      accumArrivalsChannel(path,out0,frames,lfBuf0,anyLf0);
-      accumArrivalsChannel(path,out1,frames,lfBuf1,anyLf1);
+      for(int k=pp.adjMain0Treble;k<pp.adjMain0Count;++k){
+        const AdjTap& tap=pp.adjMain0[k];
+        const float lp0=lfPt0[tap.point];
+        if(lp0!=0.f){
+          int read=lineAt-tap.delayHi;if(read<0)read+=lineSpan;
+          mulAddAdjChunk(lfAcc0,path.lineStruck+(tap.pointOffset-ribbed::kTreblePoints*lineStride)+read,tap.gHi*lp0,tap.gLo*lp0);
+          anyLf0=true;
+        }
+      }
+      for(int k=pp.adjMain1Treble;k<pp.adjMain1Count;++k){
+        const AdjTap& tap=pp.adjMain1[k];
+        const float lp1=lfPt1[tap.point];
+        if(lp1!=0.f){
+          int read=lineAt-tap.delayHi;if(read<0)read+=lineSpan;
+          mulAddAdjChunk(lfAcc1,path.lineStruck+(tap.pointOffset-ribbed::kTreblePoints*lineStride)+read,tap.gHi*lp1,tap.gLo*lp1);
+          anyLf1=true;
+        }
+      }
+      for(int k=pp.singleMain0Treble;k<pp.singleMain0Count;++k){
+        const Tap& tap=pp.singleMain0[k];
+        const float lg0=tap.gain*lfPt0[tap.point];
+        if(lg0!=0.f){
+          int read=lineAt-tap.delay;if(read<0)read+=lineSpan;
+          mulAddChunk(lfAcc0,path.lineStruck+(tap.pointOffset-ribbed::kTreblePoints*lineStride)+read,lg0);
+          anyLf0=true;
+        }
+      }
+      for(int k=pp.singleMain1Treble;k<pp.singleMain1Count;++k){
+        const Tap& tap=pp.singleMain1[k];
+        const float lg1=tap.gain*lfPt1[tap.point];
+        if(lg1!=0.f){
+          int read=lineAt-tap.delay;if(read<0)read+=lineSpan;
+          mulAddChunk(lfAcc1,path.lineStruck+(tap.pointOffset-ribbed::kTreblePoints*lineStride)+read,lg1);
+          anyLf1=true;
+        }
+      }
+      if(anyLf0)for(int i=0;i<vectors;++i)lfAcc0[i].Store(lfBuf0+4*i);
+      if(anyLf1)for(int i=0;i<vectors;++i)lfAcc1[i].Store(lfBuf1+4*i);
     }
+  }
+  KEYRA_NOINLINE void addArrivalsPairSmall(Radiation& path,int pairIdx,int out0,int out1,
+                                            float (&lfBuf0)[chunk],bool& anyLf0,
+                                            float (&lfBuf1)[chunk],bool& anyLf1) const noexcept {
+    addArrivalsPairFixed<chunk/8>(path,pairIdx,out0,out1,lfBuf0,anyLf0,lfBuf1,anyLf1);
+  }
+  void addArrivalsPair(Radiation& path,int out0,int out1,int frames) noexcept {
+    float lfBuf0[chunk],lfBuf1[chunk];
+    bool anyLf0=false,anyLf1=false;
+#if (defined(__aarch64__) || defined(_M_ARM64)) && !defined(KEYRA_FORCE_SCALAR)
+    const int pairIdx=(out0==roomOut)?micCount:(out0/2);
+    if(frames<chunk){
+      std::fill_n(path.pressure[out0]+frames,chunk-frames,0.f);
+      std::fill_n(path.pressure[out1]+frames,chunk-frames,0.f);
+    }
+    if(frames<=chunk/2)addArrivalsPairSmall(path,pairIdx,out0,out1,lfBuf0,anyLf0,lfBuf1,anyLf1);
+    else addArrivalsPairFixed<chunk/4>(path,pairIdx,out0,out1,lfBuf0,anyLf0,lfBuf1,anyLf1);
+#else
+    accumArrivalsChannel(path,out0,frames,lfBuf0,anyLf0);
+    accumArrivalsChannel(path,out1,frames,lfBuf1,anyLf1);
+#endif
     BiquadState& h0=path.lfHp[out0],&l0=path.lfLp[out0];
     BiquadState& h1=path.lfHp[out1],&l1=path.lfLp[out1];
     bool hasLf=(h0.z1!=0||h0.z2!=0||l0.z1!=0||l0.z2!=0||
@@ -8499,6 +8842,8 @@ struct Piano::Impl {
     if(!hasLf&&anyLf0)for(int s=0;s<frames;++s)if(lfBuf0[s]!=0.f){hasLf=true;break;}
     if(!hasLf&&anyLf1)for(int s=0;s<frames;++s)if(lfBuf1[s]!=0.f){hasLf=true;break;}
     if(hasLf){
+      if(!anyLf0)std::fill_n(lfBuf0,frames,0.f);
+      if(!anyLf1)std::fill_n(lfBuf1,frames,0.f);
       const BiquadCoeffsTwo hpC(lfHpCoeffs),lpC(lfLpCoeffs);
       BiquadStateTwo sHp=BiquadStateTwo::pack(h0,h1);
       BiquadStateTwo sLp=BiquadStateTwo::pack(l0,l1);
@@ -8934,6 +9279,10 @@ struct Piano::Impl {
         loud=std::max(loud,std::max(fastAbsf(left[s]),fastAbsf(right[s])));}
       return stemExceeded;
   }
+  // Cold tap-plan storage kept at the end of Impl so hot scalar and radiation
+  // field offsets stay compact and unchanged.
+  SinglePlan singlePlans[outs]{};
+  PairPlan pairPlans[micCount+1]{};
 };
 
 // The scale's two ends, C1 cosine-ramped so KeyraLevels's evenScale tracks them
