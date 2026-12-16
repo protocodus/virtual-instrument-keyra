@@ -2068,7 +2068,7 @@ struct Piano::Impl {
   Float4 harpLoopLpA[2]{},harpLoopLpB[2]{},harpLoopLpC[2]{};
   float harpGainSlew=0.f,harpDrive=0.f,harpSympMix=0.f;
   double harpLossOpen=0.,harpLossDamp=0.;
-  Biquad harpInHp,harpInLp;
+  filters::BiquadCascade2 harpIn;
   float bassInertia[keyCount]{};
   // Key motion is independent of the damper and the optional action audio.
   // Only the newest contact can start this return.
@@ -2555,8 +2555,8 @@ struct Piano::Impl {
   bool frameRings=false;              // through this chunk: decided at its boundary, or by a blow in it
   Biquad frameTravel[points];    // the blow to the string ends' travel at each keyboard place, metres
   filters::BiquadCascade2 frameKnock[points];  // the blow's lean on the capo bar to the edge's places, above knockHertz
-  Biquad trebleWoodHp,trebleWoodLp; // 65-320 Hz grand treble capo-to-soundboard wood impulse
-  Biquad capoWoodHp,capoWoodLp; // 280-900 Hz top-octave woody case/capo body
+  filters::BiquadCascade2 trebleWood; // 65-320 Hz grand treble capo-to-soundboard wood impulse
+  filters::BiquadCascade2 capoWood; // 280-900 Hz top-octave woody case/capo body
 
   // The ideal string's pitch against the key's in equal temperament: the
   // string's stiffness raises its first partial, which is the one tuned.
@@ -5486,7 +5486,7 @@ struct Piano::Impl {
     mainWooshRng=math::Random(0x13579bdfu);
     math::MemSet(harpRing,0,sizeof(harpRing));
     harpAt=0;harpActive=false;harpQuiet=0;harpHeard=harpWild=false;harpLpState[0]=harpLpState[1]=Float4::Splat(0.f);
-    harpInHp.z1=harpInHp.z2=harpInLp.z1=harpInLp.z2=0.;
+    harpIn.Clear();
     harpGainNow[0]=harpGainNow[1]=harpGainTarget[0]=harpGainTarget[1]=Float4::Splat(0.f);harpSympMix=0.f;
     std::fill_n(returns,keyCount,KeyReturn{});
     for(float& x:knocks)x=0;
@@ -5506,8 +5506,8 @@ struct Piano::Impl {
     frameRings=false;for(auto& f:frameTravel)f.z1=f.z2=0;
     for(double& x:frameAt)x=0;
     for(auto& place:frameKnock)place.Clear();
-    trebleWoodHp.z1=trebleWoodHp.z2=trebleWoodLp.z1=trebleWoodLp.z2=0.;
-    capoWoodHp.z1=capoWoodHp.z2=capoWoodLp.z1=capoWoodLp.z2=0.;
+    trebleWood.Clear();
+    capoWood.Clear();
     for(int i=0;i<keyCount;++i){bankAwake[i]=false;bankEnergy[i]=0;}
     lifts=0;
     // Silence takes the microphones' mix at once.
@@ -5684,8 +5684,8 @@ struct Piano::Impl {
     frameRings=false;for(const auto& f:frameTravel)frameRings=frameRings||fastAbs(f.z1)+fastAbs(f.z2)>still;
     for(const auto& place:frameKnock)
       frameRings=frameRings||fastAbs(place.z1[0])+fastAbs(place.z1[1])+fastAbs(place.z2[0])+fastAbs(place.z2[1])>still;
-    frameRings=frameRings||fastAbs(trebleWoodHp.z1)+fastAbs(trebleWoodHp.z2)+fastAbs(trebleWoodLp.z1)+fastAbs(trebleWoodLp.z2)>still;
-    frameRings=frameRings||fastAbs(capoWoodHp.z1)+fastAbs(capoWoodHp.z2)+fastAbs(capoWoodLp.z1)+fastAbs(capoWoodLp.z2)>still;
+    frameRings=frameRings||fastAbs(trebleWood.z1[0])+fastAbs(trebleWood.z1[1])+fastAbs(trebleWood.z2[0])+fastAbs(trebleWood.z2[1])>still;
+    frameRings=frameRings||fastAbs(capoWood.z1[0])+fastAbs(capoWood.z1[1])+fastAbs(capoWood.z2[0])+fastAbs(capoWood.z2[1])>still;
     for(float& x:agraffeLp){if(fastAbsf(x)<still)x=0;frameRings=frameRings||x!=0;sounding=sounding||x!=0;}
     for(auto& sv:shankPool){
       if(!sv.active)continue;
@@ -5778,8 +5778,8 @@ struct Piano::Impl {
       if(fastAbs(mainWooshBp.z1)<still)mainWooshBp.z1=0.;if(fastAbs(mainWooshBp.z2)<still)mainWooshBp.z2=0.;
       aimHarp(false);
       if(harpActive){
-        if(fastAbs(harpInHp.z1)<harpStill)harpInHp.z1=0.;if(fastAbs(harpInHp.z2)<harpStill)harpInHp.z2=0.;
-        if(fastAbs(harpInLp.z1)<harpStill)harpInLp.z1=0.;if(fastAbs(harpInLp.z2)<harpStill)harpInLp.z2=0.;
+        harpIn.z1=math::FlushTiny(harpIn.z1,static_cast<double>(harpStill));
+        harpIn.z2=math::FlushTiny(harpIn.z2,static_cast<double>(harpStill));
         harpLpState[0]=math::FlushTiny(harpLpState[0]);
         harpLpState[1]=math::FlushTiny(harpLpState[1]);
         // A mix on its way to nothing stops there, not among the denormals.
@@ -5793,7 +5793,7 @@ struct Piano::Impl {
         // than the longest line holds: no sample still in a ring can be heard.
         if(harpQuiet>harpRingSize){
           math::MemSet(harpRing,0,sizeof(harpRing));harpLpState[0]=harpLpState[1]=Float4::Splat(0.f);
-          harpInHp.z1=harpInHp.z2=harpInLp.z1=harpInLp.z2=0.;harpSympMix=0.f;harpQuiet=0;harpActive=false;
+          harpIn.Clear();harpSympMix=0.f;harpQuiet=0;harpActive=false;
         }
       }
       sounding=sounding||harpActive||wooshEnv>0.f||wooshTarget>0.f||mainWooshEnv>0.f||mainWooshTarget>0.f||fastAbsf(pedal-pedalSmooth)>1e-5f;
@@ -5830,7 +5830,7 @@ struct Piano::Impl {
       extDcX[0]=extDcX[1]=extDcY[0]=extDcY[1]=0.;
       mainWooshEnv=mainWooshTarget=mainWooshChord=0.f;mainWooshBp.z1=mainWooshBp.z2=0.;
       math::MemSet(harpRing,0,sizeof(harpRing));harpAt=0;harpActive=false;harpQuiet=0;harpHeard=harpWild=false;harpLpState[0]=harpLpState[1]=Float4::Splat(0.f);
-      harpInHp.z1=harpInHp.z2=harpInLp.z1=harpInLp.z2=0.;
+      harpIn.Clear();
       std::fill_n(returns,keyCount,KeyReturn{});
       rest();}
   }
@@ -6173,12 +6173,12 @@ struct Piano::Impl {
         // plus 280-900 Hz top-octave woody case/bridge body into p=0..1, the same
         // for the mix and for each direct stem.
         constexpr float trebleWoodGain=36.0f,capoWoodGain=350.0f;
+        trebleWood.ProcessBlock(trebleWoodIn,trebleWoodIn,static_cast<std::size_t>(frames));
+        capoWood.ProcessBlock(capoWoodIn,capoWoodIn,static_cast<std::size_t>(frames));
         float mainWf[chunk],mainCwf[chunk];
         for(int s=0;s<frames;++s){
-          const double w=runBiquad(trebleWoodLp,runBiquad(trebleWoodHp,trebleWoodIn[s]));
-          const double cw=runBiquad(capoWoodLp,runBiquad(capoWoodHp,capoWoodIn[s]));
-          mainWf[s]=trebleWoodGain*static_cast<float>(w);
-          mainCwf[s]=capoWoodGain*static_cast<float>(cw);
+          mainWf[s]=trebleWoodGain*static_cast<float>(trebleWoodIn[s]);
+          mainCwf[s]=capoWoodGain*static_cast<float>(capoWoodIn[s]);
         }
         for(int j=0;j<stemCount;++j){
           const int mic=activeStems[j];
@@ -6195,7 +6195,7 @@ struct Piano::Impl {
           struck[1][s]+=.45f*mainCwf[s];
         }
       }}
-    else{for(auto& place:frameKnock)place.Clear();trebleWoodHp.z1=trebleWoodHp.z2=trebleWoodLp.z1=trebleWoodLp.z2=0.;capoWoodHp.z1=capoWoodHp.z2=capoWoodLp.z1=capoWoodLp.z2=0.;}
+    else{for(auto& place:frameKnock)place.Clear();trebleWood.Clear();capoWood.Clear();}
     // What the case gives the room of the knock.
     alignas(32) float cased[chunk]{};
     if(rimmed)for(int p=0;p<points;++p)for(int s=0;s<frames;++s)cased[s]+=caseSound*rim[p][s];
@@ -6977,11 +6977,16 @@ struct Piano::Impl {
         const Float4 gTgt0=harpGainTarget[0],gTgt1=harpGainTarget[1];
         const int d0=harpDelay[0],d1=harpDelay[1],d2=harpDelay[2],d3=harpDelay[3];
         const int d4=harpDelay[4],d5=harpDelay[5],d6=harpDelay[6],d7=harpDelay[7];
+        double harpInBuf[chunk];
         for(int s=harpStart;s<frames;++s){
           double sumB=0.;
           for(int p=0;p<points;++p)sumB+=static_cast<double>(bridged[p][s]);
+          harpInBuf[s-harpStart]=sumB;
+        }
+        harpIn.ProcessBlock(harpInBuf,harpInBuf,static_cast<std::size_t>(frames-harpStart));
+        for(int s=harpStart;s<frames;++s){
           sMix+=harpGainSlew*(sympTgt-sMix);
-          const float inH=harpDrive*sMix*static_cast<float>(runBiquad(harpInLp,runBiquad(harpInHp,sumB)));
+          const float inH=harpDrive*sMix*static_cast<float>(harpInBuf[s-harpStart]);
           gNow0=math::MulAdd(gNow0,slew4,gTgt0-gNow0);
           gNow1=math::MulAdd(gNow1,slew4,gTgt1-gNow1);
           const int pos=harpAt+s,wIdx=pos&harpRingMask;
@@ -8553,12 +8558,21 @@ struct Piano::Impl {
     bool hasLf=(lHp.z1!=0||lHp.z2!=0||lLp.z1!=0||lLp.z2!=0);
     if(!hasLf&&anyLf)for(int s=0;s<frames;++s)if(lfBuf[s]!=0.f){hasLf=true;break;}
     if(hasLf){
-      const BiquadCoeffs hpC=lfHpCoeffs,lpC=lfLpCoeffs;
+      double lfIn[chunk];
+      for(int s=0;s<frames;++s)lfIn[s]=static_cast<double>(lfBuf[s]);
+      filters::BiquadCascade2 lfStage;
+      lfStage.b0=Double2::Of(lfHpCoeffs.b0,lfLpCoeffs.b0);
+      lfStage.b1=Double2::Of(lfHpCoeffs.b1,lfLpCoeffs.b1);
+      lfStage.b2=Double2::Of(lfHpCoeffs.b2,lfLpCoeffs.b2);
+      lfStage.a1=Double2::Of(lfHpCoeffs.a1,lfLpCoeffs.a1);
+      lfStage.a2=Double2::Of(lfHpCoeffs.a2,lfLpCoeffs.a2);
+      lfStage.z1=Double2::Of(lHp.z1,lLp.z1);
+      lfStage.z2=Double2::Of(lHp.z2,lLp.z2);
+      lfStage.ProcessBlock(lfIn,lfIn,static_cast<std::size_t>(frames));
+      lHp.z1=lfStage.z1[0];lHp.z2=lfStage.z2[0];
+      lLp.z1=lfStage.z1[1];lLp.z2=lfStage.z2[1];
       float* pressure=path.pressure[out];
-      for(int s=0;s<frames;++s){
-        const float lf=static_cast<float>(runBiquad(lpC,lLp,runBiquad(hpC,lHp,lfBuf[s])));
-        pressure[s]+=lf;
-      }
+      for(int s=0;s<frames;++s)pressure[s]+=static_cast<float>(lfIn[s]);
     }
   }
   template<int vectors>
@@ -9314,10 +9328,10 @@ void Piano::prepare(double sampleRate){
   {const Biquad hp0=filters::Design(Shape::HighPass,knockHertz,.5412,0.,p.sampleRate);
     const Biquad hp1=filters::Design(Shape::HighPass,knockHertz,1.3066,0.,p.sampleRate);
     for(auto& place:p.frameKnock){place.Set(0,hp0);place.Set(1,hp1);}}
-  p.trebleWoodHp=filters::Design(Shape::HighPass,65.,.7071067811865476,0.,p.sampleRate);
-  p.trebleWoodLp=filters::Design(Shape::LowPass,320.,.7071067811865476,0.,p.sampleRate);
-  p.capoWoodHp=filters::Design(Shape::HighPass,280.,.7071067811865476,0.,p.sampleRate);
-  p.capoWoodLp=filters::Design(Shape::LowPass,900.,.7071067811865476,0.,p.sampleRate);
+  p.trebleWood.Set(0,filters::Design(Shape::HighPass,65.,.7071067811865476,0.,p.sampleRate));
+  p.trebleWood.Set(1,filters::Design(Shape::LowPass,320.,.7071067811865476,0.,p.sampleRate));
+  p.capoWood.Set(0,filters::Design(Shape::HighPass,280.,.7071067811865476,0.,p.sampleRate));
+  p.capoWood.Set(1,filters::Design(Shape::LowPass,900.,.7071067811865476,0.,p.sampleRate));
   p.sympTiltG=static_cast<float>(1.-math::Exp(-2*pi*450./p.sampleRate));
   p.sympHaloMaxTail=static_cast<int>(math::Lround(.030*p.sampleRate));
   for(int pt=0;pt<points;++pt){
@@ -9361,8 +9375,8 @@ void Piano::prepare(double sampleRate){
     p.harpLoopLpB[k>>2].v[k&3]=static_cast<float>(pole);
     p.harpLoopLpC[k>>2].v[k&3]=static_cast<float>((1.-pole)*f/pole);
   }
-  p.harpInHp=filters::Design(Shape::HighPass,165.,.7071067811865476,0.,p.sampleRate);
-  p.harpInLp=filters::Design(Shape::LowPass,std::min(5000.,.45*p.sampleRate),.7071067811865476,0.,p.sampleRate);
+  p.harpIn.Set(0,filters::Design(Shape::HighPass,165.,.7071067811865476,0.,p.sampleRate));
+  p.harpIn.Set(1,filters::Design(Shape::LowPass,std::min(5000.,.45*p.sampleRate),.7071067811865476,0.,p.sampleRate));
   p.harpGainSlew=static_cast<float>(1.-math::Exp(-1./(.008*p.sampleRate)));
   p.harpLossOpen=6.90775527898/4.8;
   p.harpLossDamp=6.90775527898/.015;
