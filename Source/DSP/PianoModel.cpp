@@ -14,9 +14,11 @@
 #include "ProtocodusDSP/Math/FastMath.h"
 #include "ProtocodusDSP/Math/Random.h"
 #include "ProtocodusDSP/Math/RandomBits.h"
+#include "ProtocodusDSP/Math/SignBalance.h"
 #include "ProtocodusDSP/Modal/SympatheticBank.h"
 #include "ProtocodusDSP/Physics/HertzContact.h"
 #include "ProtocodusDSP/Reverbs/ConcertHall.h"
+#include "ProtocodusDSP/Reverbs/ParaunitaryScatter.h"
 #include "ProtocodusDSP/Microphones/Microphone.h"
 #include "ProtocodusDSP/Spatial/RoomGeometry.h"
 #include <algorithm>
@@ -63,6 +65,7 @@ namespace filters=protocodus::dsp::filters;
 namespace control=protocodus::dsp::control;
 namespace modal=protocodus::dsp::modal;
 namespace physics=protocodus::dsp::physics;
+namespace reverbs=protocodus::dsp::reverbs;
 namespace spatial=protocodus::dsp::spatial;
 using math::Float4;
 using math::Double2;
@@ -2042,8 +2045,9 @@ struct Piano::Impl {
   float mainWooshEnv=0,mainWooshTarget=0,mainWooshChord=0.f,mainSwishGain=0;
   Biquad mainWooshBp;
   math::Random mainWooshRng{0x13579bdfu};
-  // Pedal-gated 8-line unitary Walsh-Hadamard open-harp cloud (~180 Hz - 4.2 kHz).
+  // Pedal-gated 8-line paraunitary-scattered open-harp cloud (~180 Hz - 4.2 kHz).
   static constexpr int harpLines=8,harpRingSize=8192,harpRingMask=harpRingSize-1;
+  static constexpr std::size_t harpScatterStages=2,harpScatterCap=4096;
   // Actual prime lengths at the voicing rate. A new search for primes at
   // each rate moves narrow peaks across the partials under sustain.
   static constexpr int harpFrames48k[harpLines]{257,379,547,757,1013,1361,1697,2011};
@@ -2065,7 +2069,13 @@ struct Piano::Impl {
   Float4 harpLoopLpA[2]{},harpLoopLpB[2]{},harpLoopLpC[2]{};
   float harpGainSlew=0.f,harpDrive=0.f,harpSympMix=0.f;
   double harpLossOpen=0.,harpLossDamp=0.;
+  double harpScatterMeanDelay=0.;
   filters::BiquadCascade2 harpIn;
+  reverbs::ParaunitaryScatter<harpLines,harpScatterStages> harpScatter;
+  static_assert(alignof(reverbs::ParaunitaryScatter<harpLines,harpScatterStages>)<=8,
+                "ParaunitaryScatter must not require >8-byte alignment (phdsp64)");
+  float harpScatterStorage[harpScatterCap]{};
+  Float4 harpOutSign[2]{Float4::Splat(.70710678f),Float4::Splat(.70710678f)};
   float bassInertia[keyCount]{};
   // Key motion is independent of the damper and the optional action audio.
   // Only the newest contact can start this return.
@@ -5482,6 +5492,7 @@ struct Piano::Impl {
     mainWooshBp.z1=mainWooshBp.z2=0.;
     mainWooshRng=math::Random(0x13579bdfu);
     math::MemSet(harpRing,0,sizeof(harpRing));
+    harpScatter.Reset();
     harpAt=0;harpActive=false;harpQuiet=0;harpHeard=harpWild=false;harpLpState[0]=harpLpState[1]=Float4::Splat(0.f);
     harpIn.Clear();
     harpGainNow[0]=harpGainNow[1]=harpGainTarget[0]=harpGainTarget[1]=Float4::Splat(0.f);harpSympMix=0.f;
@@ -5565,7 +5576,7 @@ struct Piano::Impl {
     // be heard as a step, each line giving up a whole pass at once.
     const double d=harpDamper(),loss=mix(harpLossOpen,harpLossDamp,d);
     for(int k=0;k<harpLines;++k){
-      harpGainTarget[k>>2].v[k&3]=static_cast<float>(math::Exp(-loss*harpDelay[k]/sampleRate));
+      harpGainTarget[k>>2].v[k&3]=static_cast<float>(math::Exp(-loss*(harpDelay[k]+harpScatterMeanDelay)/sampleRate));
       if(snap)harpGainNow[k>>2].v[k&3]=harpGainTarget[k>>2].v[k&3];
     }
   }
@@ -5789,7 +5800,7 @@ struct Piano::Impl {
         // Asleep once nothing above harpStill has entered a line for longer
         // than the longest line holds: no sample still in a ring can be heard.
         if(harpQuiet>harpRingSize){
-          math::MemSet(harpRing,0,sizeof(harpRing));harpLpState[0]=harpLpState[1]=Float4::Splat(0.f);
+          math::MemSet(harpRing,0,sizeof(harpRing));harpScatter.Reset();harpLpState[0]=harpLpState[1]=Float4::Splat(0.f);
           harpIn.Clear();harpSympMix=0.f;harpQuiet=0;harpActive=false;
         }
       }
@@ -5826,7 +5837,7 @@ struct Piano::Impl {
       airAt=0;airTail=0;pureMechAirTail=0;airActive=false;pureMechAirActive=false;
       extDcX[0]=extDcX[1]=extDcY[0]=extDcY[1]=0.;
       mainWooshEnv=mainWooshTarget=mainWooshChord=0.f;mainWooshBp.z1=mainWooshBp.z2=0.;
-      math::MemSet(harpRing,0,sizeof(harpRing));harpAt=0;harpActive=false;harpQuiet=0;harpHeard=harpWild=false;harpLpState[0]=harpLpState[1]=Float4::Splat(0.f);
+      math::MemSet(harpRing,0,sizeof(harpRing));harpScatter.Reset();harpAt=0;harpActive=false;harpQuiet=0;harpHeard=harpWild=false;harpLpState[0]=harpLpState[1]=Float4::Splat(0.f);
       harpIn.Clear();
       std::fill_n(returns,keyCount,KeyReturn{});
       rest();}
@@ -7000,14 +7011,17 @@ struct Piano::Impl {
           lpS0=math::MulAdd(low0,harpLoopLpC[0],del0);
           lpS1=math::MulAdd(low1,harpLoopLpC[1],del1);
           const Float4 damped0=low0*gNow0,damped1=low1*gNow1;
-          Float4 h0=damped0,h1=damped1;
-          math::Hadamard8(h0,h1);
+          float scatterVec[harpLines];
+          damped0.Store(scatterVec);
+          damped1.Store(scatterVec+4);
+          harpScatter.Process(scatterVec,scatterVec);
+          const Float4 h0=Float4::Load(scatterVec),h1=Float4::Load(scatterVec+4);
           const Float4 in8=Float4::Splat(.35355339f*inH);
           const Float4 wr0=math::FlushTiny(h0+in8);
           const Float4 wr1=math::FlushTiny(h1+in8);
           for(int k=0;k<4;++k){harpRing[k][wIdx]=wr0[k];harpRing[k+4][wIdx]=wr1[k];}
           wrote=math::Max(wrote,math::Max(math::Abs(wr0),math::Abs(wr1)));
-          const Float4 out0=damped0*Float4::Splat(.70710678f),out1=damped1*Float4::Splat(.70710678f);
+          const Float4 out0=damped0*harpOutSign[0],out1=damped1*harpOutSign[1];
           answered[1][s]+=out0[0];answered[3][s]+=out0[1];answered[5][s]+=out0[2];answered[7][s]+=out0[3];
           answered[9][s]+=out1[0];answered[11][s]+=out1[1];answered[13][s]+=out1[2];answered[15][s]+=out1[3];
           if(runHalo){
@@ -9378,6 +9392,89 @@ void Piano::prepare(double sampleRate){
   p.harpLossOpen=6.90775527898/4.8;
   p.harpLossDamp=6.90775527898/.015;
   p.harpDrive=.24f;
+  {
+    int scatterDelays[Impl::harpLines]{};
+    reverbs::ParaunitaryScatter<Impl::harpLines,Impl::harpScatterStages>::ColorlessDelays(
+      p.sampleRate,Impl::harpScatterStages,scatterDelays);
+    float scatterAngles[Impl::harpScatterStages*(Impl::harpLines/2)]{};
+    reverbs::ParaunitaryScatter<Impl::harpLines,Impl::harpScatterStages>::DefaultAngles(
+      Impl::harpScatterStages,scatterAngles);
+    const std::size_t reqScatter=
+      reverbs::ParaunitaryScatter<Impl::harpLines,Impl::harpScatterStages>::RequiredSamples(
+        scatterDelays,Impl::harpScatterStages);
+    assert(reqScatter<=Impl::harpScatterCap);
+    if(reqScatter<=Impl::harpScatterCap){
+      p.harpScatter.Prepare(p.harpScatterStorage,Impl::harpScatterCap,
+                            scatterDelays,scatterAngles,Impl::harpScatterStages);
+    }
+    p.harpScatter.Clear();
+    double scatterSum=0.;
+    for(int c=0;c<Impl::harpLines;++c)scatterSum+=static_cast<double>(scatterDelays[c]);
+    p.harpScatterMeanDelay=scatterSum/static_cast<double>(Impl::harpLines);
+
+    // Setup-time polarity balancing ONLY for the 8 sympathetic harpRing output taps
+    // (never applied to physical soundboard modes), evaluated at the canonical
+    // 48 kHz reference voicing so every sample rate keeps identical tap polarities.
+    constexpr int dims=4096;
+    std::unique_ptr<float[]> tapRows(new float[static_cast<std::size_t>(Impl::harpLines)*dims]{});
+    std::unique_ptr<float[]> sumScratch(new float[static_cast<std::size_t>(dims)]{});
+    int refScatterDelays[Impl::harpLines]{};
+    reverbs::ParaunitaryScatter<Impl::harpLines,Impl::harpScatterStages>::ColorlessDelays(
+      48000.,Impl::harpScatterStages,refScatterDelays);
+    float refScatterStorage[Impl::harpScatterCap]{};
+    reverbs::ParaunitaryScatter<Impl::harpLines,Impl::harpScatterStages> refScatter;
+    refScatter.Prepare(refScatterStorage,Impl::harpScatterCap,
+                       refScatterDelays,scatterAngles,Impl::harpScatterStages);
+    refScatter.Clear();
+    double refScatterSum=0.;
+    for(int c=0;c<Impl::harpLines;++c)refScatterSum+=static_cast<double>(refScatterDelays[c]);
+    const double refScatterMean=refScatterSum/static_cast<double>(Impl::harpLines);
+    math::MemSet(p.harpRing,0,sizeof(p.harpRing));
+    Float4 lpS0=Float4::Splat(0.f),lpS1=Float4::Splat(0.f),g0,g1;
+    const Float4 refLpA=Float4::Splat(static_cast<float>(1.-pole48));
+    const Float4 refLpB=Float4::Splat(static_cast<float>(pole48));
+    for(int k=0;k<Impl::harpLines;++k){
+      const float g=static_cast<float>(math::Exp(-p.harpLossOpen*(Impl::harpFrames48k[k]+refScatterMean)/48000.));
+      if(k<4)g0.v[k]=g;else g1.v[k-4]=g;
+    }
+    for(int t=0;t<dims;++t){
+      const int wIdx=t&Impl::harpRingMask;
+      const Float4 del0=Float4::Of(
+        p.harpRing[0][(t+Impl::harpRingSize-Impl::harpFrames48k[0])&Impl::harpRingMask],
+        p.harpRing[1][(t+Impl::harpRingSize-Impl::harpFrames48k[1])&Impl::harpRingMask],
+        p.harpRing[2][(t+Impl::harpRingSize-Impl::harpFrames48k[2])&Impl::harpRingMask],
+        p.harpRing[3][(t+Impl::harpRingSize-Impl::harpFrames48k[3])&Impl::harpRingMask]);
+      const Float4 del1=Float4::Of(
+        p.harpRing[4][(t+Impl::harpRingSize-Impl::harpFrames48k[4])&Impl::harpRingMask],
+        p.harpRing[5][(t+Impl::harpRingSize-Impl::harpFrames48k[5])&Impl::harpRingMask],
+        p.harpRing[6][(t+Impl::harpRingSize-Impl::harpFrames48k[6])&Impl::harpRingMask],
+        p.harpRing[7][(t+Impl::harpRingSize-Impl::harpFrames48k[7])&Impl::harpRingMask]);
+      const Float4 low0=math::MulAdd(refLpA*del0,refLpB,lpS0);
+      const Float4 low1=math::MulAdd(refLpA*del1,refLpB,lpS1);
+      lpS0=low0;
+      lpS1=low1;
+      const Float4 damped0=low0*g0,damped1=low1*g1;
+      for(int k=0;k<4;++k){
+        tapRows[static_cast<std::size_t>(k)*dims+t]=damped0[k]*.70710678f;
+        tapRows[static_cast<std::size_t>(k+4)*dims+t]=damped1[k]*.70710678f;
+      }
+      float scatterVec[Impl::harpLines];
+      damped0.Store(scatterVec);
+      damped1.Store(scatterVec+4);
+      refScatter.Process(scatterVec,scatterVec);
+      const Float4 h0=Float4::Load(scatterVec),h1=Float4::Load(scatterVec+4);
+      const Float4 in8=Float4::Splat(t==0?.35355339f:0.f);
+      const Float4 wr0=math::FlushTiny(h0+in8),wr1=math::FlushTiny(h1+in8);
+      for(int k=0;k<4;++k){p.harpRing[k][wIdx]=wr0[k];p.harpRing[k+4][wIdx]=wr1[k];}
+    }
+    std::int8_t tapSigns[Impl::harpLines]{};
+    math::BalanceSigns(tapRows.get(),Impl::harpLines,dims,tapSigns,sumScratch.get());
+    for(int k=0;k<Impl::harpLines;++k){
+      const float signedGain=static_cast<float>(tapSigns[k])*.70710678f;
+      p.harpOutSign[k>>2].v[k&3]=signedGain;
+    }
+    math::MemSet(p.harpRing,0,sizeof(p.harpRing));
+  }
   p.extDcR=math::Exp(-2*pi*20./p.sampleRate);
   p.prepareRoom();
   p.select();
