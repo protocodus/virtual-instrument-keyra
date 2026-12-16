@@ -310,6 +310,11 @@ if(BUILD_TESTING)
     add_test(NAME Keyra.ForteOutput COMMAND KeyraForteOutputTests)
     set_tests_properties(Keyra.ForteOutput PROPERTIES LABELS unit)
 
+    add_executable(KeyraBiquadCascadeParityTests Tests/biquad_cascade_parity_tests.cpp)
+    target_link_libraries(KeyraBiquadCascadeParityTests PRIVATE KeyraDSP)
+    add_test(NAME Keyra.BiquadCascadeParity COMMAND KeyraBiquadCascadeParityTests)
+    set_tests_properties(Keyra.BiquadCascadeParity PROPERTIES LABELS unit)
+
     add_executable(KeyraParameterExtremesTests Tests/parameter_extremes.cpp)
     target_link_libraries(KeyraParameterExtremesTests PRIVATE KeyraDSP)
     add_test(NAME Keyra.ParameterExtremes COMMAND KeyraParameterExtremesTests)
