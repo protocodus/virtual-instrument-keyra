@@ -4111,9 +4111,11 @@ struct Piano::Impl {
     const bool hasTenVec=hasLong&&(longEnd>=4);
     const bool hasLongTail=hasLong&&((longEnd&3)!=0);
     const bool hasTenAcc=hasLong&&(hasLongModes||hasLongTail);
-    alignas(16) Float4 acc[chunk],tenVec[chunk];
-    float tailAcc[chunk],tenAcc[chunk];
-    if constexpr(hasLong)if(hasLongTail)std::fill_n(tenAcc,frames,0.f);
+    // Zeroed where declared, so that no read depends on which block below
+    // happened to write a buffer first: that follows from kEnd and longEnd
+    // in ways GCC 13 cannot trace (-Wmaybe-uninitialized at -O3).
+    alignas(16) Float4 acc[chunk]{},tenVec[chunk]{};
+    float tailAcc[chunk]{},tenAcc[chunk]{};
     struct Empty{};
     alignas(16) typename std::conditional<hasLongModes,float[maxKl][chunk],Empty>::type slopeBuf;
     const auto runFourBlock=[&](auto longModeTag,auto firstTag,int kIdx) noexcept {
@@ -4392,7 +4394,6 @@ struct Piano::Impl {
     }
     const bool hasTail=k<kEnd;
     if(hasTail){
-      std::fill_n(tailAcc,frames,0.f);
       if constexpr(hasLong)for(;k<longEnd;++k)runScalarOne(std::true_type{},k);
       for(;k<kEnd;++k)runScalarOne(std::false_type{},k);
     }
@@ -5772,14 +5773,19 @@ struct Piano::Impl {
         else mainWooshChord=0.f;
       }else{wooshChord=0.f;mainWooshChord=0.f;}
       if(fastAbsf(wooshEnv)<still)wooshEnv=0.f;
-      if(fastAbs(wooshLo.z1)<still)wooshLo.z1=0.;if(fastAbs(wooshLo.z2)<still)wooshLo.z2=0.;
-      if(fastAbs(wooshHi.z1)<still)wooshHi.z1=0.;if(fastAbs(wooshHi.z2)<still)wooshHi.z2=0.;
+      if(fastAbs(wooshLo.z1)<still)wooshLo.z1=0.;
+      if(fastAbs(wooshLo.z2)<still)wooshLo.z2=0.;
+      if(fastAbs(wooshHi.z1)<still)wooshHi.z1=0.;
+      if(fastAbs(wooshHi.z2)<still)wooshHi.z2=0.;
       if(fastAbsf(mainWooshEnv)<still)mainWooshEnv=0.f;
-      if(fastAbs(mainWooshBp.z1)<still)mainWooshBp.z1=0.;if(fastAbs(mainWooshBp.z2)<still)mainWooshBp.z2=0.;
+      if(fastAbs(mainWooshBp.z1)<still)mainWooshBp.z1=0.;
+      if(fastAbs(mainWooshBp.z2)<still)mainWooshBp.z2=0.;
       aimHarp(false);
       if(harpActive){
-        if(fastAbs(harpInHp.z1)<harpStill)harpInHp.z1=0.;if(fastAbs(harpInHp.z2)<harpStill)harpInHp.z2=0.;
-        if(fastAbs(harpInLp.z1)<harpStill)harpInLp.z1=0.;if(fastAbs(harpInLp.z2)<harpStill)harpInLp.z2=0.;
+        if(fastAbs(harpInHp.z1)<harpStill)harpInHp.z1=0.;
+        if(fastAbs(harpInHp.z2)<harpStill)harpInHp.z2=0.;
+        if(fastAbs(harpInLp.z1)<harpStill)harpInLp.z1=0.;
+        if(fastAbs(harpInLp.z2)<harpStill)harpInLp.z2=0.;
         harpLpState[0]=math::FlushTiny(harpLpState[0]);
         harpLpState[1]=math::FlushTiny(harpLpState[1]);
         // A mix on its way to nothing stops there, not among the denormals.
@@ -9211,7 +9217,7 @@ void evenScale(const double* level,double* curve) noexcept {
   for(int x=0;x<keyCount;++x)weight[x]=math::Exp(-x*x/(2*evenSpread*evenSpread));
   for(int k=0;k<keyCount;++k){
     double five[5];int count=0;
-    for(int j=std::max(0,k-2);j<=std::min(keyCount-1,k+2);++j)five[count++]=level[j];
+    for(int d=-2;d<=2;++d)if(k+d>=0&&k+d<keyCount)five[count++]=level[k+d];
     std::sort(five,five+count);
     calm[k]=count%2?five[count/2]:.5*(five[count/2-1]+five[count/2]);
   }
