@@ -14,7 +14,6 @@
 #include "ProtocodusDSP/Math/FastMath.h"
 #include "ProtocodusDSP/Math/Random.h"
 #include "ProtocodusDSP/Math/RandomBits.h"
-#include "ProtocodusDSP/Math/SignBalance.h"
 #include "ProtocodusDSP/Modal/SympatheticBank.h"
 #include "ProtocodusDSP/Physics/HertzContact.h"
 #include "ProtocodusDSP/Reverbs/ConcertHall.h"
@@ -2075,7 +2074,6 @@ struct Piano::Impl {
   static_assert(alignof(reverbs::ParaunitaryScatter<harpLines,harpScatterStages>)<=8,
                 "ParaunitaryScatter must not require >8-byte alignment (phdsp64)");
   float harpScatterStorage[harpScatterCap]{};
-  Float4 harpOutSign[2]{Float4::Splat(.70710678f),Float4::Splat(.70710678f)};
   float bassInertia[keyCount]{};
   // Key motion is independent of the damper and the optional action audio.
   // Only the newest contact can start this return.
@@ -7021,7 +7019,8 @@ struct Piano::Impl {
           const Float4 wr1=math::FlushTiny(h1+in8);
           for(int k=0;k<4;++k){harpRing[k][wIdx]=wr0[k];harpRing[k+4][wIdx]=wr1[k];}
           wrote=math::Max(wrote,math::Max(math::Abs(wr0),math::Abs(wr1)));
-          const Float4 out0=damped0*harpOutSign[0],out1=damped1*harpOutSign[1];
+          const Float4 harpOutGain=Float4::Splat(.70710678f);
+          const Float4 out0=damped0*harpOutGain,out1=damped1*harpOutGain;
           answered[1][s]+=out0[0];answered[3][s]+=out0[1];answered[5][s]+=out0[2];answered[7][s]+=out0[3];
           answered[9][s]+=out1[0];answered[11][s]+=out1[1];answered[13][s]+=out1[2];answered[15][s]+=out1[3];
           if(runHalo){
@@ -9411,69 +9410,6 @@ void Piano::prepare(double sampleRate){
     double scatterSum=0.;
     for(int c=0;c<Impl::harpLines;++c)scatterSum+=static_cast<double>(scatterDelays[c]);
     p.harpScatterMeanDelay=scatterSum/static_cast<double>(Impl::harpLines);
-
-    // Setup-time polarity balancing ONLY for the 8 sympathetic harpRing output taps
-    // (never applied to physical soundboard modes), evaluated at the canonical
-    // 48 kHz reference voicing so every sample rate keeps identical tap polarities.
-    constexpr int dims=4096;
-    std::unique_ptr<float[]> tapRows(new float[static_cast<std::size_t>(Impl::harpLines)*dims]{});
-    std::unique_ptr<float[]> sumScratch(new float[static_cast<std::size_t>(dims)]{});
-    int refScatterDelays[Impl::harpLines]{};
-    reverbs::ParaunitaryScatter<Impl::harpLines,Impl::harpScatterStages>::ColorlessDelays(
-      48000.,Impl::harpScatterStages,refScatterDelays);
-    float refScatterStorage[Impl::harpScatterCap]{};
-    reverbs::ParaunitaryScatter<Impl::harpLines,Impl::harpScatterStages> refScatter;
-    refScatter.Prepare(refScatterStorage,Impl::harpScatterCap,
-                       refScatterDelays,scatterAngles,Impl::harpScatterStages);
-    refScatter.Clear();
-    double refScatterSum=0.;
-    for(int c=0;c<Impl::harpLines;++c)refScatterSum+=static_cast<double>(refScatterDelays[c]);
-    const double refScatterMean=refScatterSum/static_cast<double>(Impl::harpLines);
-    math::MemSet(p.harpRing,0,sizeof(p.harpRing));
-    Float4 lpS0=Float4::Splat(0.f),lpS1=Float4::Splat(0.f),g0,g1;
-    const Float4 refLpA=Float4::Splat(static_cast<float>(1.-pole48));
-    const Float4 refLpB=Float4::Splat(static_cast<float>(pole48));
-    for(int k=0;k<Impl::harpLines;++k){
-      const float g=static_cast<float>(math::Exp(-p.harpLossOpen*(Impl::harpFrames48k[k]+refScatterMean)/48000.));
-      if(k<4)g0.v[k]=g;else g1.v[k-4]=g;
-    }
-    for(int t=0;t<dims;++t){
-      const int wIdx=t&Impl::harpRingMask;
-      const Float4 del0=Float4::Of(
-        p.harpRing[0][(t+Impl::harpRingSize-Impl::harpFrames48k[0])&Impl::harpRingMask],
-        p.harpRing[1][(t+Impl::harpRingSize-Impl::harpFrames48k[1])&Impl::harpRingMask],
-        p.harpRing[2][(t+Impl::harpRingSize-Impl::harpFrames48k[2])&Impl::harpRingMask],
-        p.harpRing[3][(t+Impl::harpRingSize-Impl::harpFrames48k[3])&Impl::harpRingMask]);
-      const Float4 del1=Float4::Of(
-        p.harpRing[4][(t+Impl::harpRingSize-Impl::harpFrames48k[4])&Impl::harpRingMask],
-        p.harpRing[5][(t+Impl::harpRingSize-Impl::harpFrames48k[5])&Impl::harpRingMask],
-        p.harpRing[6][(t+Impl::harpRingSize-Impl::harpFrames48k[6])&Impl::harpRingMask],
-        p.harpRing[7][(t+Impl::harpRingSize-Impl::harpFrames48k[7])&Impl::harpRingMask]);
-      const Float4 low0=math::MulAdd(refLpA*del0,refLpB,lpS0);
-      const Float4 low1=math::MulAdd(refLpA*del1,refLpB,lpS1);
-      lpS0=low0;
-      lpS1=low1;
-      const Float4 damped0=low0*g0,damped1=low1*g1;
-      for(int k=0;k<4;++k){
-        tapRows[static_cast<std::size_t>(k)*dims+t]=damped0[k]*.70710678f;
-        tapRows[static_cast<std::size_t>(k+4)*dims+t]=damped1[k]*.70710678f;
-      }
-      float scatterVec[Impl::harpLines];
-      damped0.Store(scatterVec);
-      damped1.Store(scatterVec+4);
-      refScatter.Process(scatterVec,scatterVec);
-      const Float4 h0=Float4::Load(scatterVec),h1=Float4::Load(scatterVec+4);
-      const Float4 in8=Float4::Splat(t==0?.35355339f:0.f);
-      const Float4 wr0=math::FlushTiny(h0+in8),wr1=math::FlushTiny(h1+in8);
-      for(int k=0;k<4;++k){p.harpRing[k][wIdx]=wr0[k];p.harpRing[k+4][wIdx]=wr1[k];}
-    }
-    std::int8_t tapSigns[Impl::harpLines]{};
-    math::BalanceSigns(tapRows.get(),Impl::harpLines,dims,tapSigns,sumScratch.get());
-    for(int k=0;k<Impl::harpLines;++k){
-      const float signedGain=static_cast<float>(tapSigns[k])*.70710678f;
-      p.harpOutSign[k>>2].v[k&3]=signedGain;
-    }
-    math::MemSet(p.harpRing,0,sizeof(p.harpRing));
   }
   p.extDcR=math::Exp(-2*pi*20./p.sampleRate);
   p.prepareRoom();
