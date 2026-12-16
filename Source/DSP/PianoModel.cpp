@@ -1912,9 +1912,6 @@ struct BiquadStateTwo {
 inline double runBiquad(Biquad& f,double x) noexcept {
   const double y=f.b0*x+f.z1;f.z1=f.b1*x-f.a1*y+f.z2;f.z2=f.b2*x-f.a2*y;return y;
 }
-inline double runBiquad(const BiquadCoeffs& c,BiquadState& s,double x) noexcept {
-  const double y=c.b0*x+s.z1;s.z1=c.b1*x-c.a1*y+s.z2;s.z2=c.b2*x-c.a2*y;return y;
-}
 KEYRA_FORCE_INLINE Double2 runBiquadTwo(const BiquadCoeffsTwo& c,BiquadStateTwo& s,Double2 x) noexcept {
   const Double2 y=math::MulAdd(s.z1,c.b0,x);
   s.z1=math::MulSub(math::MulAdd(s.z2,c.b1,x),c.a1,y);
