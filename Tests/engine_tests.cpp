@@ -606,15 +606,22 @@ int main(){
     // windows (up from 3.1 dB in 2.7.0), while staying well above full damp.
     check(later>caught-5,"what the pedal caught rings on");
     // The full pedal's felt still grazes the strings, as the owner chose
-    // (KeyraEngine.cpp, pedalLift): a chord let go under it is 60 dB down
-    // after 9.6 s on the concert grand, where clear of the strings it took
-    // 17.4 s.
-    b.start(strings());e.controlChange(64,127);
-    for(int n:{48,60,72,84})e.noteOn(n,80/127.f);
-    b.run(.5);for(int n:{48,60,72,84})e.noteOff(n);b.run(12);
-    const double let=b.take.db(.55,.65),early=b.take.db(7.45,7.55),late=b.take.db(12.3,12.4);
-    std::cout<<"a chord let go under the full pedal: "<<early-let<<" dB after 7 s, "<<late-let<<" dB after 12 s\n";
-    check(early>let-60&&late<let-60,"a chord under the full pedal falls 60 dB in 7 to 12 s");
+    // (KeyraEngine.cpp, pedalLift). A chord of four C's let go under it, in
+    // the twelve keys around C, is 48 dB down after 12 s on the concert grand
+    // (3.4.4: 50), where clear of the strings it is 35 down. Through 3.4.4
+    // one chord alone was read, for 60 dB by 12 s, which that version's C
+    // gave (62) and the keys beside it did not (49 to 53): what is left by
+    // then is a few partials' beats. Five keys here, halfway between.
+    double early=0,late=0;
+    for(int shift=-2;shift<=2;++shift){
+      b.start(strings());e.controlChange(64,127);
+      for(int n:{48,60,72,84})e.noteOn(n+shift,80/127.f);
+      b.run(.5);for(int n:{48,60,72,84})e.noteOff(n+shift);b.run(12);
+      const double let=b.take.db(.55,.65);
+      early+=(b.take.db(7.4,7.6)-let)/5;late+=(b.take.db(12.2,12.4)-let)/5;
+    }
+    std::cout<<"a chord let go under the full pedal, over five keys: "<<early<<" dB after 7 s, "<<late<<" dB after 12 s\n";
+    check(early>-60&&late<-41.5,"under the full pedal the felt still grazes the strings");
   }
   {
     // The sostenuto holds the dampers of the keys that are down as it goes

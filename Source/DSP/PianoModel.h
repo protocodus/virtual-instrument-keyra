@@ -202,7 +202,10 @@ public:
   // the voiced instrument keeps it apart (the close pair's, whatever pairs
   // are up); negative, `gain`.
   void pullKey(int key,float gain,float onsetRatio,float openStrings) noexcept;
-  struct KeyReport {int strings,partials;double hertz,length,tension,inharmonicity,stretchCents,hammerMass;};
+  // A key's tuning in cents off the stretch and its tone in dB an octave, in
+  // place of KeyVoicing.h's; its next strike takes them.
+  void regulateKey(Body body,int key,float cents,float tone) noexcept;
+  struct KeyReport {int strings,partials;double hertz,length,tension,inharmonicity,stretchCents,hammerMass,tunedCents;};
   KeyReport report(Body body,int key) const noexcept;
 private:
   struct Impl;

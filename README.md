@@ -50,6 +50,19 @@ committed; `Docs/decisions.md` records the verdicts. The
 
 ## Version history
 
+### 3.5.0 — 2026-12-16 — every key in tune and in line with its neighbours
+
+Each key of the five pianos is now tuned and voiced by how it sounds rather
+than by its first partial, which in the bass is the quietest. The furthest key
+from its neighbours in pitch stands about 2 cents off instead of 4. The keys
+that sounded dull or hollow beside the rest (the Parlor Grand's B2 and E3, the
+Baby Grand's C♯3, the Concert Grand's C♯4) come back into line, the furthest
+from an octave under its neighbours' brightness to half of one, and overall
+the pianos run about as evenly from key to key as a recorded grand. Typical
+playing keeps its level.
+Presets and sessions keep their settings and may sound slightly different.
+See the [sweep of all 440 keys and the recording comparisons](Docs/validation/key-regulation-2026-12-16.md).
+
 ### 3.4.4 — 2026-12-12 — stereo balance and consistent treble
 
 Close microphones give a steadier image on quiet notes across the five
@@ -60,7 +73,7 @@ follow the order the hammers leave the strings. Earlier presets keep their
 settings and play through the revised model. See the [calibration and
 tests](Docs/validation/pickup-2026-12-12.md).
 
-### 3.4.3 preview — 2026-12-12 — short releases and pedal catches
+### 3.4.3 — 2026-12-12 — short releases and pedal catches, a preview
 
 Short notes keep more of their upper partials as the damper seats.
 When sustain or sostenuto catches a note, the speed of the earlier
@@ -1640,7 +1653,13 @@ room, averaged over the keys, which keeps the pairs balanced where the
 board's modes alone do not. What the bridge hands the open strings is each
 key's pull at the default mix, the close pair and the default Room, whatever the
 mix that is set: the voicing evens what the microphones hear, not what the
-strings do (2.16.1). The table is measured at the default Lid and
+strings do (2.16.1). Before the levels each key is tuned and its tone evened,
+also as it is heard (3.5.0). A wound string's partials stray from the ideal
+string's and the first is 10 to 40 dB down in the bass, so the tuner's move
+brings the first eight partials, weighted by loudness over the five pairs, to
+where the stretch sets them. A key whose spectrum leans off its neighbours'
+gets a slope of up to 4 dB for each octave of partials, level from the eighth,
+which leaves it as much scatter as a recorded piano's keys have. The table is measured at the default Lid and
 Soundboard and at two blows: half velocity, which sets each key's pull, and
 the softest, where a note is little but its fundamental and the board
 answers it differently. What the softest blow still lacks of an even scale
@@ -1907,6 +1926,16 @@ against a full-range corpus. None of it is in the plug-in, and 2.0.0's model
 is written independently of it.
 
 ## Known gaps
+
+- **Late decay is a little less even than a recorded grand's.** From C4 up
+  the slow beats of the aftersound make neighbouring keys fall at different
+  rates; the Salamander's do the same, the model's about 1.3 times as widely
+  (3.5.0, [measurements](Docs/validation/key-regulation-2026-12-16.md)).
+
+- **A chord's first block is heavy.** The demos average 5 to 10 % of one core
+  on the development machine, but the 5.33 ms block in which a chord lands
+  takes up to 44 % of its time, over the portfolio's 10 % target
+  (`Keyra.CpuBudget` warns).
 
 - **The bass changes colour with velocity more than the recorded grand.**
   From A0 to B1, against the Salamander at the same MIDI velocity and each

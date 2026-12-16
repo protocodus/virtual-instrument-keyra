@@ -1,6 +1,8 @@
 // Offline probe for audit_keyboard.py. Write a stereo float32 second for
 // each MIDI key in order, preserving the output stage and its 2 ms latency.
 // Reset before every note so all keys see the same first touch variation.
+// --seconds N records N whole seconds, held but for the last 0.4; --steady
+// strikes at exactly VELOCITY (audit_neighbours.py uses both).
 #include "DSP/KeyraPresets.h"
 #include <algorithm>
 #include <charconv>
@@ -21,19 +23,27 @@ int number(const char* text) {
 }
 
 int main(int argc, char** argv) {
-    const bool factory = argc == 4 && std::strcmp(argv[3], "--factory") == 0;
-    const bool validArgs = argc == 3 || factory;
+    bool factory = false, steady = false, validArgs = argc >= 3;
+    int seconds = 1;
+    for (int i = 3; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--factory") == 0) factory = true;
+        else if (std::strcmp(argv[i], "--steady") == 0) steady = true;
+        else if (std::strcmp(argv[i], "--seconds") == 0 && i + 1 < argc) seconds = number(argv[++i]);
+        else validArgs = false;
+    }
+    validArgs = validArgs && seconds >= 1 && seconds <= 20;
     const int body = validArgs ? number(argv[1]) : -1;
     const int velocity = validArgs ? number(argv[2]) : -1;
     if (body < 0 || body >= keyra::model::bodyCount || velocity < 1 || velocity > 127) {
-        std::fprintf(stderr, "Usage: KeyraKeyboardProbe BODY_INDEX VELOCITY [--factory] > strikes.f32\n");
+        std::fprintf(stderr, "Usage: KeyraKeyboardProbe BODY_INDEX VELOCITY [--factory] [--steady] [--seconds N] > strikes.f32\n");
         return 2;
     }
 #ifdef _WIN32
     if (_setmode(_fileno(stdout), _O_BINARY) == -1) return 3;
 #endif
-    constexpr int rate = 48000, hold = 28800, block = 64;
-    static_assert(rate % block == 0 && hold % block == 0 && sizeof(float) == 4);
+    constexpr int rate = 48000, tail = 19200, block = 64;
+    static_assert(rate % block == 0 && tail % block == 0 && sizeof(float) == 4);
+    const int frames = seconds * rate, hold = frames - tail;
     keyra::Engine engine(rate);
     keyra::Parameters parameters;
     parameters.body = static_cast<keyra::model::Body>(body);
@@ -51,6 +61,7 @@ int main(int argc, char** argv) {
         parameters = keyra::withPreset(parameters, *it);
     }
     engine.setParameters(parameters);
+    engine.setSteadyStrikesForMeasurement(steady);
     if (engine.outputLatencySamples() != 96) {
         std::fprintf(stderr, "Check the output latency used by audit_keyboard.py\n");
         return 3;
@@ -59,7 +70,7 @@ int main(int argc, char** argv) {
     for (int key = 21; key <= 108; ++key) {
         engine.reset();
         engine.noteOn(key, velocity / 127.f);
-        for (int pos = 0; pos < rate; pos += block) {
+        for (int pos = 0; pos < frames; pos += block) {
             if (pos == hold) engine.noteOff(key);
             engine.process(left, right, block);
             for (int i = 0; i < block; ++i) {

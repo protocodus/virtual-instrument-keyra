@@ -74,6 +74,23 @@
 // is already strong. Measure the part of the blow before the settled window
 // separately, and use the smaller pull there only when the settled gain
 // introduces an outlying attack.
+// Each key's tuning and tone (3.5.0). A tuner sets a string where it sounds
+// in tune, which is not where its first partial stands: in the bass the ear
+// goes by partials 2 to 8, a wound string's stray from the stiff string's
+// each its own way, and the board pulls those near its modes. Tuned by its
+// first partial, as through 3.4.4, the furthest key of every piano sounded 3
+// to 4 cents from its neighbours. So before the levels each key is heard
+// alone: its partials' cents from where the stretch sets them, averaged by
+// how loud each is heard (BS.1770's weighting), are taken off its tuning,
+// twice over. Its brightness, the mean height of its partials in octaves
+// over the first by the same weighting, is held within toneLeft of the even
+// scale through the keys by a slope over its partials, as a technician
+// evens tone from key to key at the hammers. toneLeft is set against the
+// recordings: the Salamander's keys from A0 to C7 lie 0.16 octaves (rms) and
+// at most 0.36 from the line through their neighbours, the Helsinki
+// upright's 0.22; 3.4.4's stood 0.26 and up to 1.2. --check plays every key
+// again: with the table fresh the furthest is 0.03 cents and 0.37 octaves
+// off.
 #include "DSP/KeyraEngine.h"
 #include "DSP/KeyraPresets.h"
 #include "DSP/KeyVoicing.h"
@@ -84,6 +101,7 @@
 #include <atomic>
 #include <charconv>
 #include <cmath>
+#include <complex>
 #include <cstdio>
 #include <cstring>
 #include <functional>
@@ -247,7 +265,138 @@ struct Voicing {
   std::array<std::array<double,products>,keys> soft{};
   std::array<KeyLevels,pairs> attackRatio{},unshapedPower{};
   Evenness unvoiced[pairs],softUnvoiced[pairs];
+  std::array<std::array<float,2>,keys> regulation{};
 };
+// How a key sounds, for its tuning and tone (the head of this file): the
+// cents between what is heard and what its stretch sets, and the power at
+// which each partial is heard.
+constexpr int tunedPartials=8,tonePartials=40;
+constexpr double regulateSeconds=2.2,toneLeft=.2,toneMost=4,tuningWindowCents=.5,toneWindow=.4;
+// The loudness weighting of ITU-R BS.1770-4 (its two filters at 48 kHz), in power.
+double heardPower(double hertz){
+  const std::complex<double> z=std::polar(1.,-2*M_PI*hertz/rate);
+  const auto shelf=(1.53512485958697+z*(-2.69169618940638+z*1.19839281085285))/(1.+z*(-1.69065929318241+z*.73248077421585));
+  const auto high=(1.+z*(-2.+z))/(1.+z*(-1.99004745483398+z*.99007225036621));
+  return std::norm(shelf*high);
+}
+struct Heard {
+  int partials=0;
+  double cents=0,power[tonePartials]{};
+  // How far up its partials, in octaves over the first, a key is centred
+  // with a tone of `slope` dB an octave on what it was measured with.
+  double brightness(double slope) const {
+    double sum=0,total=0;
+    for(int n=1;n<=partials;++n){
+      const double octave=std::log2(static_cast<double>(n)),p=power[n-1]*std::pow(10.,slope*std::min(octave,3.)/10);
+      sum+=p*octave;total+=p;
+    }
+    return total>0?sum/total:0;
+  }
+};
+Heard hear(keyra::model::Piano& piano,int body,int key){
+  keyra::model::Controls controls;controls.body=static_cast<keyra::model::Body>(body);controls.roomHeard=false;
+  std::copy(keyMixes[0],keyMixes[0]+pairs,controls.mic);
+  const int frames=static_cast<int>(regulateSeconds*rate);
+  using Pair=std::array<std::vector<float>,2>;
+  const auto play=[&](float pull){
+    std::array<Pair,pairs> out;Pair main;
+    for(auto& pair:out)for(auto& channel:pair)channel.resize(static_cast<std::size_t>(frames));
+    for(auto& channel:main)channel.resize(static_cast<std::size_t>(frames));
+    piano.reset();piano.setControls(controls);piano.pullKey(key,pull);piano.holdDamper(key,true);piano.strike(key,keyVelocity);
+    for(int done=0;done<frames;done+=block){
+      float* mics[2*pairs];
+      for(int pair=0;pair<pairs;++pair)for(int c=0;c<2;++c)mics[2*pair+c]=out[static_cast<std::size_t>(pair)][static_cast<std::size_t>(c)].data()+done;
+      piano.process(main[0].data()+done,main[1].data()+done,mics,std::min(block,frames-done));
+    }
+    piano.pullKey(key,-1);
+    return out;
+  };
+  // The strings alone, as the levels are measured: less the blow's knock.
+  auto sound=play(1);
+  const auto knock=play(0);
+  for(std::size_t pair=0;pair<pairs;++pair)for(std::size_t c=0;c<2;++c)for(std::size_t i=0;i<knock[pair][c].size();++i)
+    sound[pair][c][i]-=knock[pair][c][i];
+  const auto report=piano.report(controls.body,key);
+  const double first=report.hertz*std::pow(2.,report.stretchCents/1200),b=report.inharmonicity;
+  // Partial n as tuned: the stretch sets the first, the string's stiffness the rest.
+  const auto partial=[&](int n){return first*n*std::sqrt((1+b*n*n)/(1+b));};
+  Heard heard;
+  // The tone from 20 to 500 ms, one Hann window; the pitch from 60 ms on.
+  const int from=static_cast<int>(.02*rate),length=static_cast<int>(.48*rate);
+  std::vector<double> window(static_cast<std::size_t>(length));
+  for(int i=0;i<length;++i)window[static_cast<std::size_t>(i)]=.5-.5*std::cos(2*M_PI*(i+.5)/length);
+  while(heard.partials<std::min(tonePartials,report.partials)&&partial(heard.partials+1)<.4*rate)++heard.partials;
+  constexpr int hop=240;
+  const int skip=static_cast<int>(.06*rate),hops=(frames-skip)/hop;
+  const int span=std::max(16,static_cast<int>(5*rate/(first*hop)));
+  double cents=0,weight=0;
+  for(std::size_t pair=0;pair<pairs;++pair){
+    // A key in one pair's null is not the instrument's to mend, so every pair
+    // is heard, each against its own whole: the close pair, the default
+    // sound, for as much as the other four together.
+    const double ear=pair==0?.5:.5/(pairs-1);
+    double power[tonePartials]{},total=0;
+    for(int n=1;n<=heard.partials;++n){
+      const std::complex<double> turn=std::polar(1.,-2*M_PI*partial(n)/rate);
+      for(const auto& channel:sound[pair]){
+        std::complex<double> sum=0,at=1;
+        for(int i=0;i<length;++i,at*=turn)sum+=window[static_cast<std::size_t>(i)]*channel[static_cast<std::size_t>(from+i)]*at;
+        power[n-1]+=std::norm(sum);
+      }
+      power[n-1]*=heardPower(partial(n));total+=power[n-1];
+    }
+    if(!(total>0))continue;
+    for(int n=0;n<heard.partials;++n)heard.power[n]+=ear*power[n]/total;
+    // Each partial turned back by where it should stand, and what still
+    // turns, averaged over its energy. A unison's strings and a string's two
+    // polarisations sound as one pitch between theirs, the louder the
+    // nearer, which a spectrum's peak would not read.
+    double off=0,all=0;
+    for(int n=1;n<=std::min(tunedPartials,heard.partials);++n){
+      const std::complex<double> turn=std::polar(1.,-2*M_PI*partial(n)/rate);
+      std::complex<double> steps=0;double energy=0;
+      for(const auto& channel:sound[pair]){
+        std::vector<std::complex<double>> slow(static_cast<std::size_t>(hops));
+        std::complex<double> at=1;
+        for(int h=0;h<hops;++h)for(int i=0;i<hop;++i,at*=turn)slow[static_cast<std::size_t>(h)]+=static_cast<double>(channel[static_cast<std::size_t>(skip+h*hop+i)])*at;
+        std::complex<double> before=0;
+        for(int h=0;h+span<=hops;++h){
+          std::complex<double> now=0;
+          for(int i=0;i<span;++i)now+=(1-std::cos(2*M_PI*(i+.5)/span))*slow[static_cast<std::size_t>(h+i)];
+          if(h)steps+=now*std::conj(before);
+          energy+=std::norm(now);before=now;
+        }
+      }
+      const double hertz=std::arg(steps)*rate/(2*M_PI*hop),share=energy*heardPower(partial(n));
+      off+=share*1200*std::log2(1+hertz/partial(n));all+=share;
+    }
+    if(all>0){cents+=ear*off/all;weight+=ear;}
+  }
+  heard.cents=weight>0?cents/weight:0;
+  return heard;
+}
+// Tunes a piano's keys and evens their tone, and leaves it so regulated.
+void regulate(keyra::model::Piano& piano,int body,std::array<std::array<float,2>,keys>& regulation){
+  const auto which=static_cast<keyra::model::Body>(body);
+  for(int key=0;key<keys;++key)piano.regulateKey(which,key,0,0);
+  std::vector<Heard> heard;KeyLevels bright{};
+  for(int key=0;key<keys;++key){heard.push_back(hear(piano,body,key));bright[static_cast<std::size_t>(key)]=heard.back().brightness(0);}
+  const KeyLevels even=evenScale(bright);
+  for(int key=0;key<keys;++key){
+    const auto at=static_cast<std::size_t>(key);
+    const double target=even[at]+toneLeft*std::tanh((bright[at]-even[at])/toneLeft);
+    double low=-toneMost,high=toneMost;
+    for(int i=0;i<40;++i){const double mid=.5*(low+high);(heard[at].brightness(mid)<target?low:high)=mid;}
+    regulation[at][1]=static_cast<float>(.5*(low+high));
+  }
+  // The tuning twice: a key's pull on a mode beside it moves with the key.
+  for(int round=0;round<2;++round)for(int key=0;key<keys;++key){
+    auto& set=regulation[static_cast<std::size_t>(key)];
+    piano.regulateKey(which,key,set[0],set[1]);
+    set[0]-=static_cast<float>(hear(piano,body,key).cents);
+    piano.regulateKey(which,key,set[0],set[1]);
+  }
+}
 // A key's strings alone through one of keyMixes, dry: its sound less what the blow
 // knocks out of the frame.
 std::vector<float> stringsAlone(keyra::model::Piano& piano,int body,int mix,int key,float pull,float velocity,float onsetRatio=1,float open=-1){
@@ -321,6 +470,7 @@ struct FirstArrival {
 Voicing voice(int body){
   keyra::model::Piano piano;piano.prepare(rate);
   Voicing voicing;
+  regulate(piano,body,voicing.regulation);
   std::array<KeyLevels,pairs> level{};
   std::array<std::array<FirstArrival,keys>,pairs> first;
   // Each pair is measured without the room, so the voicing holds at every
@@ -489,7 +639,15 @@ int writeKeys(const char* path,int jobs){
     const double ratio=all[body].attackRatio[pair][key];
     if(ratio<1)std::fprintf(file,"  {%d,%d,%d,%#.8gf,%#.4gf},\n",body,key,pair,ratio,all[body].unshapedPower[pair][key]);
   }
-  std::fprintf(file,"}};\n}}\n");
+  std::fprintf(file,"}};\n// [body][key]: the key's tuning, cents off its stretch, and its tone, dB for\n"
+                    "// each octave of its partials up to the eighth.\n"
+                    "constexpr float keyRegulation[%d][%d][2]{\n",bodies,keys);
+  for(std::size_t body=0;body<all.size();++body){
+    std::fprintf(file,"  { // %s\n",keyra::bodyNames[body]);
+    for(const auto& key:all[body].regulation)std::fprintf(file,"    {%.4g,%.4g,},\n",static_cast<double>(key[0]),static_cast<double>(key[1]));
+    std::fprintf(file,"  },\n");
+  }
+  std::fprintf(file,"};\n}}\n");
   return std::fclose(file)==0?0:1;
 }
 // Every key of every piano, voiced, through each of keyMixes: its whole
@@ -508,6 +666,20 @@ std::vector<Evenness> voicedScales(int jobs,bool softest){
     all[task]=evenness(level);
   });
   return all;
+}
+
+// Every key of a piano as KeyVoicing.h has regulated it.
+struct Regulated {double tuning=0;int tuningKey=0;Evenness tone;};
+Regulated regulatedScale(int body){
+  keyra::model::Piano piano;piano.prepare(rate);
+  Regulated result;KeyLevels bright{};
+  for(int key=0;key<keys;++key){
+    const Heard heard=hear(piano,body,key);
+    if(std::abs(heard.cents)>std::abs(result.tuning)){result.tuning=heard.cents;result.tuningKey=key;}
+    bright[static_cast<std::size_t>(key)]=heard.brightness(0);
+  }
+  result.tone=evenness(bright);
+  return result;
 }
 
 int run(int jobs,bool check){
@@ -581,6 +753,15 @@ int run(int jobs,bool check){
       std::printf("%-52s furthest key (MIDI %d) %+.2f dB off the even scale, %.2f dB from key to key\n",what,e.key+21,e.furthest,e.step);
       expect(std::abs(e.furthest)<=(softest?softWindowDb:keyWindowDb),what,"a key is off the even scale; write KeyVoicing.h again (--write-keys)",e.furthest);
     }
+  }
+  std::vector<Regulated> regulated(pianos);
+  parallel(pianos,jobs,[&](std::size_t body){regulated[body]=regulatedScale(static_cast<int>(body));});
+  for(std::size_t body=0;body<pianos;++body){
+    const Regulated& r=regulated[body];
+    std::printf("%-14s furthest key from its tuning (MIDI %d) %+.2f cents; in tone (MIDI %d) %+.2f octaves off the even scale\n",
+                keyra::bodyNames[body],r.tuningKey+21,r.tuning,r.tone.key+21,r.tone.furthest);
+    expect(std::abs(r.tuning)<=tuningWindowCents,keyra::bodyNames[body],"a key is out of tune; write KeyVoicing.h again (--write-keys)",r.tuning);
+    expect(std::abs(r.tone.furthest)<=toneWindow,keyra::bodyNames[body],"a key's tone is off the even scale; write KeyVoicing.h again (--write-keys)",r.tone.furthest);
   }
   if(!check)return 0;
   if(failures==0)std::printf("Keyra levels: all checks passed\n");

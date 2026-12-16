@@ -648,6 +648,7 @@ struct KeyData {
   double hammerMass=0,hammerStiffness=0,hammerExponent=0,hammerTau=0,hammerEps=0,hammerCore=0,feltCore=0;
   double topRise=0;            // the top velocities' extra speed on this key (hammerSpeed)
   double stretchCents=0;
+  double tunedCents=0,tone=0;  // the tuner's and the technician's last touch by ear (KeyVoicing.h, keyRegulation)
   double loss1=0,loss2=0,loss3=0,acrossLossScale=1.; // the string's own losses: loss1 + loss2 f/kHz + loss3 w^2, 1/s
   double damper=0;             // the damper's loss on the strings, 1/s
   double bridge=0;             // where on the bridge, 0..points-1
@@ -661,6 +662,12 @@ struct KeyData {
   DamperMode damperFelt[maxK]{};
 };
 struct HfTap {float gain,seconds;};
+// What a key's tone does to its partial n's pull on the bridge: dB for each
+// octave of n, up to the eighth partial and level from there, so that it
+// leaves the top of the spectrum as it stands beside the middle.
+inline double toneGain(double tone,int n) noexcept {
+  return tone==0?1.:math::Pow(10.,tone*math::Log2(static_cast<double>(std::min(n,8)))/20.);
+}
 struct Tables {
   Design design{};
   KeyData keys[keyCount];
@@ -919,9 +926,12 @@ void designStrings(Tables& t,int body) noexcept {
     // (preventing 3.5-5 sigma spikes that cause 20-30 dB mid-decay rebounds
     // while leaving normal draws untouched) and break exact symmetric (-a,0,+a)
     // 3-string total-cancellation nulls. Keep net horizontal excitation
-    // non-inverting (sum >= 0) relative to vertical bridge drive so bass
-    // mode-0 keys (Studio F#1, Parlor A1) and treble keys (Upright G5) never
-    // suffer 180-deg V/H phase-reversal cancellations or pitch jumps.
+    // non-inverting (sum >= 0) relative to vertical bridge drive so that no
+    // key's two motions cancel at the bridge, which moves its pitch and
+    // hollows its tone. Wound keys and keys from C5 up have kept to it since
+    // 3.0.6; every key has since 3.5.0: plain keys between with all three
+    // strings drawn against stood out of the scale (Concert C#4; Parlor B2
+    // and E3, up to an octave duller and 5 cents off their neighbours).
     if(k.strings==1){
       if(k.acrossDrive[0]<0.f)k.acrossDrive[0]=-k.acrossDrive[0];
       k.detune[0]=k.detune[1]=k.detune[2]=0.f;
@@ -963,7 +973,7 @@ void designStrings(Tables& t,int body) noexcept {
         for(int j=0;j<3;++j)d[j]-=m2;
       }
       for(int j=0;j<3;++j)k.detune[j]=static_cast<float>(d[j]);
-      if((k.wound||i>=51)&&k.acrossDrive[0]+k.acrossDrive[1]+k.acrossDrive[2]<0.f)
+      if(k.acrossDrive[0]+k.acrossDrive[1]+k.acrossDrive[2]<0.f)
         for(int j=0;j<3;++j)k.acrossDrive[j]=-k.acrossDrive[j];
     }
     // The length behind the bridge, regulated tightly near the octave and the twelfth.
@@ -1802,7 +1812,7 @@ struct Voice : StringMotion {
   bool active=false,forcing=false,strikeDesignReady=false;
   int strings=1,partials=0,sounding=0,apart=0,across=0,longitudinal=0;
   int twoPole0=0,twoPoleAcross=0;
-  int point=0;float pointMix=0;
+  int point=0;float pointMix=0,pointMixHf=0; // pointMixHf: trebleBridgeMix's share of it
   float damper=0;            // 0 off the strings, 1 on them
   float appliedDamper=-1;
   float softness=0;          // 1 at the softest blow, 0 from the voiced blow up (Impl::softnessOf)
@@ -2005,7 +2015,7 @@ struct Piano::Impl {
   // enter by (Piano::strike).
   float blowShape[maxK]{};double blowEnters=1,pluckEnters=1;
   std::uint32_t lifts=0;     // dampers lifted since silence, which draws each whisper
-  int bankPoint[keyCount]{};float bankMix[keyCount]{};
+  int bankPoint[keyCount]{};float bankMix[keyCount]{},bankMixHf[keyCount]{};
   double travel[points]{};   // the integral of the force on the bridge at each point
   double travelLeak=1,mobility=0;
   // The board's low band under the bridge: the same travel leaked under the
@@ -2554,7 +2564,7 @@ struct Piano::Impl {
   // the rate can carry holds it there: a string turning more than half a
   // circle a step has no stable contact with its hammer.
   double tuningRatio(const KeyData& key,int index,double bend) const noexcept {
-    const double cents=controls.stretch*key.stretchCents+temperamentCents(controls.temperament,index);
+    const double cents=controls.stretch*key.stretchCents+key.tunedCents+temperamentCents(controls.temperament,index);
     const double ratio=controls.tuning/440.*math::Pow(2.,cents/1200.+bend/12.)/math::Sqrt(1+key.inharmonicity);
     return std::min(ratio,.45*sampleRate/(key.hertz*key.ratio[0]));
   }
@@ -2921,7 +2931,7 @@ struct Piano::Impl {
     v.apart=key.strings>1?std::min(count,maxKv):0;
     v.across=std::min(count,key.wound?maxKh:plainKh);
     v.longitudinal=index<52?std::min(count,maxKl):0;
-    bridgeSegment(key,v.point,v.pointMix);
+    bridgeSegment(key,v.point,v.pointMix);v.pointMixHf=trebleBridgeMix(index,v.pointMix);
     // False beats grow with the strings' age; grands add Detune-gated treble bridge anisotropy.
     // Pinned to 4.5e-4 alongside asymmetric stratified detuning so C7-C8 keeps
     // 0.7-2.2c shimmer within -6 dB at Detune=0.3 while preventing 3.5-5.7c
@@ -3040,7 +3050,7 @@ struct Piano::Impl {
       // seven bass notes' noise between the partials is 0.5 to 3.4 dB
       // worse, their hammers and losses being fitted without it (README,
       // Known gaps).
-      v.bridge[k]=static_cast<float>(bridgeC*(k+1)*(1+key.inharmonicity*(k+1)*(k+1))*((k&1)?-1:1));
+      v.bridge[k]=static_cast<float>(bridgeC*(k+1)*(1+key.inharmonicity*(k+1)*(k+1))*((k&1)?-1:1)*toneGain(key.tone,k+1));
       // The longitudinal force: stretching raises the tension by
       // E S pi^2 / (4 L^2) * sum of k^2 y_k^2, whose part at twice each
       // partial pulls the bridge along the string (H. A. Conklin, "Generation
@@ -4841,7 +4851,7 @@ struct Piano::Impl {
       // that it comes back from one as it was.
       const double ageScale=keyAgeLossScale(key);
       const double still=key.hertz*tuningRatio(key,i,0),bent=f0/still;
-      bridgeSegment(key,bankPoint[i],bankMix[i]);
+      bridgeSegment(key,bankPoint[i],bankMix[i]);bankMixHf[i]=trebleBridgeMix(i,bankMix[i]);
       bankCross[i]=crossGive(bankPoint[i],bankMix[i]);
       // Keys without duplex scales use slots 10-11 as speaking partials 11-12;
       // low keys whose 12th design partial lies below the body crossover extend
@@ -6078,7 +6088,7 @@ struct Piano::Impl {
         retireVoice(i);
         continue;
       }
-      const float hfMix=trebleBridgeMix(i,v.pointMix);
+      const float hfMix=v.pointMixHf;
       const float pulled=pull[i]<0?voicing[i]*(1+v.softness*softVoicing[i]):pull[i],b=hfMix*pulled,a=pulled-b;
       for(int j=0;j<stemCount;++j){
         const int mic=activeStems[j];
@@ -6124,7 +6134,7 @@ struct Piano::Impl {
         each[s]*=left*left*(3-2*left);
       }
       c.attackLeft-=count;
-      const float hfMix=trebleBridgeMix(c.key,v.pointMix);
+      const float hfMix=v.pointMixHf;
       const auto add=[&](float (&force)[points][chunk],float change){
         if(change==0)return;
         const float high=hfMix*change,low=change-high;
@@ -6549,7 +6559,7 @@ struct Piano::Impl {
             for(int u=0;u<bankUpperSlots;u+=2)lag2(bankUpTurnRe+uo+u,bankUpTurnIm+uo+u,bankUpLagRe+uo+u,bankUpLagIm+uo+u);
           }
           bankApplied[i]=d;dirtyMask|=(1<<lane);}
-        const float b=bankMix[i],bHf=trebleBridgeMix(i,b);
+        const float b=bankMix[i],bHf=bankMixHf[i];
         const OwnMotion* ownP=voices[i].active?&ownMotion[i]:nullptr;
         const int pt=bankPoint[i];
         const float a=1-b;
@@ -9253,7 +9263,16 @@ void Piano::prepare(double sampleRate){
   p.sampleRate=sampleRate==sampleRate?std::max(8000.,std::min(192000.,sampleRate)):48000.;
   if(!p.tables){
     p.tables.reset(new Tables[bodyCount]);
-    for(int b=0;b<bodyCount;++b){Tables& t=p.tables[b];t.design=designs[b];designStrings(t,b);designBoard(t,b);}
+    for(int b=0;b<bodyCount;++b){Tables& t=p.tables[b];t.design=designs[b];designStrings(t,b);designBoard(t,b);
+      // A tuner sets a string where it sounds in tune, not where its first
+      // partial is: under C3 that partial is 10 to 40 dB down, and a wound
+      // string's own partials stray from the ideal string's (woundStray), so
+      // tuned by its first a key stood up to 5 cents from its neighbours
+      // (3.4.4). And a technician evens each key's tone against the keys
+      // beside it. Both are done here as the model hears itself, key by key
+      // (KeyraLevels --write-keys, which says what is measured).
+      static_assert(std::size(keyRegulation)==bodyCount,"KeyVoicing.h keyRegulation must cover all bodies");
+      for(int i=0;i<keyCount;++i){t.keys[i].tunedCents=keyRegulation[b][i][0];t.keys[i].tone=keyRegulation[b][i][1];}}
   }
   {
     double maxBesideSec=0.;
@@ -9789,10 +9808,16 @@ void Piano::pullKey(int key,float gain,float onsetRatio,float openStrings) noexc
   impl->pullAttackChange[key]=gain>=0?gain*(onsetRatio-1):0;
   impl->pullOpen[key]=openStrings;
 }
+void Piano::regulateKey(Body body,int key,float cents,float tone) noexcept {
+  const int b=static_cast<int>(body);
+  if(b<0||b>=bodyCount||key<0||key>=keyCount)return;
+  KeyData& k=impl->tables[b].keys[key];k.tunedCents=cents;k.tone=tone;
+  for(auto& voice:impl->voices)voice.strikeDesignReady=false;
+}
 Piano::KeyReport Piano::report(Body body,int key) const noexcept {
   const int b=static_cast<int>(body);
   const int bi=(b>=0&&b<bodyCount)?b:0;
   const KeyData& k=impl->tables[bi].keys[std::max(0,std::min(keyCount-1,key))];
-  return {k.strings,k.partials,k.hertz,k.length,k.tension,k.inharmonicity,k.stretchCents,k.hammerMass};
+  return {k.strings,k.partials,k.hertz,k.length,k.tension,k.inharmonicity,k.stretchCents,k.hammerMass,k.tunedCents};
 }
 }}
