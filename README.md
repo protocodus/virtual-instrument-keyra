@@ -50,6 +50,20 @@ committed; `Docs/decisions.md` records the verdicts. The
 
 ## Version history
 
+### 3.5.1 — 2026-12-17 — a denser hall
+
+The concert hall answers a note with more separate echoes in its first
+moments. Two of the delays that spread the sound on its way into the hall used
+to add up to a third, so their echoes landed on top of each other; they no
+longer do. The owner chose the new hall by ear. It is heard where the Live and
+Distant microphones are up, and hardly at all on the close ones. Presets and
+sessions keep their settings, and the hall costs no more to play.
+
+It also carries a change that reached `main` after 3.5.0 without a version:
+the cloud of open strings that answers under the sustain pedal now spreads its
+echoes through a lossless network of short delays, with its decay time kept.
+See the [measurements and recording comparisons](Docs/validation/hall-diffuser-2026-12-16.md).
+
 ### 3.5.0 — 2026-12-16 — every key in tune and in line with its neighbours
 
 Each key of the five pianos is now tuned and voiced by how it sounds rather
