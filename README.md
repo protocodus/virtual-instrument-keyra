@@ -27,13 +27,13 @@ shipping engine.
 | # | Preset | Demo | Length | Peak |
 | --- | --- | --- | --- | --- |
 | 1 | Concert Grand | [01-concert-grand.wav](Docs/audio/01-concert-grand.wav) | 11.2 s | -1.5 dBFS |
-| 4 | Baby Grand | [04-baby-grand.wav](Docs/audio/04-baby-grand.wav) | 9.7 s | -9.8 dBFS |
-| 5 | Upright | [05-upright.wav](Docs/audio/05-upright.wav) | 11.6 s | -3.7 dBFS |
-| 6 | Felt Nocturne | [06-felt-nocturne.wav](Docs/audio/06-felt-nocturne.wav) | 10.7 s | -17.3 dBFS |
+| 4 | Baby Grand | [04-baby-grand.wav](Docs/audio/04-baby-grand.wav) | 9.7 s | -9.7 dBFS |
+| 5 | Upright | [05-upright.wav](Docs/audio/05-upright.wav) | 11.6 s | -3.9 dBFS |
+| 6 | Felt Nocturne | [06-felt-nocturne.wav](Docs/audio/06-felt-nocturne.wav) | 10.7 s | -17.7 dBFS |
 | 7 | Open Strings | [07-open-strings.wav](Docs/audio/07-open-strings.wav) | 11.7 s | -1.5 dBFS |
-| 8 | Distant Hall | [08-distant-hall.wav](Docs/audio/08-distant-hall.wav) | 10.8 s | -4.3 dBFS |
+| 8 | Distant Hall | [08-distant-hall.wav](Docs/audio/08-distant-hall.wav) | 10.8 s | -3.8 dBFS |
 | 9 | Warm Walnut | [09-warm-walnut.wav](Docs/audio/09-warm-walnut.wav) | 11.1 s | -11.0 dBFS |
-| 12 | Pop Upright | [12-pop-upright.wav](Docs/audio/12-pop-upright.wav) | 11.6 s | -1.6 dBFS |
+| 12 | Pop Upright | [12-pop-upright.wav](Docs/audio/12-pop-upright.wav) | 11.6 s | -1.7 dBFS |
 
 <!-- audio-demos-end -->
 
@@ -1509,7 +1509,7 @@ it.
 ## Downloads
 
 <!-- build-download-begin -->
-**[Download main build 242](https://github.com/protocodus/virtual-instrument-keyra/actions/runs/50016808528/artifacts/17102672365)**, built from [`bd488c69c3cf`](https://github.com/protocodus/virtual-instrument-keyra/commit/bd488c69c3cfa534cf152a03f375a622e34373de). It holds the macOS, Windows and Linux packages, `SHA256SUMS` and `BUILD.txt`.
+**[Download main build 243](https://github.com/protocodus/virtual-instrument-keyra/actions/runs/50114656471/artifacts/17145284635)**, built from [`6827cf1aa0dd`](https://github.com/protocodus/virtual-instrument-keyra/commit/6827cf1aa0dd721e9e7e4d6cde8a3a71d7e9be1b). It holds the macOS, Windows and Linux packages, `SHA256SUMS` and `BUILD.txt`.
 <!-- build-download-end -->
 
 ---
