@@ -7455,3 +7455,16 @@ The owner said the new model sounded good. Keep **B** as the sound
 reference for further development. This listening decision covers the
 combined model. Keep the Baby Grand and Upright E7 tradeoffs in the
 [next listening checks](validation/dampers-2026-12-12.md).
+
+## 2026-12-16 — The hall's echo spacing, option B
+
+The hall's four input diffuser delays stood in golden-ratio proportion (2.1,
+3.4, 5.5 and 8.9 ms), where each is the sum of the two before it and echoes
+coincide. **A** was 3.5.0 with those delays; **B** was the same engine with the
+two middle ones at 3.73 and 4.98 ms. Both played the same phrase through the
+Distant Hall preset and through the Live and Distant microphones alone, matched
+on whole-file RMS.
+
+The owner chose **B** for 3.5.1. The measurements licensed the comparison, not
+the choice: the new spacing is denser and leaves the colour alone, but nothing
+measured says which hall sounds better. [Measurements](validation/hall-diffuser-2026-12-16.md).
