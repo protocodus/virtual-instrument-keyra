@@ -98,7 +98,9 @@ if(NOT MSVC)
         CXX_STANDARD 17
         CXX_STANDARD_REQUIRED ON
         CXX_EXTENSIONS OFF)
-    target_compile_options(KeyraDSPCxx17 PRIVATE -Wall -Wextra -Wpedantic)
+    target_compile_options(KeyraDSPCxx17 PRIVATE
+        -Wall -Wextra -Wpedantic -Werror -fno-builtin -fno-exceptions -fno-rtti
+        $<$<CXX_COMPILER_ID:Clang,AppleClang>:-fnew-alignment=8 -fno-aligned-allocation -Wover-aligned>)
 endif()
 
 if(KEYRA_BUILD_PLUGIN)
@@ -347,8 +349,8 @@ if(BUILD_TESTING)
         target_include_directories(KeyraDspFuzz PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Source")
         target_link_libraries(KeyraDspFuzz PRIVATE Protocodus::DSP)
         target_compile_options(KeyraDspFuzz PRIVATE
-            -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
-        target_link_options(KeyraDspFuzz PRIVATE -fsanitize=fuzzer,address,undefined)
+            -fsanitize=fuzzer,address,undefined,float-cast-overflow -fno-sanitize-recover=all -fno-omit-frame-pointer)
+        target_link_options(KeyraDspFuzz PRIVATE -fsanitize=fuzzer,address,undefined,float-cast-overflow)
         file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/fuzz-corpus")
         add_test(NAME Keyra.DspFuzz
                  COMMAND KeyraDspFuzz -seed=1 -max_total_time=120 -max_len=4096 -timeout=30 -rss_limit_mb=2048

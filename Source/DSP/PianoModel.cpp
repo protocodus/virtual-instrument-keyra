@@ -2027,7 +2027,7 @@ struct Piano::Impl {
   double answering=1,answerStep=1;
   double railRe=0,railIm=0,railTurnRe=1,railTurnIm=0; // pedal-down damper-rail thump on treble/bass bridge junction (points 11..14)
   // External stereo resonator input (DC-blocked, sanitized, lid-shaded).
-  double extDcX[2]{},extDcY[2]{},extDcR=1.;
+  filters::OnePoleSectionPair extDc;
   double bridgeBack[points]{}; // the open strings' force on the bridge, one sample old
   // Sympathetic halo tilt + 2-stage micro-allpass (on `answered` before `boardPressure`).
   static constexpr int sympApStages=2,sympApSize=1024,sympApMask=sympApSize-1;
@@ -2331,11 +2331,14 @@ struct Piano::Impl {
     sr.damperContact=damperContact;sr.chance=chance;sr.releaseVel=rv;
     if(controls.mechanics>0.f||mechBusEnabled)wake();
   }
+  static double sum4XorShift32(std::uint32_t& state) noexcept {
+    double sum=0;
+    for(int k=0;k<4;++k){state=math::XorShift32(state);sum+=state*(1./4294967296.)-.5;}
+    return sum;
+  }
   static double actionSpread(std::uint32_t chance) noexcept {
     if(!chance)return 1.;
-    double sum=0;
-    for(int k=0;k<4;++k){chance^=chance<<13;chance^=chance>>17;chance^=chance<<5;sum+=chance*(1./4294967296.)-.5;}
-    return math::Pow(10.,(1.5*sum)/20.);
+    return math::Pow(10.,(1.5*sum4XorShift32(chance))/20.);
   }
   static int keyDownDelaySamples(double velocity,double sampleRate) noexcept {
     return static_cast<int>(math::Lround(mix(.010,.002,clamp(velocity,0.,1.))*sampleRate));
@@ -5505,7 +5508,7 @@ struct Piano::Impl {
     hfAt=0;
     math::MemSet(airRing,0,sizeof(airRing));math::MemSet(roomAirRing,0,sizeof(roomAirRing));math::MemSet(pureMechAirRing,0,sizeof(pureMechAirRing));
     airAt=0;airTail=0;pureMechAirTail=0;airActive=false;pureMechAirActive=false;
-    extDcX[0]=extDcX[1]=extDcY[0]=extDcY[1]=0.;
+    extDc.Reset();
     for(float& x:agraffeLp)x=0;
     for(auto& sv:shankPool)sv.active=false;
     for(auto& fb:feltPool)fb.active=false;
@@ -5837,7 +5840,7 @@ struct Piano::Impl {
       for(int i=0;i<keyCount;++i){bankAwake[i]=false;bankEnergy[i]=0;}
       math::MemSet(airRing,0,sizeof(airRing));math::MemSet(roomAirRing,0,sizeof(roomAirRing));math::MemSet(pureMechAirRing,0,sizeof(pureMechAirRing));
       airAt=0;airTail=0;pureMechAirTail=0;airActive=false;pureMechAirActive=false;
-      extDcX[0]=extDcX[1]=extDcY[0]=extDcY[1]=0.;
+      extDc.Reset();
       mainWooshEnv=mainWooshTarget=mainWooshChord=0.f;mainWooshBp.z1=mainWooshBp.z2=0.;
       math::MemSet(harpRing,0,sizeof(harpRing));harpScatter.Reset();harpAt=0;harpActive=false;harpQuiet=0;harpHeard=harpWild=false;harpLpState[0]=harpLpState[1]=Float4::Splat(0.f);
       harpIn.Clear();
@@ -5891,7 +5894,7 @@ struct Piano::Impl {
     // input high-pass now, so reconnecting a silent cable cannot replay
     // the previous source's DC offset through the soundboard.
     const bool connected=extIn&&(extIn[0]||extIn[1]);
-    if(connected||extDcX[0]!=0.||extDcX[1]!=0.||extDcY[0]!=0.||extDcY[1]!=0.){
+    if(connected||extDc.z1[0]!=0.||extDc.z1[1]!=0.){
       const float zero[chunk]{};
       const float* inL=connected?(extIn[0]?extIn[0]:extIn[1]):zero;
       const float* inR=connected?(extIn[1]?extIn[1]:extIn[0]):zero;
@@ -5911,16 +5914,13 @@ struct Piano::Impl {
         sanL[s]=math::IsFinite(inL[s])?static_cast<float>(clamp(static_cast<double>(inL[s]),-16.,16.)):0.f;
         sanR[s]=math::IsFinite(inR[s])?static_cast<float>(clamp(static_cast<double>(inR[s]),-16.,16.)):0.f;
       }
-      Double2 x=Double2::Of(extDcX[0],extDcX[1]),y=Double2::Of(extDcY[0],extDcY[1]);
-      const Double2 vDcR=Double2::Splat(extDcR),vInv15=Double2::Splat(1./1.5);
+      const Double2 vInv15=Double2::Splat(1./1.5);
       for(int i=0;i<frames;++i){
         const Double2 in=Double2::Of(static_cast<double>(sanL[i]),static_cast<double>(sanR[i]));
-        y=(in-x)+vDcR*y;x=in;
-        y=math::FlushTiny(y,1e-18);
-        const Double2 u=y*vInv15;
+        const Double2 u=extDc.ProcessNoFlush(in)*vInv15;
+        extDc.Flush(1e-18);
         yL[i]=static_cast<float>(u[0]);yR[i]=static_cast<float>(u[1]);
       }
-      extDcX[0]=x[0];extDcX[1]=x[1];extDcY[0]=y[0];extDcY[1]=y[1];
       s=0;
       const Float4 scaleF=Float4::Splat(1.5f);
       math::Int4 anyMask=math::Int4::Splat(0);
@@ -9415,7 +9415,7 @@ void Piano::prepare(double sampleRate){
     for(int c=0;c<Impl::harpLines;++c)scatterSum+=static_cast<double>(scatterDelays[c]);
     p.harpScatterMeanDelay=scatterSum/static_cast<double>(Impl::harpLines);
   }
-  p.extDcR=math::Exp(-2*pi*20./p.sampleRate);
+  p.extDc.SetDcBlocker(p.sampleRate,20.);
   p.prepareRoom();
   p.select();
   reset();
@@ -9524,9 +9524,7 @@ void Piano::strike(int key,float velocity,float soft,std::uint32_t chance) noexc
   if(chance){
     chance=chance*747796405u+2891336453u;if(!chance)chance=1;
     const auto draw=[&chance]{ // near enough normal: four uniform draws summed, within 3.5 spreads
-      double sum=0;
-      for(int k=0;k<4;++k){chance^=chance<<13;chance^=chance>>17;chance^=chance<<5;sum+=chance*(1./4294967296.)-.5;}
-      return math::Sqrt(3.)*sum;};
+      return math::Sqrt(3.)*Impl::sum4XorShift32(chance);};
     late=math::Exp(catchSpreadTime*draw());strength=math::Pow(10.,catchSpreadDb*draw()/20);
     // Interpolate between the two action tolerances in the 2.23.0 listening
     // study (Docs/decisions.md, 2026-11-16, C and D). These are estimates.
