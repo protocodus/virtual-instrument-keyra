@@ -1495,7 +1495,7 @@ it.
 ## Downloads
 
 <!-- build-download-begin -->
-**[Download main build 241](https://github.com/protocodus/virtual-instrument-keyra/actions/runs/49984634218/artifacts/17087157117)**, built from [`29bc00df6b19`](https://github.com/protocodus/virtual-instrument-keyra/commit/29bc00df6b199f96d0c7123e4fbde451b063ba6a). It holds the macOS, Windows and Linux packages, `SHA256SUMS` and `BUILD.txt`.
+**[Download main build 242](https://github.com/protocodus/virtual-instrument-keyra/actions/runs/50016808528/artifacts/17102672365)**, built from [`bd488c69c3cf`](https://github.com/protocodus/virtual-instrument-keyra/commit/bd488c69c3cfa534cf152a03f375a622e34373de). It holds the macOS, Windows and Linux packages, `SHA256SUMS` and `BUILD.txt`.
 <!-- build-download-end -->
 
 ---
