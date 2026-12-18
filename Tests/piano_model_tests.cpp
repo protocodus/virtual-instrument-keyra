@@ -4629,6 +4629,45 @@ int main(){
       std::cout<<"Restrike 100 ms (key-up "<<keyUp<<") HF (>2 kHz): restrike="<<restrikeHf<<" dB vs solo="<<soloHf<<" dB\n";
       check(two.finite()&&restrikeHf<soloHf-.1,"rapid soft restrike via triggerKeyDown+strike exhibits compliant softer HF");
     }
+    // Boundary-continuity and auxiliary-mic calibration regression guards:
+    // 1. Studio Grand duplex entry across B4/C5/C#5 (MIDI 71..73, duplexFrom = 51)
+    //    must ramp smoothly without an abrupt >8 dB release ring outlier.
+    {
+      auto measureRing=[&](int midi){
+        Controls c=bare();c.body=Body::studioGrand;
+        std::fill_n(c.mic,keyra::model::micCount,0.f);c.mic[keyra::model::micClose]=.7f;c.mic[keyra::model::micXY]=.7f;
+        c.duplex=1.f;c.sympathetic=0.f;c.roomHeard=false;
+        b.start(c);piano.holdDamper(keyOf(midi),true);piano.strike(keyOf(midi),64.f/127.f);b.run(.60);piano.holdDamper(keyOf(midi),false);b.run(.45);
+        return b.take.db(.95,1.03)-b.take.db(0.,.50);
+      };
+      const double ringB4=measureRing(71),ringC5=measureRing(72),ringCs5=measureRing(73);
+      check(std::abs(ringC5-.5*(ringB4+ringCs5))<5.0,
+            "Studio Grand duplex onset ramps smoothly across B4/C5/C#5 release ring");
+    }
+    // 2. Baby Grand short-scale wound/plain break (C3/C#3, MIDI 48/49) keeps sufficient
+    //    plain break tension and continuous attack relative to neighbours.
+    {
+      check(piano.report(Body::babyGrand,keyOf(49)).tension>=640.,
+            "Baby Grand keeps plain-wire tension >= 640 N at wound-to-plain break C#3");
+      auto measureAttack=[&](int midi){
+        Controls c=bare();c.body=Body::babyGrand;c.roomHeard=false;
+        b.start(c);piano.holdDamper(keyOf(midi),true);piano.strike(keyOf(midi),64.f/127.f);b.run(.50);
+        return b.take.db(0.,.05)-b.take.db(0.,.50);
+      };
+      const double attC3=measureAttack(48),attCs3=measureAttack(49),attD3=measureAttack(50);
+      check(std::abs(attCs3-.5*(attC3+attD3))<2.0,
+            "Baby Grand C#3 attack remains continuous across wound-to-plain break");
+    }
+    // 3. Physical pickup conditioning caps attack-pull workarounds across all mics
+    //    and keeps Tube pickup nulls compact (down from 11 in 3.5.1).
+    {
+      check(keyra::model::keyAttackPullRatios.size()<=10,
+            "pickup null conditioning keeps keyAttackPullRatios compact (<= 10)");
+      std::size_t tubeCount=0;
+      for(const auto& entry:keyra::model::keyAttackPullRatios)
+        if(entry.mic==keyra::model::micTube)++tubeCount;
+      check(tubeCount<=3,"physical Tube pickup conditioning keeps Tube attack-pull entries <= 3");
+    }
   }
   std::cout<<"piano_model_failures="<<failures<<'\n';
   return failures?1:0;

@@ -50,6 +50,29 @@ committed; `Docs/decisions.md` records the verdicts. The
 
 ## Version history
 
+### 3.5.2 — 2026-12-18 — smoother breaks and cleaner mic calibration
+
+- Smoothed the grand duplex onset over five semitones (`C5..E5`) so Studio
+  Grand's `C5` release ring no longer jumps sharply above its neighbours.
+- Raised short-scale plain break tension to at least `645 N` (targeting Baby
+  Grand's `C#3` break without changing Concert, Parlor, Upright, or Studio
+  strings) and smoothed wound-to-plain stray tuning, horizontal polarisation,
+  and bass LF bypass transitions.
+- Added frequency-local, phase-preserving cancellation-null conditioning
+  (`calibrateMicNulls`) across all five microphones (`-10.5 dB` extreme Close
+  floor, `-4.5 dB` auxiliary floor) plus symmetric L/R `SignBalance` on
+  auxiliary diffuse HF rays, preserving `ClosePickup.h` and consistent
+  `micLevel` anchors.
+- Switched physical sympathetic/duplex bridge drive (`standardVoicing`) to
+  smooth scale voicing (`trim`) rather than inverting `micClose`'s per-key
+  radiation nulls (matching `KeyraLevels` calibration), eliminating `+12 dB`
+  duplex release-ring spikes such as Studio Grand `C5`.
+- Updated `External/ProtocodusDSP` to `f761693` (`SignBalance` and primed-path
+  `ParaunitaryScatter` used by `harpScatter` and `DiffuseRoom`) and added
+  boundary-continuity and attack-pull budget guards in `piano_model_tests.cpp`.
+- Benchmarks remain neutral vs 3.5.1 (Salamander Grand `<= 0.05 dB`, Helsinki
+  Upright `<= 0.06 dB`, zero regressions).
+
 ### 3.5.1 — 2026-12-17 — a denser hall
 
 The concert hall answers a note with more separate echoes in its first

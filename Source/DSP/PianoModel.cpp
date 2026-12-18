@@ -14,6 +14,7 @@
 #include "ProtocodusDSP/Math/FastMath.h"
 #include "ProtocodusDSP/Math/Random.h"
 #include "ProtocodusDSP/Math/RandomBits.h"
+#include "ProtocodusDSP/Math/SignBalance.h"
 #include "ProtocodusDSP/Modal/SympatheticBank.h"
 #include "ProtocodusDSP/Physics/HertzContact.h"
 #include "ProtocodusDSP/Reverbs/ConcertHall.h"
@@ -748,9 +749,19 @@ void designStrings(Tables& t,int body) noexcept {
     k.strings=i<d.monochords?1:i<d.trichords?2:3;
     k.wound=i<d.plain;
     double core;
+    const double fBreak=440*math::Pow(2.,(d.plain-48)/12.);
+    const double lBreak=plainLength(d.plain);
+    constexpr double coreBreak=1.125e-3;
+    const double muBreak=steelDensity*pi*coreBreak*coreBreak/4;
+    const double tBreak=4*lBreak*lBreak*fBreak*fBreak*muBreak;
+    // [estimate] 645 N matches Concert (651.8 N) and Parlor (648.6 N) break tension
+    // so only short-scale Baby Grand (565.3 N) receives core scaling, capped at 1.10x.
+    const double breakBoost=tBreak<645.?std::min(1.10,math::Sqrt(645./tBreak)):1.;
     if(!k.wound){
-      // Plain wire from 0.775 mm at the top to 1.125 mm at the break.
-      core=(.775+.35*(87-i)/(87.-d.plain))*1e-3;
+      // Plain wire from 0.775 mm at the top to ~1.125 mm at the break (scaled up
+      // gently on short-scale pianos so break tension stays >= ~645 N).
+      const double u=(87-i)/(87.-d.plain);
+      core=(.775+.35*u)*1e-3*mix(1.,breakBoost,math::Pow(u,2.5));
       k.length=plainLength(i);
       k.density=steelDensity*pi*core*core/4;
       k.tension=4*k.length*k.length*k.hertz*k.hertz*k.density;
@@ -1018,10 +1029,11 @@ void designStrings(Tables& t,int body) noexcept {
     // Salamander's partials from C3 to B4, which stand 0.59 cents from the
     // stiff string's (the concert grand's 0.27 without this, 0.63 with).
     const double plainStray=.45*(1-clamp((i-51)/12.,0,1));
-    const double woundStray=k.strings==1?3.2:1.5;
+    const double baseWoundStray=k.strings==1?3.2:1.5;
+    const double keyStray=k.wound?mix(plainStray,baseWoundStray,cosineRamp((d.plain-i)/4.)):plainStray;
     for(int j=0;j<3;++j){Rng q=seeded(body,i,57+j);
       k.stray[j][0]=1;
-      for(int n=2;n<=maxKv;++n)k.stray[j][n-1]=static_cast<float>(math::Pow(2.,(k.wound?woundStray:plainStray)*q.normal()/1200));}
+      for(int n=2;n<=maxKv;++n)k.stray[j][n-1]=static_cast<float>(math::Pow(2.,keyStray*q.normal()/1200));}
     // Nor does a wound string sit the same on its bridge pins along the
     // bridge as down into it: each partial's two polarisations stand a hair
     // apart, 0.5 cents for one deviation, and beat. With one split for all
@@ -1201,6 +1213,150 @@ void calibrateClosePair(Tables& t) noexcept {
       for(int part=0;part<2;++part)for(int k=0;k<t.modes;++k){
         const auto x=row[part][k];
         scatter[ch][part][k]+=static_cast<float>(weight[k]*(a*x.Real()+b*x.Imag()));
+      }
+    }
+  }
+}
+// Lift deep single-key cancellation nulls smoothly onto each microphone's own
+// curve across [400 Hz, 1.04*crossover] using a local mode window
+// (fk >= 350 Hz and fk in [0.75*hz, 1.35*hz]) and zero inter-mic phase rotation
+// (turn = 0), touching only keys deeper than the floor:
+//   - micClose: -10.5 dB extreme-null-only floor [estimate] leaves healthy Close
+//     keys (including Concert Grand, worst dip -5.3 dB) bit-identical to
+//     ClosePickup.h + calibrateClosePair while lifting Studio C5/G5/A#6 & Baby G#6;
+//   - auxiliary mics (XY, Live, Distant, Tube): -4.5 dB floor [estimate],
+//     2.15 stereo balance cap (~6.6 dB) and 0.55 direct-scatter floor [estimate].
+void calibrateMicNulls(Tables& t) noexcept {
+  using math::Complex;
+  constexpr double rate=48000.;
+  const auto hp0=filters::Design(Shape::HighPass,t.crossover,.5412,0.,rate);
+  const auto hp1=filters::Design(Shape::HighPass,t.crossover,1.3066,0.,rate);
+  const auto lp=filters::Design(Shape::LowPass,8000.,.54,0.,rate);
+  const auto bhp=filters::Design(Shape::HighPass,t.besideLow,.7071067811865476,0.,rate);
+  const double pole=math::Exp(-2*pi*t.besideHigh/rate);
+  double omegaTab[maxModes],sTab[maxModes],cosTab[maxModes],sinTab[maxModes],expTab[maxModes];
+  for(int k=0;k<t.modes;++k){
+    const double omega=2*pi*t.modeHertz[k],s=.5*omega*t.modeLoss[k];
+    omegaTab[k]=omega;sTab[k]=s;
+    cosTab[k]=math::Cos(omega/rate);sinTab[k]=math::Sin(omega/rate);
+    expTab[k]=math::Exp(-s/rate);
+  }
+  for(int mic=micClose;mic<micCount;++mic){
+    const auto& spec=t.mic[mic];
+    auto& scatter=t.diffuse[mic];
+    const bool isMono=(mic==micTube);
+    const double maxRatio=isMono?1.:2.15;
+    double maxScatterMag[maxModes]{};
+    for(int k=0;k<t.modes;++k){
+      double pSc=0.,pDir=0.;
+      for(int ch=0;ch<(isMono?1:2);++ch){
+        pSc+=static_cast<double>(scatter[ch][0][k])*scatter[ch][0][k]+static_cast<double>(scatter[ch][1][k])*scatter[ch][1][k];
+        const double d0=t.direct[mic][ch][0][k]+spec.floor*t.floor[mic][ch][0][k]+spec.lid*t.lid[lidStops-1][mic][ch][0][k];
+        const double d1=t.direct[mic][ch][1][k]+spec.floor*t.floor[mic][ch][1][k]+spec.lid*t.lid[lidStops-1][mic][ch][1][k];
+        pDir+=d0*d0+d1*d1;
+      }
+      const double denom=isMono?1.:2.;
+      maxScatterMag[k]=2.5*std::max(math::Sqrt(pSc/denom),.55*math::Sqrt(pDir/denom));
+    }
+    double baseWeight[maxModes]{};
+    for(int k=0;k<t.modes;++k)baseWeight[k]=maxScatterMag[k]*maxScatterMag[k];
+    const auto keyTransfer=[&](int i,Complex& h0Out,Complex& h1Out,Complex* row0,Complex* row1){
+      const auto& key=t.keys[i];
+      const double hz=key.hertz*math::Pow(2.,key.stretchCents/1200.);
+      int at=0;float fraction=0;
+      bridgeSegment(key,at,fraction);
+      fraction=trebleBridgeMix(i,fraction);
+      const double w=2*pi*hz;
+      const Complex z=math::Polar(1.,-w/rate),one(1.,0.);
+      const auto response=[&](const Biquad& f){
+        return (Complex(f.b0,0.)+z*(Complex(f.b1,0.)+z*f.b2))/(one+z*(Complex(f.a1,0.)+z*f.a2));
+      };
+      const auto high=response(hp0)*response(hp1)*response(lp);
+      const auto beside=response(bhp)*(t.besideGain*(1.-pole))/(one-z*pole);
+      const auto tap=[&](HfTap a){return math::Polar(a.gain,-w*math::Round(a.seconds*rate)/rate);};
+      Complex h[2]{};
+      for(int ch=0;ch<(isMono?1:2);++ch)for(int p=at;p<=at+1;++p){
+        const auto main=tap(t.hfDirect[mic][ch][p])+tap(t.hfFloor[mic][ch][p])*spec.floor+
+           tap(t.hfLid[lidStops-1][mic][ch][p])*(spec.lid*micHfLidScale(t.design.upright,mic,p));
+        Complex side{};
+        for(const auto& ray:t.hfDiffuse[mic][ch][p])side+=tap(ray)*.45;
+        h[ch]+=((high+beside)*main+beside*side)*(p==at?1.-fraction:fraction);
+      }
+      for(int k=0;k<t.modes;++k){
+        const double force=mix(t.modeIn[at][k],t.modeIn[at+1][k],fraction);
+        const Complex delay=z*expTab[k];
+        const Complex a=one-delay*cosTab[k],b=delay*sinTab[k];
+        const Complex g=Complex(force/rate,0.)/(a*a+b*b);
+        const Complex r0=g*a,r1=g*b;
+        if(row0)row0[k]=r0;
+        if(row1)row1[k]=r1;
+        for(int ch=0;ch<(isMono?1:2);++ch)
+          h[ch]+=r0*(t.direct[mic][ch][0][k]+spec.floor*t.floor[mic][ch][0][k]+spec.lid*t.lid[lidStops-1][mic][ch][0][k]+scatter[ch][0][k])
+                +r1*(t.direct[mic][ch][1][k]+spec.floor*t.floor[mic][ch][1][k]+spec.lid*t.lid[lidStops-1][mic][ch][1][k]+scatter[ch][1][k]);
+      }
+      if(isMono)h[1]=h[0];
+      h0Out=h[0];h1Out=h[1];
+    };
+    double levelDb[keyCount]{},refDb[keyCount]{};
+    for(int i=0;i<keyCount;++i){
+      Complex h0,h1;
+      keyTransfer(i,h0,h1,nullptr,nullptr);
+      levelDb[i]=10.*math::Log10(std::max(math::Norm(h0)+math::Norm(h1),1e-30));
+    }
+    evenScale(levelDb,refDb);
+    for(int pass=0;pass<4;++pass){
+      constexpr double stepGain=.55;
+      for(int i=0;i<keyCount;++i){
+        const auto& key=t.keys[i];
+        const double hz=key.hertz*math::Pow(2.,key.stretchCents/1200.);
+        if(hz<400.||hz>1.04*t.crossover)continue;
+        Complex h[2]{},row[2][maxModes];
+        keyTransfer(i,h[0],h[1],row[0],row[1]);
+        double aa=0,ab=0,bb=0,weight[maxModes];
+        for(int k=0;k<t.modes;++k){
+          const double fk=t.modeHertz[k];
+          if(fk<350.||fk<.75*hz||fk>1.35*hz){weight[k]=0.;continue;}
+          weight[k]=baseWeight[k]*(math::Norm(row[0][k])+math::Norm(row[1][k]));
+          for(int part=0;part<2;++part){
+            const auto x=row[part][k];
+            aa+=weight[k]*x.Real()*x.Real();
+            ab+=weight[k]*x.Real()*x.Imag();
+            bb+=weight[k]*x.Imag()*x.Imag();
+          }
+        }
+        const double reg=1.e-5*(aa+bb);
+        const double aaR=aa+reg,bbR=bb+reg,det=aaR*bbR-ab*ab;
+        if(!(aaR>0.&&bbR>0.&&det>1.e-12*aaR*bbR))continue;
+        const double l=math::Abs(h[0]),r=math::Abs(h[1]);
+        const double curTot=l*l+r*r;
+        if(!(curTot>1e-24))continue;
+        const double nullFloorDb=(mic==micClose)?10.5:4.5;
+        const double minTot=math::Pow(10.,(refDb[i]-nullFloorDb)/10.);
+        if(curTot>=minTot)continue;
+        const double tgtTot=minTot;
+        const double rawRatio=isMono?1.:((mic==micClose)?(l>1e-15?r/l:1.):clamp(l>1e-15?r/l:maxRatio,1./maxRatio,maxRatio));
+        const double magL=math::Sqrt(tgtTot/(1.+rawRatio*rawRatio)),magR=rawRatio*magL;
+        const Complex one(1.,0.);
+        const Complex uL=l>1e-15?h[0]/l:(r>1e-15?h[1]/r:one);
+        const Complex uR=r>1e-15?h[1]/r:(l>1e-15?h[0]/l:one);
+        const Complex target[2]{uL*magL,uR*magR};
+        const int chEnd=isMono?1:2;
+        for(int ch=0;ch<chEnd;++ch){
+          const Complex error=(target[ch]-h[ch])*stepGain;
+          const double a=(bbR*error.Real()-ab*error.Imag())/det,b=(aaR*error.Imag()-ab*error.Real())/det;
+          for(int part=0;part<2;++part)for(int k=0;k<t.modes;++k){
+            const auto x=row[part][k];
+            scatter[ch][part][k]+=static_cast<float>(weight[k]*(a*x.Real()+b*x.Imag()));
+          }
+          for(int k=0;k<t.modes;++k){
+            const double mag=math::Hypot(scatter[ch][0][k],scatter[ch][1][k]);
+            if(mag>maxScatterMag[k]&&mag>0.){
+              const float sc=static_cast<float>(maxScatterMag[k]/mag);
+              scatter[ch][0][k]*=sc;scatter[ch][1][k]*=sc;
+            }
+          }
+        }
+        if(isMono)for(int part=0;part<2;++part)for(int k=0;k<t.modes;++k)scatter[1][part][k]=scatter[0][part][k];
       }
     }
   }
@@ -1405,6 +1561,36 @@ void designBoard(Tables& t,int body){
         diffSign[1][p][e]=(!d.upright&&mic==micClose)?(e==4?-s0:s0):s1;
         diffChOffset[0][p][e]=.00055*taps.uniform();
         diffChOffset[1][p][e]=.00055*taps.uniform();
+      }
+      // On auxiliary microphones (leaving Close HF diffuse rays bit-identical to
+      // the offline ClosePickup.h fit), balance the 6 diffuse ray polarities per
+      // bridge point across both L and R channels via minimax spectral balancing
+      // (SignBalance) so diffuse taps do not stack into crest/comb peaks.
+      if(mic!=micClose){
+        constexpr int balanceBins=32;
+        float rows[hfDiffuseTaps][4*balanceBins]{};
+        float balSum[4*balanceBins]{};
+        std::int8_t balSigns[hfDiffuseTaps]{};
+        float ch1Rel[hfDiffuseTaps]{};
+        for(int e=0;e<hfDiffuseTaps;++e){
+          ch1Rel[e]=(e<2)?1.f:((e==2)?-1.f:((diffSign[1][p][e]==-diffSign[0][p][e])?-1.f:1.f));
+          const double sec0=diffBaseSec[p][e]+diffChOffset[0][p][e];
+          const double sec1=diffBaseSec[p][e]+diffChOffset[1][p][e];
+          for(int b=0;b<balanceBins;++b){
+            const double w=2.*pi*(250.*math::Pow(16.,b/(balanceBins-1.)));
+            rows[e][2*b]=hfTapAmp[e]*static_cast<float>(math::Cos(w*sec0));
+            rows[e][2*b+1]=hfTapAmp[e]*static_cast<float>(math::Sin(w*sec0));
+            rows[e][2*balanceBins+2*b]=ch1Rel[e]*hfTapAmp[e]*static_cast<float>(math::Cos(w*sec1));
+            rows[e][2*balanceBins+2*b+1]=ch1Rel[e]*hfTapAmp[e]*static_cast<float>(math::Sin(w*sec1));
+          }
+        }
+        math::BalanceSigns(&rows[0][0],hfDiffuseTaps,4*balanceBins,balSigns,balSum,4);
+        const int pointFlip=diffSign[0][p][0];
+        for(int e=0;e<hfDiffuseTaps;++e){
+          const int sb=pointFlip*static_cast<int>(balSigns[e]);
+          diffSign[0][p][e]=sb;
+          diffSign[1][p][e]=(ch1Rel[e]<0.f)?-sb:sb;
+        }
       }
     }
     for(int ch=0;ch<2;++ch)for(int p=0;p<points;++p){
@@ -1677,6 +1863,8 @@ void designBoard(Tables& t,int body){
       for(int p=0;p<points;++p)for(int ch=0;ch<2;++ch){
         double e=0;
         if(p>=ribbed::kTreblePoints){
+          // [estimate] 1.5-point cosine taper avoids a hard LF bypass step at the bass bridge break.
+          const double bassBlend=cosineRamp((p-(ribbed::kTreblePoints-.5))/1.5);
           for(int k=0;k<t.modes;++k){
             if(t.modeHertz[k]<lfLo||t.modeHertz[k]>=122.)continue;
             const double fk=t.modeHertz[k],gk=math::Exp(-pi*fk*t.modeLoss[k]/refSr);
@@ -1684,7 +1872,7 @@ void designBoard(Tables& t,int body){
             const double h2=static_cast<double>(heard[ch][0][k])*heard[ch][0][k]+static_cast<double>(heard[ch][1][k])*heard[ch][1][k];
             e+=.5*(in*in)*h2/std::max(1.-gk*gk,1e-9);
           }
-          e*=lfBodyEnergy;
+          e*=lfBodyEnergy*bassBlend;
         }
         t.lfPointGain[mic][ch][p]=static_cast<float>(e);
       }
@@ -1780,6 +1968,7 @@ void designBoard(Tables& t,int body){
   for(int ch=0;ch<2;++ch)for(int part=0;part<2;++part)
     for(int k=0;k<t.modes;++k)
       t.diffuse[micClose][ch][part][k]+=closeScatterChange[body][ch][part][k];
+  calibrateMicNulls(t);
   for(int p=0;p<points;++p)for(int q=0;q<points;++q){
     const double d=math::Abs(static_cast<double>(p-q))*keyboardWidth/(points-1.);
     const double bd=frameBeta*d;
@@ -2937,7 +3126,8 @@ struct Piano::Impl {
     v.strings=key.strings;
     v.partials=count;
     v.apart=key.strings>1?std::min(count,maxKv):0;
-    v.across=std::min(count,key.wound?maxKh:plainKh);
+    const int acrossLimit=key.wound?static_cast<int>(mix(plainKh,maxKh,cosineRamp((table->design.plain-index)/4.))):plainKh;
+    v.across=std::min(count,acrossLimit);
     v.longitudinal=index<52?std::min(count,maxKl):0;
     bridgeSegment(key,v.point,v.pointMix);v.pointMixHf=trebleBridgeMix(index,v.pointMix);
     // False beats grow with the strings' age; grands add Detune-gated treble bridge anisotropy.
@@ -4867,6 +5057,8 @@ struct Piano::Impl {
       // into bankUp (partials 13-28), keeping the gate invariant to Tuning/Stretch.
       const bool hasDuplex=table->design.duplex&&i>=duplexFrom;
       bankHasDuplex[i]=hasDuplex;bankSpeaking[i]=hasDuplex?bankPartials:bankSlots;
+      // [estimate] 5-semitone onset ramp (C5..E5) avoids a +15.7 dB Studio Grand C5 release-ring step.
+      const double duplexRamp=hasDuplex?cosineRamp((i-(duplexFrom-1))/5.):0.;
       const bool hasUpper=!hasDuplex&&key.partials>bankSlots&&key.hertz*key.ratio[bankSlots-1]<3.5*table->crossover;
       bankUpperActive[i]=hasUpper;
       const auto clearSlot=[](float& re,float& im,float& in,float& out,float& cs,float& sn,float& op,float& dp,float& nap){
@@ -4931,7 +5123,7 @@ struct Piano::Impl {
         bankOpen[at]=static_cast<float>(math::Exp(-loss/sampleRate));
         bankDamped[at]=bankOpen[at];
         bankNap[at]=0.f;
-        const double amount=4.2*controls.duplex;
+        const double amount=4.2*controls.duplex*duplexRamp;
         if(amount==0&&bankIn[at]!=0&&(bankRe[at]!=0||bankIm[at]!=0)){
           // A kick first changes velocity. Stopping its drive before the
           // next boundary must let it coast even if it has yet to pull on
@@ -5240,6 +5432,11 @@ struct Piano::Impl {
     roomUp*=roomOfDistant;
     for(int i=0;i<keyCount;++i){
       const float trim=static_cast<float>(math::Pow(10.,scaleTrimDb(i,t.design.upright)/20));
+      // `bridged` drives open sympathetic strings, duplex scales, and the harp
+      // at other frequencies (own.bridge cancels self-excitation). Use the
+      // smooth scale voicing rather than inverting micClose's radiation nulls,
+      // which otherwise over-drives duplex rings (e.g. Studio Grand C5).
+      standardVoicing[i]=trim;
       const float* heard=keyHeard[body][i];
       const float* softHeard=keySoft[body][i];
       double got=0,even=0,individualPower=0,attackPowerChange=0,unshapedPower=0,gotSoft=0,individualSoft=0,distantHeard=0;
@@ -5254,9 +5451,6 @@ struct Piano::Impl {
         individualSoft+=level[a]*level[a]**softHeard;
         const auto& attack=attackVoicing[a][i];
         const double unshaped=attack.unshapedPower>0?attack.unshapedPower:measured;
-        // The physical sympathetic strings keep their original close reference
-        // when a microphone receives separate first and settled calibration.
-        if(a==micClose)standardVoicing[i]=attack.unshapedPower>0?static_cast<float>(math::Sqrt(target/unshaped)):solo;
         even+=level[a]*level[a]*target;
         const double power=level[a]*level[a]*measured;
         individualPower+=power;

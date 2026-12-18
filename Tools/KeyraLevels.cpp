@@ -546,19 +546,19 @@ Voicing voice(int body){
       voicing.heard[key][at++]=meanProduct(strings[a],strings[b])/close;
   }
   // The softest blows as each pair hears them voiced by the table above:
-  // with its pull and its first arrival's, and with the close pair's pull
-  // on the open strings, which the model keeps whatever pairs are up
-  // (mixMics, standardVoicing). A top key's softest blow leaves as much in
-  // the open strings beside it as in its own, and measured with the pair's
-  // pull on both, a key in a pair's null (the parlor grand's A#7 through
-  // the tube microphone, pulled 14 dB) read 4.8 dB over what it plays. The
-  // products are written per unit pull, as keyHeard's are.
+  // with its pull and its first arrival's, and with the smooth scale
+  // voicing `trim` on the open strings, which the model keeps whatever pairs
+  // are up (mixMics, standardVoicing) so a single microphone's spatial null
+  // never inflates physical bridge or duplex drive. A top key's softest blow
+  // leaves as much in the open strings beside it as in its own, and measured
+  // with the pair's pull on both, a key in a pair's null (the parlor grand's
+  // A#7 through the tube microphone, pulled 14 dB) read 4.8 dB over what it
+  // plays. The products are written per unit pull, as keyHeard's are.
   std::array<KeyLevels,pairs> softVoiced{};
   const bool upright=body==static_cast<int>(keyra::model::Body::upright);
   for(int key=0;key<keys;++key){
     const double close=std::pow(10.,even[0][key]/10),trim=std::pow(10.,keyra::model::scaleTrimDb(key,upright)/20);
-    const double openPower=voicing.unshapedPower[0][key]>0?voicing.unshapedPower[0][key]:voicing.heard[key][0];
-    const auto open=static_cast<float>(std::sqrt(voicing.even[key][0]/openPower));
+    const auto open=static_cast<float>(trim);
     std::vector<float> strings[pairs];double pull[pairs];
     for(int pair=0;pair<pairs;++pair){
       pull[pair]=std::sqrt(voicing.even[key][pair]/voicing.heard[key][static_cast<std::size_t>(pair*pairs-pair*(pair-1)/2)]);
