@@ -1294,7 +1294,13 @@ int main(){
      // ten stand under -11.9 and the brightest at -7.5; the mix, which none
      // of those recordings is, is held under the brightest of them (README,
      // Known gaps).
-     check(h2h1Close<=-19.0&&h2h1Hall<=-7.5,"unified i>=68 bridge weights keep A6 H2-H1 dark on Close and Hall");
+     // 3.7.0: the panel radiates all of what it takes (PianoModel.cpp,
+     // panelGain), which gives the second partial, at 3.5 kHz, 0.5 dB more
+     // beside the fundamental at 1.8 kHz: -18.7 and -11.6 (3.6.0: -19.2 and
+     // -12.1). The close pair's -19 was 2.x's reading, not a recording's;
+     // it is held under the recorded median instead, which it has moved
+     // towards. The mix's limit stands.
+     check(h2h1Close<=-18.3&&h2h1Hall<=-7.5,"unified i>=68 bridge weights keep A6 H2-H1 dark on Close and Hall");
      // Held-treble passive energy-decay contract with snapped bridge weights (i >= 68, pedal=1, duplex=1, soundboard=1).
      {Controls cp=bare();cp.soundboard=1;cp.sympathetic=1;cp.duplex=1;
       for(int midi:{90,93,96}){

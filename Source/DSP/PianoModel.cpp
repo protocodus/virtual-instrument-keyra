@@ -108,6 +108,7 @@ constexpr int bankUpperSlots=16; // partials 13..28 (4 Four vectors) for non-dup
 static_assert(bankUpperSlots==16,"the upper open strings' modes fill four vectors");
 constexpr int chunk=32;
 constexpr int hfTapsPerPoint=4,hfDiffuseTaps=6,compactClosePoints=5;
+constexpr int tapReads=4; // samples a tap between two of the host's reads (Impl::TapRead)
 constexpr int roomLines=32,roomSpreads=3;
 // Four spatial bridge zones feed a Hadamard network above modesTop.
 // The lines decay with T60 = 2.2 / (f eta) up to about 4 kHz.
@@ -180,6 +181,8 @@ constexpr std::uint32_t maxVoiceForceBits=0x49742400u;  // 1.0e6f N (>50x fff pe
 constexpr std::uint32_t maxBusPressureBits=0x47c35000u; // 1.0e5f Pa (~194 dB SPL)
 // The width of felt on the string, metres (the keys' shape, below).
 double feltWidth(int key) noexcept {return mix(.008,.003,key/87.);}
+// The most modes above the kept count whose give under the hammer is summed.
+constexpr int restModes=512;
 // cos and sin of an angle in radians via FastMath::SinCos (0.8 ulp across all
 // angles, keeping unit-circle length without renormalization); every partial
 // sounding is retuned through here while the pitch bends.
@@ -2256,7 +2259,7 @@ struct Piano::Impl {
   float pedalSpeedScale=1.f;
   bool pedalKnown=false;     // setPedal() has said where the pedal stands since reset()
   // This strike's share of the hammer's play (strikeTiltSpread).
-  double strikeTilt=0,strikeFelt=0;float strikeShape[maxK]{};
+  double strikeTilt=0,strikeFelt=0,strikeAt=0;float strikeShape[maxK]{}; // strikeAt: where this blow meets the string, as a share of its length
   // Plucked, the hammer still meets the string by its own shape (blowShape),
   // and each force keeps its fundamental's strength through the shape the two
   // enter by (Piano::strike).
@@ -2384,6 +2387,38 @@ struct Piano::Impl {
   // Above the modes: each point's force, high-passed, delayed to each
   // microphone.
   struct Tap {int point,pointOffset,delay;float gain;};
+  // The most taps one point holds for one output: the direct arrival, the
+  // floor's, two lid stops' and the rib scatter, each read at tapReads samples.
+  static constexpr int pointTaps=(hfTapsPerPoint+hfDiffuseTaps)*tapReads;
+  // Where a tap is read. Its delay was set, and everything heard through it
+  // fitted, on the 48 kHz grid, so that grid's delay is the tap's. At 48, 96
+  // and 192 kHz it is a whole number of the host's samples. At 44.1, 88.2
+  // and 176.4 kHz it falls between two, and is read there by the cubic
+  // through the four samples around it (Lagrange): within 0.8 dB to 10 kHz
+  // at 44.1 kHz. To 3.6.0 every tap went to the host's nearest sample, a
+  // different comb of arrivals at every rate: from 9 to 16 kHz single top
+  // keys stood up to 9.5 dB apart in a channel between 44.1 and 48 kHz
+  // (the concert grand's distant pair; 2.6 now).
+  struct TapRead {int count=0,delay[tapReads]{};double weight[tapReads]{};};
+  static TapRead tapRead(double seconds,double sampleRate,int maxDelay) noexcept {
+    const int grid=static_cast<int>(seconds*48000.+.5);
+    const double frames=grid*sampleRate/48000.;
+    const int whole=static_cast<int>(frames);
+    const double part=frames-whole;
+    TapRead r;
+    if(part<1e-9||part>1-1e-9||whole<1||whole+2>maxDelay){
+      r.count=1;r.delay[0]=std::min(maxDelay,static_cast<int>(frames+.5));r.weight[0]=1;
+      return r;
+    }
+    const double t=part+1;
+    r.count=tapReads;
+    for(int k=0;k<tapReads;++k)r.delay[k]=whole-1+k;
+    r.weight[0]=-(t-1)*(t-2)*(t-3)/6;
+    r.weight[1]=t*(t-2)*(t-3)/2;
+    r.weight[2]=-t*(t-1)*(t-3)/2;
+    r.weight[3]=t*(t-1)*(t-2)/6;
+    return r;
+  }
   struct SharedTap {int point,pointOffset,delay;float g0,g1;};
   struct DualAdjTap {int point,pointOffset,delayHi;float gHi0,gLo0,gHi1,gLo1;};
   struct AdjTap {int point,pointOffset,delayHi;float gHi,gLo;};
@@ -2393,22 +2428,22 @@ struct Piano::Impl {
   static constexpr int lineSpan=lineSize+chunk,lineStride=lineSpan+chunk;
   static constexpr int besideMaxSpan=besideLineSize+chunk,besideMaxStride=besideMaxSpan+chunk;
   int lineAt=0,besideAt=0,besideSpan=lineSpan,besideStride=lineStride;
-  Tap taps[outs][points*hfTapsPerPoint+compactClosePoints]{};int tapCount[outs]{},tapTrebleCount[outs]{};
+  Tap taps[outs][points*hfTapsPerPoint*tapReads]{};int tapCount[outs]{},tapTrebleCount[outs]{};
   // Beside the modes: each point's force through the board's filter, to
   // each microphone by the direct path, the floor, the lid and rib scatter.
-  Tap tapsBeside[outs][points*hfDiffuseTaps]{};int tapBesideCount[outs]{};
+  Tap tapsBeside[outs][points*hfDiffuseTaps*tapReads]{};int tapBesideCount[outs]{};
   bool pairSharedMainTaps[micCount+1]{};
   struct SinglePlan {
-    static constexpr int maxMain=points*hfTapsPerPoint+compactClosePoints;
-    static constexpr int maxBeside=points*hfDiffuseTaps;
+    static constexpr int maxMain=points*hfTapsPerPoint*tapReads;
+    static constexpr int maxBeside=points*hfDiffuseTaps*tapReads;
     AdjTap adjMain[maxMain]{};int adjMainTreble=0,adjMainCount=0;
     Tap singleMain[maxMain]{};int singleMainTreble=0,singleMainCount=0;
     AdjTap adjBeside[maxBeside]{};int adjBesideCount=0;
     Tap singleBeside[maxBeside]{};int singleBesideCount=0;
   };
   struct PairPlan {
-    static constexpr int maxMain=points*hfTapsPerPoint+compactClosePoints;
-    static constexpr int maxBeside=points*hfDiffuseTaps;
+    static constexpr int maxMain=points*hfTapsPerPoint*tapReads;
+    static constexpr int maxBeside=points*hfDiffuseTaps*tapReads;
     SharedTap sharedMain[maxMain]{};int sharedMainTreble=0,sharedMainCount=0;
     DualAdjTap dualAdjMain[maxMain]{};int dualAdjMainTreble=0,dualAdjMainCount=0;
     AdjTap adjMain0[maxMain]{};int adjMain0Treble=0,adjMain0Count=0;
@@ -2433,7 +2468,7 @@ struct Piano::Impl {
   static_assert(ribbed::kTreblePoints==12&&points==16&&hfZones==4&&hfLinesPerZone==4,"hf zone/point layout mismatch");
   static_assert(hfRingSize>=2*chunk,"hfRing shadow region requires non-overlapping wrap and head");
   int hfAt=0,hfMinDelay=0,hfDelay[hfLines]{},hfDelayKz[hfLinesPerZone][hfZones]{};
-  float hfB0Kz[hfLinesPerZone][hfZones]{},hfB1Kz[hfLinesPerZone][hfZones]{},hfA1=0,hfPowerNorm=0;
+  float hfB0Kz[hfLinesPerZone][hfZones]{},hfB1Kz[hfLinesPerZone][hfZones]{},hfPartKz[hfLinesPerZone][hfZones]{},hfA1=0,hfPowerNorm=0;
   float hfWeightedSignKz[outs][hfLinesPerZone][hfZones]{};
   static constexpr float hfSigns[outs][hfLines]{
     { 1,-1, 1,-1,  1, 1,-1,-1,  1,-1,-1, 1, -1, 1, 1,-1}, // Close L
@@ -2646,6 +2681,7 @@ struct Piano::Impl {
     float roomBondState[micCount][3]{},roomTopState[micCount][2]{};
     float earlyShelfIn[2*micCount]{},earlyShelfState[2*micCount]{};
     float hfRing[hfLinesPerZone][hfZones][hfRingSize+chunk]{},hfIn[hfLinesPerZone][hfZones]{},hfState[hfLinesPerZone][hfZones]{};
+    float hfPartIn[hfLinesPerZone][hfZones]{},hfPartOut[hfLinesPerZone][hfZones]{}; // each line's part of a sample: its allpass's last input and output
     BiquadState hfInputHp[hfZones][2]{};
     BiquadState lfHp[outs]{},lfLp[outs]{};
     protocodus::dsp::microphones::Microphone circuit[micCount][2]{};
@@ -2661,6 +2697,7 @@ struct Piano::Impl {
       math::MemSet(earlyShelfIn,0,sizeof(earlyShelfIn));math::MemSet(earlyShelfState,0,sizeof(earlyShelfState));
       math::MemSet(earlyDiffBuf,0,sizeof(earlyDiffBuf));
       math::MemSet(hfRing,0,sizeof(hfRing));math::MemSet(hfIn,0,sizeof(hfIn));math::MemSet(hfState,0,sizeof(hfState));
+      math::MemSet(hfPartIn,0,sizeof(hfPartIn));math::MemSet(hfPartOut,0,sizeof(hfPartOut));
       math::MemSet(highpass,0,sizeof(highpass));
       math::MemSet(hfInputHp,0,sizeof(hfInputHp));
       math::MemSet(besideHp,0,sizeof(besideHp));
@@ -2701,6 +2738,8 @@ struct Piano::Impl {
       roomTank.FlushTiny(still);
       for(auto& row:hfIn)for(float& x:row)if(fastAbsf(x)<still)x=0;
       for(auto& row:hfState)for(float& x:row)if(fastAbsf(x)<still)x=0;
+      for(auto& row:hfPartIn)for(float& x:row)if(fastAbsf(x)<still)x=0;
+      for(auto& row:hfPartOut)for(float& x:row)if(fastAbsf(x)<still)x=0;
     }
   };
   // Each direct pair has its own solo-calibrated force, board and room.
@@ -3332,17 +3371,15 @@ struct Piano::Impl {
       // time: left at the ribbed plate's level, every key from C6 up played
       // 3 to 8 dB quieter beside the middle of the keyboard (50 to 750 ms
       // after the blow) than 3.5.2 and than three reference grands and three
-      // reference uprights, which 3.5.2 stood within 2 dB of. So a partial
-      // pulls on the bridge by the square root of how much faster it dies
-      // with its strings together, the bridge's part and the string's own:
-      // the energy it gives the microphones over its life stays what it was
-      // on the ribbed plate. Where the string's own loss is most of a
-      // partial's, nothing changes. On the plate alone the gain would be the
-      // square root of panelTakes whatever the string loses, up to 11.8 dB
-      // above 3 kHz on every key, with every hammer voiced again on the
-      // recordings; that is not done (README, Known gaps).
-      const double taken=key.strings*key.couplingRe[k];
-      const double panelGain=math::Sqrt((taken+loss)/(taken/std::max(1.f,key.panelTakes[k])+loss));
+      // reference uprights, which 3.5.2 stood within 2 dB of. The power a
+      // partial gives the bridge is panelTakes times the ribbed plate's at
+      // the same swing, so it pulls by the square root of that, whatever
+      // the string itself loses: up to 11.8 dB above 3 kHz. 3.6.0 gave only
+      // as much as kept a partial's energy over its life what it was on the
+      // ribbed plate, which is nothing where the string's own loss is most
+      // of a partial's, the upper partials of every key under C6: those
+      // stood 1 to 2.5 dB low from 1 to 6 kHz on the grands (README, 3.7.0).
+      const double panelGain=math::Sqrt(std::max(1.f,key.panelTakes[k]));
       v.bridge[k]=static_cast<float>(panelGain*bridgeC*(k+1)*(1+key.inharmonicity*(k+1)*(k+1))*((k&1)?-1:1)*toneGain(key.tone,k+1));
       // The longitudinal force: stretching raises the tension by
       // E S pi^2 / (4 L^2) * sum of k^2 y_k^2, whose part at twice each
@@ -3604,6 +3641,37 @@ struct Piano::Impl {
         metHi+=static_cast<double>(c.shape[k])*c.imHi[k];
         giveHi+=term;
       }
+    }
+    // A string gives under its hammer by all of its modes, and those above
+    // the kept count were left out to 3.6.0, so the hammer met a string
+    // stiffer than the one it is on: by 0.67 um/N at C8, whose kept modes
+    // hold 1.25, by 0.90 at A7, 0.77 at C7, 0.46 at C6 and 0.23 at C4. The
+    // modes left out lie above 19.5 kHz, over anything a blow holds, so each
+    // answers the force as a spring, 2 shape^2 / (density length w^2) metres
+    // per newton, by the shape the kept modes are met with. Summed from the
+    // first mode left out until the felt's width has taken the shape away
+    // (the fourth zero of sin(a)/a, past which under a thousandth is left).
+    // Each string gives under its own share of the blow. It tells where
+    // the felt is as stiff as that, at the top: C7's fundamental stands
+    // 1 dB lower at velocity 64 and C8's 3, the softest blows 2 dB at C7
+    // and 11 at C8 (README, 3.7.0 and Known gaps).
+    {
+      const double w1=2*pi*key.hertz*tuningRatio(key,index);
+      const double dA=pi*strikeAt,dB=pi*feltWidth(index)/(2*key.length);
+      const double ca=math::Cos(dA),sa=math::Sin(dA),cb=math::Cos(dB),sb=math::Sin(dB);
+      double sinA=0,cosA=1,sinB=0,cosB=1;
+      math::SinCos(c.partials*dA,sinA,cosA);math::SinCos(c.partials*dB,sinB,cosB);
+      double sum=0;
+      for(int n=c.partials+1;n<=c.partials+restModes;++n){
+        const double nSinA=sinA*ca+cosA*sa,nCosA=cosA*ca-sinA*sa;
+        const double nSinB=sinB*cb+cosB*sb,nCosB=cosB*cb-sinB*sb;
+        sinA=nSinA;cosA=nCosA;sinB=nSinB;cosB=nCosB;
+        const double felt=n*dB;
+        if(felt>4*pi)break;
+        const double shape=sinA*sinB/felt,nn=static_cast<double>(n)*n;
+        sum+=shape*shape/(nn*(1+key.inharmonicity*nn));
+      }
+      giveLo+=2*sum/(key.density*key.length*w1*w1);
     }
     const int nUp8=(c.partials+7)&~7,apartUp8=(c.apart+7)&~7;
     for(int k=c.partials;k<nUp8;++k){
@@ -5257,7 +5325,7 @@ struct Piano::Impl {
     // A critically damped two-pole roll-off at 8.0 kHz lets C7-C8 H2/H3 breathe
     // naturally (instead of brickwalling 8-14 kHz at 5.6 kHz) while keeping
     // C4-F#6 and pp >10 kHz radiation balanced against Salamander and Piano V3.
-    hpCoeffs[2].set(filters::Design(Shape::LowPass,std::min(.45*sampleRate,8000.),.54,0.,sampleRate));
+    hpCoeffs[2].set(radiationLowPass(sampleRate));
     {besideHpCoeffs.set(filters::Design(Shape::HighPass,t.besideLow,.7071067811865476,0.,sampleRate));
       const double top=math::Exp(-2*pi*std::min(.45*sampleRate,t.besideHigh)/sampleRate);
       besideLpB0=t.besideGain*(1-top);besideLpTop=top;}
@@ -5289,9 +5357,20 @@ struct Piano::Impl {
       assert(t.crossover>0.);
       hfMinDelay=hfRingSize;
       for(int k=0;k<hfLines;++k){
-        const int delay=static_cast<int>(hfFrames48k[k]*sampleRate/48000.);
+        // A line keeps its travel time at every rate: whole samples from
+        // the ring and the rest, from half a sample to one and a half, from
+        // a first-order allpass (Thiran's, flat in level, so the line's
+        // loss stays its own). To 3.6.0 the length was cut to whole samples
+        // and the rest leaned on the loss filter, which was right at the
+        // lowest frequencies only: the lines' comb moved with the host's
+        // rate. At 48 kHz the lengths are whole, the allpass is one
+        // sample's delay and nothing has moved.
+        const double length=hfFrames48k[k]*sampleRate/48000.;
+        const int delay=std::max(1,static_cast<int>(length-.5));
+        const double part=length-delay;
         const int z=k/hfLinesPerZone,lk=k&3;
         hfDelay[k]=delay;hfDelayKz[lk][z]=delay;
+        hfPartKz[lk][z]=static_cast<float>((1-part)/(1+part));
         hfMinDelay=std::min(hfMinDelay,delay);
       }
       const double w4=2*pi*4000./sampleRate,cw=math::Cos(w4),sw=math::Sin(w4),c2w=math::Cos(2*w4),s2w=math::Sin(2*w4);
@@ -5344,14 +5423,8 @@ struct Piano::Impl {
         const double pass=hfFrames48k[k]/48000.;
         const double gLow=std::min(.999,math::Exp(-pi*t.crossover*hfEta*pass));
         const double gHigh=std::min(gLow,math::Exp(-pi*8000.*hfEta*pass));
-        // Approximate the sub-sample delay in the existing loss filter.
-        // Moving weight from b0 to b1 adds the desired group delay at DC
-        // without changing DC gain. Limit the shift so the Nyquist gain
-        // also stays within gLow, including at the lowest supported rates.
-        const double fraction=hfFrames48k[k]*sampleRate/48000.-hfDelay[k];
-        const double shift=std::min(fraction*gLow*(1+a1),.5*gLow*(1-a1));
-        hfB0Kz[lk][z]=static_cast<float>(.5*(gLow*(1+a1)+gHigh*(1-a1))-shift);
-        hfB1Kz[lk][z]=static_cast<float>(.5*(gLow*(1+a1)-gHigh*(1-a1))+shift);
+        hfB0Kz[lk][z]=static_cast<float>(.5*(gLow*(1+a1)+gHigh*(1-a1)));
+        hfB1Kz[lk][z]=static_cast<float>(.5*(gLow*(1+a1)-gHigh*(1-a1)));
         const double g4k=math::Exp(-pi*4000.*hfEta*pass);
         g4kSqSum+=g4k*g4k;
       }
@@ -5361,6 +5434,53 @@ struct Piano::Impl {
       const double latePower=mix(.110,.155,controls.soundboard);
       hfPowerNorm=static_cast<float>(math::Sqrt(latePower*(1-g4kSqMean)/std::max(g4kSqMean*boardExtra4kPower,1e-6)));
     }
+  }
+  // The radiation's roll-off at 8 kHz as it stands at 48 kHz, where every
+  // piano was voiced, at any rate. To 3.6.0 it was designed anew at each
+  // rate by the bilinear transform, which bends the top of the band towards
+  // the rate's own limit: against 48 kHz the filter stood 2.0 dB lower at
+  // 16 kHz at 44.1 kHz and 5.1 dB higher at 96 kHz, and the top octave's
+  // band from 9 to 16 kHz came 1 to 3 dB down and 2 to 4 dB up with it.
+  // Now the 48 kHz filter's poles are kept, in hertz and in damping, and
+  // the numerator is set so that the level is the 48 kHz filter's at 0, 8
+  // and 16 kHz: within 0.2 dB of it to 16 kHz at 88.2 kHz and above, within
+  // 0.6 dB at 44.1 kHz. At 48 kHz it is the filter it was. Under 40 kHz,
+  // where 16 kHz is out of reach, the old design stands.
+  static Biquad radiationLowPass(double sampleRate) noexcept {
+    const Biquad at48=filters::Design(Shape::LowPass,8000.,.54,0.,48000.);
+    if(sampleRate==48000.)return at48;
+    const Biquad own=filters::Design(Shape::LowPass,std::min(.45*sampleRate,8000.),.54,0.,sampleRate);
+    const double under=4*at48.a2-at48.a1*at48.a1;
+    if(!(sampleRate>=40000.)||!(under>0))return own;
+    const double stretch=48000./sampleRate;
+    const double radius=math::Pow(at48.a2,.5*stretch),turn=stretch*math::Atan2(math::Sqrt(under),-at48.a1);
+    if(!(turn<pi))return own;
+    const double a1=-2*radius*math::Cos(turn),a2=radius*radius;
+    const auto power=[](double b0,double b1,double b2,double w) noexcept {
+      const double re=b0+b1*math::Cos(w)+b2*math::Cos(2*w),im=b1*math::Sin(w)+b2*math::Sin(2*w);
+      return re*re+im*im;};
+    const auto wanted=[&](double hertz) noexcept {
+      const double w48=2*pi*hertz/48000.,w=2*pi*hertz/sampleRate;
+      return power(at48.b0,at48.b1,at48.b2,w48)/power(1,at48.a1,at48.a2,w48)*power(1,a1,a2,w);};
+    // |b0 + b1/z + b2/z^2|^2 = B0 cos^2(w/2) + B1 sin^2(w/2) + B2 sin^2(w),
+    // with B0 = (b0+b1+b2)^2, B1 = (b0-b1+b2)^2 and B2 = -4 b0 b2.
+    const double B0=wanted(0.);
+    double row[2][2],need[2];
+    const double at[2]{8000.,16000.};
+    for(int i=0;i<2;++i){
+      const double half=pi*at[i]/sampleRate,c=math::Cos(half),sn=math::Sin(half);
+      row[i][0]=sn*sn;row[i][1]=4*c*c*sn*sn;need[i]=wanted(at[i])-B0*c*c;}
+    const double det=row[0][0]*row[1][1]-row[0][1]*row[1][0];
+    if(!(fastAbs(det)>1e-30))return own;
+    const double B1=(need[0]*row[1][1]-row[0][1]*need[1])/det,B2=(row[0][0]*need[1]-need[0]*row[1][0])/det;
+    const double sum=math::Sqrt(std::max(0.,B0)),difference=math::Sqrt(std::max(0.,B1)),outer=.5*(sum+difference);
+    Biquad f;
+    f.a1=a1;f.a2=a2;
+    f.b0=.5*(outer+math::Sqrt(std::max(0.,outer*outer+B2)));
+    f.b1=.5*(sum-difference);
+    f.b2=f.b0>1e-30?-B2/(4*f.b0):0.;
+    if(!(math::IsFinite(f.b0)&&math::IsFinite(f.b1)&&math::IsFinite(f.b2)&&math::IsFinite(a1)&&math::IsFinite(a2)))return own;
+    return f;
   }
   void updateDiffuserWeights(bool snapNow) noexcept {
     if(!table)return;
@@ -5427,27 +5547,14 @@ struct Piano::Impl {
           for(int p=0;p<points;++p){
             const auto add=[&](HfTap tap,double g){
               if(tap.gain==0||g==0)return;
-              const int delay=std::min(lineSize-1,static_cast<int>(tap.seconds*sampleRate+.5));
-              taps[out][tapCount[out]++]={p,p*lineStride,delay,static_cast<float>(g*tap.gain)};};
+              const TapRead read=tapRead(tap.seconds,sampleRate,lineSize-1);
+              for(int k=0;k<read.count;++k)taps[out][tapCount[out]++]={p,p*lineStride,read.delay[k],static_cast<float>(g*tap.gain*read.weight[k])};};
             const auto addBesideOnly=[&](HfTap tap,double g){
               if(tap.gain==0||g==0)return;
-              const int delay=std::min(besideSpan-chunk-1,static_cast<int>(tap.seconds*sampleRate+.5));
-              tapsBeside[out][tapBesideCount[out]++]={p,p*besideStride,delay,static_cast<float>(g*tap.gain)};};
+              const TapRead read=tapRead(tap.seconds,sampleRate,besideSpan-chunk-1);
+              for(int k=0;k<read.count;++k)tapsBeside[out][tapBesideCount[out]++]={p,p*besideStride,read.delay[k],static_cast<float>(g*tap.gain*read.weight[k])};};
             const double directGain=gain*(1-.85*shut);
-            // The compact Close pair shares a direct arrival over the
-            // treble. Keep its phase relative to the diffuse return by
-            // resampling that calibrated delay on the host's time grid.
-            if(mic==micClose&&p<compactClosePoints){
-              const HfTap tap=t.hfDirect[mic][ch][p];
-              if(tap.gain!=0&&directGain!=0){
-                const int ref=static_cast<int>(tap.seconds*48000.+.5);
-                const double frames=std::min(double(lineSize-1),ref*sampleRate/48000.);
-                const int delay=static_cast<int>(frames);
-                const double fraction=frames-delay,g=directGain*tap.gain;
-                taps[out][tapCount[out]++]={p,p*lineStride,delay,static_cast<float>(g*(1.-fraction))};
-                if(fraction>0)taps[out][tapCount[out]++]={p,p*lineStride,delay+1,static_cast<float>(g*fraction)};
-              }
-            }else add(t.hfDirect[mic][ch][p],directGain);
+            add(t.hfDirect[mic][ch][p],directGain);
             const double dg=directGain*t.hfDirect[mic][ch][p].gain,dg2=dg*dg;
             for(int z=0;z<hfZones;++z){const double wz=t.hfZoneWeight[p][z];zoneDirectSq[z]+=wz*wz*dg2;zoneWeightSq[z]+=wz*wz;}
             const double hfLidScale=micHfLidScale(t.design.upright,mic,p);
@@ -6046,7 +6153,12 @@ struct Piano::Impl {
     for(float& x:casePulse)sounding=sounding||x!=0;
     for(double& x:bridgeBack)if(fastAbs(x)<still)x=0;
     for(float& x:sympTiltState)if(fastAbsf(x)<still)x=0;
-    sounding=sounding||sympHaloTail>0;
+    // The open strings hold the engine up while one of them answers above
+    // the floor under which a damped string is let go, and no longer. To
+    // 3.6.0 any answer at all did, down to the last bit a float holds, so a
+    // held pedal kept every open string running for some 200 s after the
+    // last sound, 120 of them with no string above that floor.
+    if(sympHaloTail>0){bool answers=false;for(int i=0;i<keyCount;++i)answers=answers||bankAwake[i];sounding=sounding||answers;}
     {
       // Smooth step-wise MIDI pedal changes over ~20 ms before differentiating so continuous
       // brush amplitude scales with true physical pedal speed and stays block-size invariant.
@@ -6127,6 +6239,7 @@ struct Piano::Impl {
       railRe=railIm=0;
       for(double& x:bridgeBack)x=0;
       for(int i=0;i<keyCount;++i){bankAwake[i]=false;bankEnergy[i]=0;}
+      sympHaloTail=0;math::MemSet(sympTiltState,0,sizeof(sympTiltState));math::MemSet(sympApBuf,0,sizeof(sympApBuf));
       math::MemSet(airRing,0,sizeof(airRing));math::MemSet(roomAirRing,0,sizeof(roomAirRing));math::MemSet(pureMechAirRing,0,sizeof(pureMechAirRing));
       airAt=0;airTail=0;pureMechAirTail=0;airActive=false;pureMechAirActive=false;
       extDc.Reset();
@@ -7723,6 +7836,8 @@ struct Piano::Impl {
         copyShadowRing(dst.hfRing[k][z],src.hfRing[k][z],hfAt,hfRingSize);
     math::MemCopy(dst.hfIn,src.hfIn,sizeof(dst.hfIn));
     math::MemCopy(dst.hfState,src.hfState,sizeof(dst.hfState));
+    math::MemCopy(dst.hfPartIn,src.hfPartIn,sizeof(dst.hfPartIn));
+    math::MemCopy(dst.hfPartOut,src.hfPartOut,sizeof(dst.hfPartOut));
     for(int c=2*mic;c<2*mic+2;++c){
       std::copy_n(src.pressure[c],frames,dst.pressure[c]);
       std::copy_n(src.roomPressure[c],frames,dst.roomPressure[c]);
@@ -8317,7 +8432,10 @@ struct Piano::Impl {
         if(hfMinDelay>=frames){
           for(int k=0;k<hfLinesPerZone;++k){
             Float4 hIn=Float4::Load(path.hfIn[k]),hSt=Float4::Load(path.hfState[k]);
-            const Float4 b0=Float4::Load(hfB0Kz[k]),b1=Float4::Load(hfB1Kz[k]);
+            Float4 pIn=Float4::Load(path.hfPartIn[k]),pOut=Float4::Load(path.hfPartOut[k]);
+            const Float4 b0=Float4::Load(hfB0Kz[k]),b1=Float4::Load(hfB1Kz[k]),part=Float4::Load(hfPartKz[k]);
+            // The line's part of a sample: y = last x + part (x - last y).
+            const auto delayPart=[&](Float4 x) noexcept {const Float4 y=math::MulAdd(pIn,part,x-pOut);pIn=x;pOut=y;return y;};
             const float* r0=path.hfRing[k][0]+((hfAt-hfDelayKz[k][0])&hfMask);
             const float* r1=path.hfRing[k][1]+((hfAt-hfDelayKz[k][1])&hfMask);
             const float* r2=path.hfRing[k][2]+((hfAt-hfDelayKz[k][2])&hfMask);
@@ -8326,17 +8444,18 @@ struct Piano::Impl {
             for(;s+4<=frames;s+=4){
               Float4 x0=Float4::Load(r0+s),x1=Float4::Load(r1+s),x2=Float4::Load(r2+s),x3=Float4::Load(r3+s);
               math::Transpose4x4(x0,x1,x2,x3);
+              x0=delayPart(x0);x1=delayPart(x1);x2=delayPart(x2);x3=delayPart(x3);
               const Float4 bk0=math::MulSub(math::MulAdd(b0*x0,b1,hIn),hfA1_4,hSt);hIn=x0;hSt=bk0;back4Buf[s][k]=bk0;
               const Float4 bk1=math::MulSub(math::MulAdd(b0*x1,b1,hIn),hfA1_4,hSt);hIn=x1;hSt=bk1;back4Buf[s+1][k]=bk1;
               const Float4 bk2=math::MulSub(math::MulAdd(b0*x2,b1,hIn),hfA1_4,hSt);hIn=x2;hSt=bk2;back4Buf[s+2][k]=bk2;
               const Float4 bk3=math::MulSub(math::MulAdd(b0*x3,b1,hIn),hfA1_4,hSt);hIn=x3;hSt=bk3;back4Buf[s+3][k]=bk3;
             }
             for(;s<frames;++s){
-              const Float4 x=Float4::Of(r0[s],r1[s],r2[s],r3[s]);
+              const Float4 x=delayPart(Float4::Of(r0[s],r1[s],r2[s],r3[s]));
               const Float4 bk=math::MulSub(math::MulAdd(b0*x,b1,hIn),hfA1_4,hSt);
               hIn=x;hSt=bk;back4Buf[s][k]=bk;
             }
-            hIn.Store(path.hfIn[k]);hSt.Store(path.hfState[k]);
+            hIn.Store(path.hfIn[k]);hSt.Store(path.hfState[k]);pIn.Store(path.hfPartIn[k]);pOut.Store(path.hfPartOut[k]);
           }
           int s=0;
           for(;s+4<=frames;s+=4){
@@ -8384,6 +8503,10 @@ struct Piano::Impl {
           Float4 hfSt4[hfLinesPerZone]{Float4::Load(path.hfState[0]),Float4::Load(path.hfState[1]),Float4::Load(path.hfState[2]),Float4::Load(path.hfState[3])};
           const Float4 hfB0_4[hfLinesPerZone]{Float4::Load(hfB0Kz[0]),Float4::Load(hfB0Kz[1]),Float4::Load(hfB0Kz[2]),Float4::Load(hfB0Kz[3])};
           const Float4 hfB1_4[hfLinesPerZone]{Float4::Load(hfB1Kz[0]),Float4::Load(hfB1Kz[1]),Float4::Load(hfB1Kz[2]),Float4::Load(hfB1Kz[3])};
+          const Float4 hfPart4[hfLinesPerZone]{Float4::Load(hfPartKz[0]),Float4::Load(hfPartKz[1]),Float4::Load(hfPartKz[2]),Float4::Load(hfPartKz[3])};
+          Float4 hfPartIn4[hfLinesPerZone]{Float4::Load(path.hfPartIn[0]),Float4::Load(path.hfPartIn[1]),Float4::Load(path.hfPartIn[2]),Float4::Load(path.hfPartIn[3])};
+          Float4 hfPartOut4[hfLinesPerZone]{Float4::Load(path.hfPartOut[0]),Float4::Load(path.hfPartOut[1]),Float4::Load(path.hfPartOut[2]),Float4::Load(path.hfPartOut[3])};
+          const auto delayPart=[&](int k,Float4 x) noexcept {const Float4 y=math::MulAdd(hfPartIn4[k],hfPart4[k],x-hfPartOut4[k]);hfPartIn4[k]=x;hfPartOut4[k]=y;return y;};
           const int d00=hfDelayKz[0][0],d01=hfDelayKz[0][1],d02=hfDelayKz[0][2],d03=hfDelayKz[0][3];
           const int d10=hfDelayKz[1][0],d11=hfDelayKz[1][1],d12=hfDelayKz[1][2],d13=hfDelayKz[1][3];
           const int d20=hfDelayKz[2][0],d21=hfDelayKz[2][1],d22=hfDelayKz[2][2],d23=hfDelayKz[2][3];
@@ -8392,20 +8515,20 @@ struct Piano::Impl {
             const int pos=hfAt+s,wPos=pos&hfMask;
             Float4 back4[hfLinesPerZone];
             {
-              const Float4 x0=Float4::Of(path.hfRing[0][0][(pos-d00)&hfMask],path.hfRing[0][1][(pos-d01)&hfMask],
-                                       path.hfRing[0][2][(pos-d02)&hfMask],path.hfRing[0][3][(pos-d03)&hfMask]);
+              const Float4 x0=delayPart(0,Float4::Of(path.hfRing[0][0][(pos-d00)&hfMask],path.hfRing[0][1][(pos-d01)&hfMask],
+                                       path.hfRing[0][2][(pos-d02)&hfMask],path.hfRing[0][3][(pos-d03)&hfMask]));
               back4[0]=math::MulSub(math::MulAdd(hfB0_4[0]*x0,hfB1_4[0],hfIn4[0]),hfA1_4,hfSt4[0]);
               hfIn4[0]=x0;hfSt4[0]=back4[0];
-              const Float4 x1=Float4::Of(path.hfRing[1][0][(pos-d10)&hfMask],path.hfRing[1][1][(pos-d11)&hfMask],
-                                       path.hfRing[1][2][(pos-d12)&hfMask],path.hfRing[1][3][(pos-d13)&hfMask]);
+              const Float4 x1=delayPart(1,Float4::Of(path.hfRing[1][0][(pos-d10)&hfMask],path.hfRing[1][1][(pos-d11)&hfMask],
+                                       path.hfRing[1][2][(pos-d12)&hfMask],path.hfRing[1][3][(pos-d13)&hfMask]));
               back4[1]=math::MulSub(math::MulAdd(hfB0_4[1]*x1,hfB1_4[1],hfIn4[1]),hfA1_4,hfSt4[1]);
               hfIn4[1]=x1;hfSt4[1]=back4[1];
-              const Float4 x2=Float4::Of(path.hfRing[2][0][(pos-d20)&hfMask],path.hfRing[2][1][(pos-d21)&hfMask],
-                                       path.hfRing[2][2][(pos-d22)&hfMask],path.hfRing[2][3][(pos-d23)&hfMask]);
+              const Float4 x2=delayPart(2,Float4::Of(path.hfRing[2][0][(pos-d20)&hfMask],path.hfRing[2][1][(pos-d21)&hfMask],
+                                       path.hfRing[2][2][(pos-d22)&hfMask],path.hfRing[2][3][(pos-d23)&hfMask]));
               back4[2]=math::MulSub(math::MulAdd(hfB0_4[2]*x2,hfB1_4[2],hfIn4[2]),hfA1_4,hfSt4[2]);
               hfIn4[2]=x2;hfSt4[2]=back4[2];
-              const Float4 x3=Float4::Of(path.hfRing[3][0][(pos-d30)&hfMask],path.hfRing[3][1][(pos-d31)&hfMask],
-                                       path.hfRing[3][2][(pos-d32)&hfMask],path.hfRing[3][3][(pos-d33)&hfMask]);
+              const Float4 x3=delayPart(3,Float4::Of(path.hfRing[3][0][(pos-d30)&hfMask],path.hfRing[3][1][(pos-d31)&hfMask],
+                                       path.hfRing[3][2][(pos-d32)&hfMask],path.hfRing[3][3][(pos-d33)&hfMask]));
               back4[3]=math::MulSub(math::MulAdd(hfB0_4[3]*x3,hfB1_4[3],hfIn4[3]),hfA1_4,hfSt4[3]);
               hfIn4[3]=x3;hfSt4[3]=back4[3];
             }
@@ -8422,7 +8545,7 @@ struct Piano::Impl {
               for(int z=0;z<hfZones;++z)path.hfRing[k][z][wPos]=wr[z];
             }
           }
-          for(int k=0;k<hfLinesPerZone;++k){hfIn4[k].Store(path.hfIn[k]);hfSt4[k].Store(path.hfState[k]);}
+          for(int k=0;k<hfLinesPerZone;++k){hfIn4[k].Store(path.hfIn[k]);hfSt4[k].Store(path.hfState[k]);hfPartIn4[k].Store(path.hfPartIn[k]);hfPartOut4[k].Store(path.hfPartOut[k]);}
 #if defined(__clang__)
 #pragma clang loop unroll(disable)
 #endif
@@ -8631,7 +8754,7 @@ struct Piano::Impl {
     dst0[vectors-1]=math::MulAdd(math::MulAdd(dst0[vectors-1],gh0,cur),gl0,lo);
     dst1[vectors-1]=math::MulAdd(math::MulAdd(dst1[vectors-1],gh1,cur),gl1,lo);
   }
-  static int collectPointTaps(const Tap* src,int n,int p,Tap (&dst)[16]) noexcept {
+  static int collectPointTaps(const Tap* src,int n,int p,Tap (&dst)[pointTaps]) noexcept {
     int count=0;
     for(int i=0;i<n;++i)if(src[i].point==p)dst[count++]=src[i];
     std::sort(dst,dst+count,[](const Tap& a,const Tap& b){return a.delay<b.delay;});
@@ -8652,7 +8775,7 @@ struct Piano::Impl {
       sp.singleMainTreble=sp.singleMainCount=0;
       sp.adjBesideCount=sp.singleBesideCount=0;
       for(int p=0;p<points;++p){
-        Tap loc[16]{};
+        Tap loc[pointTaps]{};
         const int n=collectPointTaps(taps[out],tapCount[out],p,loc);
         for(int i=0;i<n;){
           if(i+1<n&&loc[i+1].delay==loc[i].delay+1&&loc[i+1].delay<=maxMainDelay){
@@ -8696,10 +8819,10 @@ struct Piano::Impl {
         return -1;
       };
       for(int p=0;p<points;++p){
-        Tap L[16]{},R[16]{};
+        Tap L[pointTaps]{},R[pointTaps]{};
         const int nL=collectPointTaps(src0,count0,p,L);
         const int nR=collectPointTaps(src1,count1,p,R);
-        bool usedL[16]{},usedR[16]{};
+        bool usedL[pointTaps]{},usedR[pointTaps]{};
         int minDelay=0;
         for(;;){
           int d=-1;
@@ -9616,7 +9739,7 @@ void Piano::prepare(double sampleRate){
     for(int b=0;b<bodyCount;++b)
       for(int m=0;m<micCount;++m)for(int ch=0;ch<2;++ch)for(int q=0;q<points;++q)for(int e=0;e<hfDiffuseTaps;++e)
         maxBesideSec=std::max(maxBesideSec,static_cast<double>(p.tables[b].hfDiffuse[m][ch][q][e].seconds));
-    const int maxBesideDelay=std::min(Impl::besideLineSize-1,static_cast<int>(maxBesideSec*p.sampleRate+.5));
+    const int maxBesideDelay=std::min(Impl::besideLineSize-1,static_cast<int>(static_cast<int>(maxBesideSec*48000.+.5)*p.sampleRate/48000.)+2);
     p.besideSpan=std::max(2*chunk,maxBesideDelay+chunk+1);
     p.besideStride=p.besideSpan+chunk;
     p.besideAt=0;
@@ -9857,6 +9980,7 @@ void Piano::strike(int key,float velocity,float soft,std::uint32_t chance) noexc
       repeat.patchHardness=.22*hard*(1.-treble)*clamp(repeat.play*patch,-1.,1.);
     }
   }
+  p.strikeAt=made.strike+shift/made.length;
   if(shift==0){
     std::copy_n(made.shape,v.partials,p.strikeShape);
   }else{

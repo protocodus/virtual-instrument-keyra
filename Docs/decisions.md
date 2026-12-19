@@ -7501,3 +7501,42 @@ recordings do not settle it (the Helsinki scores better wider, the
 Salamander worse). B against D is the upright's unisons: B is nearer the
 Helsinki recordings, D more even from key to key. B ships unless the owner
 says otherwise; no choice is recorded here until one is made.
+
+## 2026-12-19 — 3.7.0: five proposed improvements, built and measured
+
+**Asked.** After 3.6.0 the owner asked what published piano models and the
+shared DSP library could still add, safely, to the sound or the cost. Five
+improvements were proposed and the owner asked for all of them, with a
+listening set at the end.
+
+**The measure.** No listening verdict: each was built on 3.6.0 and
+measured before it was kept, on the Salamander and Helsinki benchmarks,
+the two stages of a treble note's decay on nine recorded pianos, null
+tests against 3.6.0 and interleaved timings.
+[Every figure](validation/five-improvements-2026-12-19.md).
+
+**In.** The panel radiates all of what it takes, from the power it takes
+and nothing fitted (the grand's partials 9.31 → 9.03 dB against its
+recording, 1 to 2.5 dB more from 1 to 6 kHz). The hammer's contact has the
+give of the string modes it left out, derived (the top octave's
+fundamental 1 to 3 dB lower, its softest blows more). The arrivals at the
+microphones, the high-frequency board's lines and the radiation low-pass
+hold at every rate what they are at 48 kHz, where nothing moves. The
+engine rests under a held pedal 84 s after the last sound, not 190.
+
+**Measured and left out.** The strings' own loss from the wire's physics
+with the papers' constants: both recorded pianos ring longer than it
+allows. A higher floor for letting quiet partials go: it fails the
+inaudibility grade on soft notes for 2 to 7 % of the cost. Stiffer or
+flatter top hammers, to make up what the string's give takes from the top
+octave: worse on the recorded partials, or no help. The proposal's
+estimates for the first and the fourth were wrong and are corrected in the
+note.
+
+**Left for the owner's ear.** A set is rendered, the same notes for each
+letter: **A** 3.6.0; **B** 3.7.0; **C** 3.7.0 without the hammer's term;
+**D** 3.7.0 with 3.6.0's panel radiation. A against B is the release. B
+against C is whether the top octave is better with the derived give, which
+leaves it quieter and its soft blows thinner. B against D is the brighter
+middle and bass the panel gives. B ships unless the owner says otherwise;
+no choice is recorded here until one is made.

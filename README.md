@@ -50,6 +50,67 @@ committed; `Docs/decisions.md` records the verdicts. The
 
 ## Version history
 
+### 3.7.0 — 2026-12-19 — the panel radiates what it takes, and one piano at every rate
+
+Five improvements proposed after 3.6.0's scan, each built and measured
+before it was kept ([every figure, and what was left out](Docs/validation/five-improvements-2026-12-19.md)).
+Sessions load as they were and the playing level is unchanged (−9 VU). At
+48 kHz the sound changes by the first two items only. Everything below is
+measured; no listening verdict is recorded.
+
+- **The panel radiates all it takes.** Above the ribs' frequency the panel
+  takes a partial several times as fast as the ribbed plate (3.6.0), and
+  the power it takes is the power it radiates. 3.6.0 gave a partial only
+  as much more as kept its energy over its life, which is nothing where
+  the string's own loss is most of it: the upper partials of every key
+  under C6. Each partial now pulls by the square root of what the panel
+  takes. Single notes gain 1 to 2.5 dB from 1 to 6 kHz on the grands and
+  0.5 to 1.5 dB on the upright; a note's whole level moves under 0.6 dB.
+- **The hammer meets the whole string.** The contact kept the string's
+  modes under 19.5 kHz and left out the give of those above: 0.67 µm/N of
+  C8's 1.93, 0.90 at A7, 0.23 at C4. It is in, as a spring in series with
+  the felt, from the string and the felt's width alone. Where the felt is
+  that stiff it tells: the fundamental stands 0.8 dB lower at C7 and 2.7
+  at C8 at velocity 64, and the softest blows lose more (Known gaps).
+- **One piano at 44.1, 48 and 96 kHz.** Every arrival at a microphone is
+  read at its own place between samples, the high-frequency board's lines
+  keep their length to a fraction of a sample, and the 8 kHz radiation
+  low-pass keeps its 48 kHz response at every rate. Single top keys, from
+  9 to 16 kHz, stood up to 9.5 dB apart in a channel between 44.1 and 48
+  kHz and stand 1.2 to 4.4 apart. 48 kHz renders are bit-identical with
+  this item.
+- **The engine rests under a held pedal.** With the pedal down and nothing
+  played it worked for 190 s after the last sound, because any answer of
+  an open string, to the last bit, kept it up. It rests after 84 s; what
+  is cut lies at −200 dBFS. Four minutes of such silence cost 4.9 % of a
+  core and cost 2.4.
+- **Against the recordings** (3.6.0 → 3.7.0). Salamander grand, the 276
+  fitted-split notes: partials 9.31 → 9.03 dB, early 7.60 → 7.47, sustain
+  9.14 → 8.98; the 156 others 9.40 → 9.14, 7.25 → 7.13 and 8.52 → 8.40.
+  Further off: its treble's attack (7.90 → 8.02 and 7.27 → 7.45 dB),
+  fitted decay (5.18 → 5.31 dB/s) and level (2.89 → 3.06), the rise by 0.2
+  ms. Helsinki upright: partials 7.52 → 7.51 and 7.39 → 7.32. Further off:
+  attack 6.77 → 6.84 and 7.62 → 7.73 dB, early 8.37 → 8.42, its fitted
+  treble's partials (4.82 → 4.94) and level (3.62 → 3.81), and single
+  notes, all listed in the [grand's](Docs/validation/grand-panel-radiation-benchmark-2026-12-19.md)
+  and the [upright's](Docs/validation/upright-panel-radiation-benchmark-2026-12-19.md)
+  comparison.
+- **Measured and left out.** The strings' own loss from the wire's physics,
+  with the constants the string-model papers give: both recorded pianos
+  ring longer than it allows (the grand's decay 3.98 → 4.82 dB/s off, the
+  upright's 4.46 → 5.14). A higher floor for letting quiet partials go: 2
+  to 7 % of the cost for a difference that fails the inaudibility grade
+  on soft notes. Stiffer or flatter top hammers to give the top octave
+  back its level: worse on the recorded partials, or no help.
+- **Felt Nocturne**'s Live, Distant and Tube pairs come up a tenth (0.87 →
+  0.96, 0.35 → 0.39, 0.87 → 0.96). The felted grand gains nothing from
+  the panel and had fallen 0.4 dB under the level every preset is held
+  to; it reads what it did.
+- `KeyVoicing.h` is written again and `pascalScale` pinned to `.174806`,
+  `.196101`, `.179595`, `.198759` and `.185402`. One check of
+  `Keyra.PianoModel` is corrected with its reason beside it. Playing at 48
+  kHz costs what it did within 2 %; at 44.1 kHz 2 to 5 % more.
+
 ### 3.6.0 — 2026-12-19 — a treble that drops as a piano's does
 
 The scan of the physical model before the final release: six reviews of the
@@ -1631,7 +1692,8 @@ Chaigne and Askenfelt's three are and carried across the keys (Stulov's own
 measured hammers were tried and left: their soft layers stood 20 dB too
 bright). The blow is solved against the motion it gives the string at the
 strike point with four-times oversampled Velocity-Verlet integration (`2×` at `88.2–96 kHz`)
-for as long as they touch, plus flexural hammer-shank modes and a deterministic
+for as long as they touch, the string giving under the felt by the modes the
+engine keeps and, as a spring, by those above them (3.7.0), plus flexural hammer-shank modes and a deterministic
 felt-on-wire impact noise burst at string contact, so a hard blow is brighter because the felt is stiffer under it. A key
 struck again meets its string as it moves: the contact starts from the mean
 of the unison's motion at the strike point, and the felt's force is added to
@@ -1709,8 +1771,9 @@ under ~`2.6 kHz`, with modal point impedance around `1126–2075 kg/s`, matching
 measured boards in Ege, Boutillon and Rebillat 2013; Giordano 1998). Above
 `1.3 kHz`, where half a bending wave fits between two ribs, the bridge meets
 the bare panel between them (`200 kg/s`; Ege and Boutillon 2013), so a treble
-string gives the board its sound two to three times faster, and each partial
-pulls on the bridge by as much more (3.6.0). The modes are followed
+string gives the board its sound two to three times faster (3.6.0), and each
+partial pulls on the bridge by the square root of what the panel takes more,
+the power it radiates (3.7.0). The modes are followed
 above crossover by a 4-zone × 4-line Hadamard FDN and a 3D `airDirect` / `airFloor` / `airLid`
 near-field tap matrix. Modal radiation preserves authentic wood/rib formants
 within a `±2.5 dB` envelope guard and `±4.5 dB` spaced-pair diffraction bound, so a string's
@@ -2090,22 +2153,27 @@ is written independently of it.
   soft and middle layers and 4 dB over at the hardest (A7's too): the
   recorded knock grows less with the blow than the model's.
 
-- **The panel's radiation and the refit owed.** The board's panel (3.6.0)
-  takes a treble partial two to three times as fast, and each partial
-  pulls on the bridge by as much more as it is taken faster, which keeps
-  what it gives the microphones over its life. A board that takes more
-  radiates more: the full gain, the square root of what the panel takes
-  over the ribbed plate (up to 11.8 dB above 3 kHz), is not applied,
-  because the strings' own losses, the unisons' sideways coupling and the
-  radiation above the crossover were all set on the ribbed plate and would
-  have to be set again with it. As it stands the partials are 0.2 to 0.5
-  dB further from both recordings than 3.5.2's in every register, the
-  upright's top octave stands 2.4 dB under the Helsinki's beside the
-  middle and 1.9 to 3.3 dB under three modelled uprights', and the concert
-  grand's 1.2 dB over the Salamander's but 1.5 to 4.7 under three modelled
-  grands'. Through the five-microphone mix A6's second partial stands 12.1
-  dB under its fundamental from 50 to 350 ms where the median of 35
-  recorded notes is 18.3 (the close pair: 19.2).
+- **The treble's balance after the panel.** The panel (3.6.0) radiates
+  all it takes since 3.7.0, with nothing fitted again: the strings' own
+  losses, the unisons' sideways coupling and the radiation above the
+  crossover are still those set on the ribbed plate. The grand's partials
+  stand as near its recording as 3.5.2's (9.03 dB on the fitted notes,
+  3.5.2 9.01, 3.6.0 9.31); the upright's are still 0.2 dB further (7.51,
+  3.5.2 7.35). Through the five-microphone mix A6's second partial stands
+  11.6 dB under its fundamental from 50 to 350 ms (3.6.0: 12.1) where the
+  median of 35 recorded notes is 18.3; through the close pair 18.7. 3.6.0
+  measured the upright's top octave 2.4 dB under the Helsinki's beside
+  the middle and 1.9 to 3.3 dB under three modelled uprights', and the
+  concert grand's 1.2 dB over the Salamander's but 1.5 to 4.7 under three
+  modelled grands'; those were not measured again, and the string's give
+  under the hammer (3.7.0) takes the top octave 1 to 3 dB further down.
+
+- **The strings' own loss.** It is a fitted law. The physical one (air,
+  the wire's thermoelastic and viscoelastic loss, with the constants the
+  string-model papers quote) was tried in 3.7.0 and both recorded pianos
+  ring longer than it allows, most in the middle. The grand's treble
+  alone scores better with more loss, as 3.6.0 had found: its aftersound
+  stands 5 dB over nine recorded pianos' 0.8 s after the peak.
 
 - **The upright's treble, key to key.** With its unisons free of the lock
   (3.6.0) the upright's fall from 0.1 to 0.6 s scatters 12.7 dB/s about
@@ -2115,15 +2183,21 @@ is written independently of it.
   spread gave 9.2 dB/s and stood further from the Helsinki recordings
   (notes outside the fitted split: decay 5.98 dB/s off against 4.08).
 
-- **Found in the source and left (3.6.0's review).** The high-frequency
-  board's tap delays are rounded to whole samples, so single top keys
-  through XY, Live and the Tube differ by up to 5.5, 8.8 and 2.8 dB per
-  channel between 44.1 and 48 kHz. The hammer's contact leaves out the
-  compliance of the string modes above the kept count (C8 misses 0.68 of
-  1.93 µm/N), and the softest blows on the top octave lose the string
-  (velocity 1 against 64 stands 29.8 dB under at the upright's C8 where
-  the scale holds 20 to 24). The 8 kHz radiation low-pass is a bilinear
-  biquad, so the top octave above 9 kHz depends on the host's rate. Lid
+- **The softest blows on the top octave lose the string.** Velocity 1
+  against 64 stands 36.1 dB under at the upright's C8 and 38.7 at the
+  concert grand's where the scale holds 20 to 24 (3.6.0: 30.4 and 30.6).
+  The string's give under the hammer, in since 3.7.0, is derived and
+  makes it worse; the felt's law at the top was fitted without it, and
+  neither a stiffer nor a flatter felt there mends it without standing
+  further from the recorded partials.
+
+- **The rates that are left.** From 9 to 16 kHz the top octave still
+  stands 0.8 to 2.7 dB higher at 96 kHz than at 48 and 0.4 to 2.1 dB
+  lower at 44.1: the high-frequency board's loss filter and the filters
+  behind the distant pair are designed at the host's rate. The action's
+  own taps are read at the nearest sample.
+
+- **Found in the source and left (3.6.0's review).** Lid
   and the high-frequency taps reach ringing notes as one step. A key's
   tone trim is pinned at its bound of 4 dB on the upright's A♯3. Five
   keys, one on each piano from G6 to A♯7, carry an attack correction at
