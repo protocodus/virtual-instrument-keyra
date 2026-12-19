@@ -50,6 +50,68 @@ committed; `Docs/decisions.md` records the verdicts. The
 
 ## Version history
 
+### 3.6.0 — 2026-12-19 — a treble that drops as a piano's does
+
+The scan of the physical model before the final release: six reviews of the
+source, every key of the five pianos, both recorded pianos, the decay of
+nine recorded pianos' notes and six calibrated reference pianos
+([what was found, fixed and left](Docs/validation/final-release-scan-2026-12-19.md)).
+Presets and sessions load as they were and the playing level is unchanged
+(−9 VU). Everything below is measured; no listening verdict is recorded.
+
+- **The soundboard has a panel between its ribs.** Through 3.5.2 the board
+  kept its ribs' stiffness at every frequency, so a treble string met 1 450
+  to 2 075 kg/s at the bridge and gave it its sound two to three times too
+  slowly. Above 1.3 kHz, where half a bending wave fits between two ribs,
+  the bridge now meets the bare panel (`ribHertz`, `panelImpedance`: 200
+  kg/s, within the 170 to 215 of an 8 to 9 mm spruce panel with ribs 12.5
+  cm apart; from the geometry, nothing fitted). A note from A5 up makes its first drop: over
+  the first 120 ms the fundamentals of A5 to A6 fall 45 to 125 dB/s on the
+  concert grand and 52 to 171 on the upright (3.5.2: 27 to 64 and 31 to 59;
+  nine recorded pianos' medians 60 to 143), and the level a note stands at
+  150 and 300 ms after its peak, 2 to 4 dB over those pianos' in 3.5.2, is
+  within 1 dB of it on both.
+- **What the panel takes, the board radiates.** Each partial pulls on the
+  bridge by as much more as the panel takes it faster (`panelGain`), so
+  the treble keeps its level beside the middle. The grands' calibration of
+  what the bridge takes from C6 to F♯6 (3.1.0) is gone: the panel gives it
+  from the board. Against the Salamander the grand's top octave, 4 to 7 dB
+  loud note by note in 3.5.2, stands within 3.5 dB.
+- **The upright.** Its 1.2 dB trim of the keys from F6 up is removed: it
+  answered a top that stood high on the stiff board. Its unison spread
+  grows by as much as the panel couples a unison's strings more strongly
+  (`unisonSpread`), which keeps the beating it had: left in cents its top
+  unisons locked and rang as one string. Its bass bridge's low fill, silent
+  through 3.5.2 because no board mode fell inside its band, sounds.
+- **The top keys' knock** belongs to the last four keys and is set on the
+  Salamander's C8. From A6 to A7 it stood up to 10 dB over the recording in
+  3.5.2 and stands within 3 dB at the soft and middle layers (F♯7 5 to 8
+  under).
+- **Against the recordings** (`Tools/benchmark_recordings.py`, 3.5.2 →
+  3.6.0). Salamander grand, all 276 fitted-split notes: level 4.31 → 3.88
+  dB, decay 4.12 → 3.94 dB/s, envelope 3.81 → 3.60, attack 7.10 → 6.94,
+  noise 9.68 → 9.37; its treble: decay 6.23 → 5.18 dB/s, early 9.49 →
+  8.52, level 4.01 → 2.89. Helsinki upright, the 21 notes outside the
+  fitted split: decay 5.03 → 4.08 dB/s, envelope 5.03 → 4.86, level 2.66 →
+  2.47. Further off: the partials on both pianos by 0.2 to 0.5 dB (the
+  grand's 9.01 → 9.31, the upright's 7.35 → 7.52), tuning by 0.1 cent, the
+  grand's middle in decay (3.69 → 3.91 dB/s) and sustain (7.71 → 7.95 dB),
+  the upright's fitted treble in decay (5.08 → 5.36 dB/s), and single
+  notes, all listed in the [grand's](Docs/validation/grand-final-release-scan-benchmark-2026-12-19.md)
+  and the [upright's](Docs/validation/upright-final-release-scan-benchmark-2026-12-19.md)
+  comparison.
+- **Left as it is**: the grands' top unisons lock at the default Detune,
+  the upright's treble is less even from key to key in its first half
+  second, the upright's top octave stands about 2 dB low, and the strings'
+  losses and the radiation above the crossover await a refit on the new
+  board (Known gaps).
+- `KeyVoicing.h` is written again and `pascalScale` pinned to `.183091`,
+  `.198356`, `.181356`, `.201408` and `.187468`. `Tools/measure_decay_stages.py`
+  is the measure of a note's two decay stages against recorded pianos.
+  Eleven checks of `Keyra.PianoModel` measured something the faster treble
+  moves; each fixture is corrected with its reason and both engines'
+  figures beside it.
+
 ### 3.5.2 — 2026-12-18 — smoother breaks and cleaner mic calibration
 
 - Smoothed the grand duplex onset over five semitones (`C5..E5`) so Studio
@@ -1622,7 +1684,10 @@ in the treble.
 
 **Unisons.** The strings of a key, each in two polarisations, share the
 bridge, whose admittance couples them (Weinreich 1977): that gives the
-prompt sound, the slower aftersound and their beating. The first 48 partials
+prompt sound, the slower aftersound and their beating. Strings tuned closer
+than the bridge couples them lock to one pitch and ring as one string; the
+upright's spread grows with what the board's panel couples (3.6.0), the
+grands' is in cents. The first 48 partials
 of each string are kept apart, the first 16 also across the bridge (a wound
 string's first 64, each a hair off its partial down into the bridge); above
 them the strings move together. From C5 down the strings' stretching as
@@ -1641,7 +1706,11 @@ unevenly; the plain-string stray and hammer unevenness are estimates.
 Kirchhoff plate (`Tools/solve_ribbed_boards.py` -> `Source/DSP/RibbedBoardData.h`)
 modelling each piano's wing shape, thickness taper, and spruce ribs (`116–152` modes
 under ~`2.6 kHz`, with modal point impedance around `1126–2075 kg/s`, matching
-measured boards in Ege, Boutillon and Rebillat 2013; Giordano 1998), followed
+measured boards in Ege, Boutillon and Rebillat 2013; Giordano 1998). Above
+`1.3 kHz`, where half a bending wave fits between two ribs, the bridge meets
+the bare panel between them (`200 kg/s`; Ege and Boutillon 2013), so a treble
+string gives the board its sound two to three times faster, and each partial
+pulls on the bridge by as much more (3.6.0). The modes are followed
 above crossover by a 4-zone × 4-line Hadamard FDN and a 3D `airDirect` / `airFloor` / `airLid`
 near-field tap matrix. Modal radiation preserves authentic wood/rib formants
 within a `±2.5 dB` envelope guard and `±4.5 dB` spaced-pair diffraction bound, so a string's
@@ -1869,7 +1938,7 @@ mode. The check assumes an open lid at 48 kHz.
 | Hammer | −1 to 1 | The felt's stiffness, a decade and a half from soft and worn-in to hard: ×10^(0.75 Hammer) |
 | String age | 0 to 1 | Old strings lose their upper partials' sustain, wound ones most, and beat against themselves: at 1 the partials' loss is 60 times a new plain string's and 120 times a new wound one's |
 | Detune | 0 to 1 | How far apart a unison's strings are tuned: pure at 0, 6 cents of spread at 1, a bar piano (on a grand, half that from C5 up). 0.3 by default |
-| Stretch | 0 to 2 | The tuner's stretch. At 1, octaves are tuned on the strings' own partials (4:2 from A3 up; down a grand's bass 6:3 by A2 and 8:4 from A1, the upright's 4:2 throughout; Railsback's curve); 0 is equal temperament |
+| Stretch | 0 to 2 | The tuner's stretch. At 1, octaves are tuned on the strings' own partials (4:2 from A3 up; down a grand's bass 6:3 by C3 and 8:4 from D♯2, the baby grand's 6:3 only, the upright's 4:2 throughout; Railsback's curve); 0 is equal temperament |
 | Dynamics | 0 to 1 | The span of hammer speeds from the softest to the hardest blow, and how the velocities between are spread over it. At middle C: 13 dB at 0, 26 dB at 0.5, 27 at the default 0.75 and 28 at 1 (32 dB at A0 and 15 at C8 by default). Above 0.5 the slowest blow bounds the span (How it works, Velocity) and Dynamics goes on taking the middle velocities down: velocity 64 strikes at 2.5 m/s at 0.5, 1.9 at 0.75 and 1.4 at 1 |
 | Lid | 0 to 1 | Closed, the short stick at 0.5, open; an upright's top |
 | Soundboard | 0 to 1 | How long the board rings: its loss halves from 0.5 to 1 and doubles to 0 |
@@ -1999,15 +2068,67 @@ is written independently of it.
   Dynamics 0.75 the sixth layer stands 9 to 17 dB under the Salamander from
   1 to 2 kHz between A0 and B2; at 0.5 it is 3 to 4 dB under.
 
-- **The top treble's first drop is too slow.** The recorded A6 and C7 fall
-  14 to 19 dB at their fundamental from the first 30 ms to 90-130 ms; the
-  model's fall 4.9 and 4.3 dB. `Keyra.PianoModel` holds A6 to at least
-  4.8 dB. Under a top key that leaves the knock short beside the string:
+- **The treble's first drop: made, and fast at the grands' top.** Since
+  3.6.0 a note from A5 up drops as recorded ones do (the fundamental's fall
+  over the first 120 ms, the concert grand and the upright against the
+  median of nine recorded pianos: A6 125 and 114 dB/s against 143). C6's
+  is still slow (48 and 69 against 116), and from C7 up the concert grand's
+  is faster than the medians (138 to 265 against 58 to 134; single recorded
+  pianos span 39 to 186 at C7). Its top unisons lock: strings tuned closer
+  than the bridge couples them ring as one (Weinreich 1977), the panel
+  couples them within 1.1 to 1.6 cents at C7 to C8, and the default Detune
+  spreads them 0.7. Recorded top unisons stand 0 to 18 cents apart. Wider
+  by default scored better on the Helsinki upright, whose spread now grows
+  with the coupling, and worse on the Salamander's middle and treble, so
+  the grands keep their cents; whether a wider default is the better grand
+  is the owner's to hear. The grand's aftersound stands 5 dB over the
+  recorded pianos' 0.8 s after the peak and falls 12 dB/s slower from 0.3
+  to 0.8 s. Under the top key the knock is still short beside the string:
   from 40 to 250 ms the recorded C8 holds as much from 80 to 1000 Hz as at
-  its fundamental, the model's 11 dB less, while in the first 20 ms the
-  knock stands 6 dB over the recorded one at the loud layers (12 dB over
-  through 3.1.0), and A7's 4 to 14 dB over: the recorded knock grows less
-  with the blow than the model's.
+  its fundamental, the model's 8.5 dB less (11 through 3.5.2), while in
+  the first 20 ms the knock stands within 3 dB of the recorded one at the
+  soft and middle layers and 4 dB over at the hardest (A7's too): the
+  recorded knock grows less with the blow than the model's.
+
+- **The panel's radiation and the refit owed.** The board's panel (3.6.0)
+  takes a treble partial two to three times as fast, and each partial
+  pulls on the bridge by as much more as it is taken faster, which keeps
+  what it gives the microphones over its life. A board that takes more
+  radiates more: the full gain, the square root of what the panel takes
+  over the ribbed plate (up to 11.8 dB above 3 kHz), is not applied,
+  because the strings' own losses, the unisons' sideways coupling and the
+  radiation above the crossover were all set on the ribbed plate and would
+  have to be set again with it. As it stands the partials are 0.2 to 0.5
+  dB further from both recordings than 3.5.2's in every register, the
+  upright's top octave stands 2.4 dB under the Helsinki's beside the
+  middle and 1.9 to 3.3 dB under three modelled uprights', and the concert
+  grand's 1.2 dB over the Salamander's but 1.5 to 4.7 under three modelled
+  grands'. Through the five-microphone mix A6's second partial stands 12.1
+  dB under its fundamental from 50 to 350 ms where the median of 35
+  recorded notes is 18.3 (the close pair: 19.2).
+
+- **The upright's treble, key to key.** With its unisons free of the lock
+  (3.6.0) the upright's fall from 0.1 to 0.6 s scatters 12.7 dB/s about
+  the line through each key's neighbours (3.5.2: 7.9; the grands 7 to 9):
+  its F6 falls 70 dB/s faster than the keys beside it and its G6 swells.
+  The pitch that sounds scatters 0.75 cents (0.58). Kept in cents the
+  spread gave 9.2 dB/s and stood further from the Helsinki recordings
+  (notes outside the fitted split: decay 5.98 dB/s off against 4.08).
+
+- **Found in the source and left (3.6.0's review).** The high-frequency
+  board's tap delays are rounded to whole samples, so single top keys
+  through XY, Live and the Tube differ by up to 5.5, 8.8 and 2.8 dB per
+  channel between 44.1 and 48 kHz. The hammer's contact leaves out the
+  compliance of the string modes above the kept count (C8 misses 0.68 of
+  1.93 µm/N), and the softest blows on the top octave lose the string
+  (velocity 1 against 64 stands 29.8 dB under at the upright's C8 where
+  the scale holds 20 to 24). The 8 kHz radiation low-pass is a bilinear
+  biquad, so the top octave above 9 kHz depends on the host's rate. Lid
+  and the high-frequency taps reach ringing notes as one step. A key's
+  tone trim is pinned at its bound of 4 dB on the upright's A♯3. Five
+  keys, one on each piano from G6 to A♯7, carry an attack correction at
+  the Tube microphone, which hears their fundamentals in a null (3.5.2:
+  one).
 
 - **The upright was not scored for 3.1.0.** The Helsinki 1967 recordings
   were not on the machine that built it. Its strings and hammers are
@@ -2083,7 +2204,12 @@ is written independently of it.
   1.1 dB off them, which leaves them under 2.12.0's
   ([2.13.1](Docs/validation/upright-bass-octaves-benchmark-2026-11-13.md);
   [against 2.11.0](Docs/validation/upright-bass-octaves-since-shipping-benchmark-2026-11-13.md),
-  55 single-note scores worse).
+  55 single-note scores worse); 3.6.0 took 0.95 dB/s off its decay and 0.2
+  dB off its envelope and level on the notes outside the fitted split, and
+  put its partials 0.2 dB, its tuning 0.1 cent and its fitted treble's
+  decay 0.3 dB/s further off
+  ([3.6.0](Docs/validation/upright-final-release-scan-benchmark-2026-12-19.md),
+  30 single-note scores worse).
 - **The bass strings' stiffness.** The concert grand's wound strings are 14
   to 53 % less stiff than the Salamander's, a grand 0.7 m shorter, so in
   the bass the benchmark still looks for upper partials where the model
@@ -2097,15 +2223,16 @@ is written independently of it.
   2.12.0's.
 - **How a small piano's bass is tuned.** One recorded grand (the
   Salamander) and one recorded upright (the Helsinki) say how the bass
-  octaves are tuned: the grand's on high partials (8:4 from A1 down), the
+  octaves are tuned: the grand's on high partials (8:4 from D♯2 down), the
   upright's 4:2 throughout, by the stretch each octave type would give on
   the recording's own stiffness. The single recorded octaves scatter: the
   upright's read from 2:1 to 8:4 one by one, its lowest between 4:2 and
   6:3. No small grand is among the recordings. The baby grand's bass
   strings are as stiff as the model's upright's (A0's inharmonicity
-  3.4e-4 beside 3.1e-4) and are tuned by the grands' rule, which puts its
-  A0 29.9 cents under equal temperament where the upright's rule would
-  put it 9.1 under; which is right for it is not measured.
+  3.5e-4 beside 3.1e-4). Since 2.28.0 its bass stops at 6:3, between the
+  two rules: its A0 stands 19.7 cents under equal temperament where the
+  grands' 8:4 put it 29.9 under and the upright's 4:2 would put it 9.1
+  under; which is right for it is not measured.
 - **Steps in the stretch where the strings change.** Octaves tuned on the
   strings' own partials step where the scale passes from wound strings to
   plain ones or from one string to two (previously 4.2 cents between C3 and
@@ -2163,7 +2290,8 @@ is written independently of it.
   from the Salamander's (within 4 dB in the median), and it rings on for a
   shorter time: the recording's peaks 24 to 42 ms after the onset, the
   model's 20 to 27. The knock with the blow is 2 to 12 dB weak from C6 to
-  F♯6, and from C5 to A5 the model holds something under 180 Hz with the
+  F♯6 and, since 3.6.0, within 3 dB of the recording from A6 to C8 at the
+  soft and middle layers but for F♯7, 5 to 8 dB weak; from C5 to A5 the model holds something under 180 Hz with the
   blow that the recording does not. That the catch and the capo d'astro bar
   are their causes is the reading the timing and the keys suggest, not a
   measurement of a piano's action; the literature names the key meeting
@@ -2214,7 +2342,10 @@ is written independently of it.
   thirteen notes measured above C5, too few to tell its tail from the
   model's. Breaking a symmetric trichord harder moved the nulls to other
   keys, and unequal sideways amplitudes took the medians from the
-  recording's, so neither was kept (3.3.0).
+  recording's, so neither was kept (3.3.0). The keys named are 3.5.2's:
+  the 3.6.0 board moves which keys cancel, and they are not counted again
+  (key against neighbours, the beat's depth scatters as before, 0.9 to 1.5
+  dB on each piano).
 - **Live and Distant alone are less even.** With their room, single keys
   stand 1.1 to 1.8 dB (rms) from their neighbours and up to 4 to 6 dB at
   velocity 64, where Close, XY and the Tube stand 0.4 to 0.9: most of what
@@ -2241,9 +2372,11 @@ is written independently of it.
   grands do, and 2.10.0's sound beside the board's modes made the grand's
   A0 to C2 slower still: against the Salamander their rise is off by 25 to
   60 ms more at some layers.
-- **The top octave loud, the middle long.** Since 2.10.0 the grand's notes
-  from C7 up play about 3.2 dB louder beside the middle of the keyboard than
-  the Salamander's do (0.5 quieter in 2.9.0). From 0.4 to 2.6 s after the blow
+- **A5 to C6 loud, the middle long.** From 2.10.0 through 3.5.2 the grand's
+  notes from C7 up played 3 to 6 dB louder beside the middle of the keyboard
+  than the Salamander's; since 3.6.0 1.2 dB on average (the panel's
+  radiation, above). A5 and C6 still stand 4.5 and 4.7 dB over it, and the
+  upright's F♯5 8 dB over the Helsinki's. From 0.4 to 2.6 s after the blow
   middle C and C5 die at 5.6 and 6.0 dB a second, where the Salamander's
   die at 9.2 and 10.5 and the three reference grands' at 6.2 to 8.6 and
   7.7 to 9.1 (2.9.0: 6.2 and 7.2). The concert grand's partials from 40 to
@@ -2278,11 +2411,14 @@ is written independently of it.
   its share of the force: a hammer does not meet three strings that stand
   apart each on its own.
 - **The scale's two ends are trimmed, not explained.** The lowest octave is
-  raised 3.5 dB and the keys from D♯7 lowered 2 dB to meet the recorded
-  grand's curve of level across the keyboard (2.24.0, the owner's choice by
-  ear). That is a voicing of the keys' levels, the same for every piano and
-  microphone; what in the strings, the board or the microphones leaves the
-  model's bottom octave low and its top high is not found.
+  raised 2.5 dB (fading out by F♯2) and the grands' upper keys lowered 1.4
+  dB from D♯5 up, to meet the recorded grand's curve of level across the
+  keyboard (2.24.0, the owner's choice by ear; the amounts are 3.0.6's).
+  That is a voicing of the keys' levels, the same for every microphone.
+  What left the top high is found (3.6.0: the board kept its ribs'
+  stiffness to the top, and the upright's 1.2 dB trim from F6 up is gone
+  with it); what leaves the bottom octave low is not, and the grands'
+  treble trim stays until the panel's radiation is set again.
 - **The tenor lacks bite at fortissimo.** From A2 to middle C the hardest
   blows hold 6 to 12 dB less from 2 to 4 kHz in their first half second than
   the Salamander's sixteenth layer, and 3 to 12 dB less strike noise;
@@ -2318,7 +2454,9 @@ is written independently of it.
   ear (2.21.0).
 - **Duplex is hard to hear.** From 0 to 1 it changes a treble phrase by a
   difference 36 dB under the phrase. Stronger settings were heard and the
-  owner kept this one (2.21.0).
+  owner kept this one (2.21.0). Single keys ring by how near a duplex
+  length's tuning lies to one of their partials: after release the grands'
+  D5 and D♯5 ring about 20 dB over their neighbours (3.5.2 too).
 - **The bass hammers are fitted without the strings' bending.** Since
   2.20.0 a stiff string pulls the bridge by its bending as well as its
   slope. The hammers' felt and the strings' losses were fitted before it,

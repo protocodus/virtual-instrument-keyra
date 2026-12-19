@@ -7468,3 +7468,36 @@ on whole-file RMS.
 The owner chose **B** for 3.5.1. The measurements licensed the comparison, not
 the choice: the new spacing is denser and leaves the colour alone, but nothing
 measured says which hall sounds better. [Measurements](validation/hall-diffuser-2026-12-16.md).
+
+## 2026-12-19 — 3.6.0: the scan before the final release
+
+**Asked.** The owner asked for a scan of the physical model before the
+final release: find what is wrong or inconsistent in it, the upright's
+highest notes for one, against real pianos and a calibrated reference; find
+causes, not symptoms, and fix them; scan again; build.
+
+**The measure.** No listening verdict: the pass was measured. Six reviews
+of the source; every key of the five pianos (4,400 strikes, and each of the
+440 keys against its neighbours); the Salamander and Helsinki benchmarks;
+the two stages of a treble note's decay on nine recorded pianos
+(`Tools/measure_decay_stages.py`); level, first fall and decay across the
+keyboard on six calibrated reference pianos.
+
+**Found and changed.** The treble did not make a piano's first drop because
+the board kept its ribs' stiffness to the top; above 1.3 kHz the bridge now
+meets the panel between two ribs, from the board's geometry. Three things
+followed from that and were set with it: each partial pulls on the bridge
+by as much more as the panel takes it faster, the upright's trim of its top
+keys is gone, and the upright's unison spread grows with what the panel
+couples. The top keys' knock is set on the Salamander again and belongs to
+the last four keys. [Findings, derivations and every figure](validation/final-release-scan-2026-12-19.md).
+
+**Left for the owner's ear.** A set is rendered, the same notes for each
+letter, matched on whole-file RMS: **A** 3.5.2; **B** 3.6.0; **C** 3.6.0
+at Detune 0.5; **D**, the upright only, 3.6.0 with its unison spread kept
+in cents. A against B is the release. B against C is whether the grands'
+default Detune should be wider: their top unisons lock at 0.3, and the
+recordings do not settle it (the Helsinki scores better wider, the
+Salamander worse). B against D is the upright's unisons: B is nearer the
+Helsinki recordings, D more even from key to key. B ships unless the owner
+says otherwise; no choice is recorded here until one is made.

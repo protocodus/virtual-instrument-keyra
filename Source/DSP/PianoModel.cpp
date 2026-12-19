@@ -255,7 +255,7 @@ struct Design {
   double caseArm;         // m: the moment on the board's edge for each newton of the catch
   double bridgeMass;      // the bridge at its bass end, kg/m
   double bridgeTaper;     // its treble end's impedance against the bass end's
-  double strike;          // where the hammers strike from the bass to C5, as a share of the string
+  double strike;          // where the hammers strike from the bass to middle C, as a share of the string (nearer the end above it, 1/16 at C7)
   int bassOctave;         // the lower note's partial the lowest octaves are tuned on (designStrings)
   double hammerTauScale;  // felt relaxation time multiplier (>1 warmer/softer, <1 crisper)
   double hammerExpDelta;  // felt compression exponent shift
@@ -337,6 +337,39 @@ KEYRA_FORCE_INLINE void damperEngageTerms(float d,float& core,float& span) noexc
 // The bridge's bending waves are bridgeWave / sqrt(f) m long (maple 33 mm
 // high).
 constexpr double bridgeWave=16.3;
+// The soundboard between two ribs. A piano's ribs cross the grain 11 to 14
+// cm apart; where half a bending wavelength along the grain fits between two
+// of them the waves no longer feel the ribs as stiffness spread over the
+// board but stay in the bays between them (K. Ege and X. Boutillon, "Vibro-
+// acoustics of the piano soundboard: reduced models, mobility synthesis and
+// acoustical radiation regime", J. Sound Vib. 332, 2013: one plate to 1.1
+// kHz on their upright, waveguides between the ribs above, and the point
+// mobility rising there; N. Giordano, "Mechanical impedance of a piano
+// soundboard", JASA 103, 1998, measured the same fall of the impedance as a
+// step). For an 8.5 mm spruce panel (E 12 GPa along the grain and 0.8 GPa
+// across, 430 kg/m3) with ribs 12.5 cm apart that is
+//   ribHertz = (pi / 2) sqrt(D_L / (rho h)) / pitch^2 = 1.3 kHz,
+// D_L = E_L h^3 / 12 = 614 N m, and the bare panel's point impedance is
+//   panelImpedance = 8 sqrt(sqrt(D_L D_R) rho h) = 193 kg/s
+// (170 to 215 from 8 to 9 mm; 200, the round figure, is used), against the
+// 1 450 to 2 075 kg/s of the ribbed
+// plates the solver builds. Typical figures, like the rest of each Design,
+// not one maker's board; nothing here is fitted. What they were checked
+// against: over the first 120 ms the fundamentals of A5 to A6 fall 60 to 143
+// dB/s on nine real pianos (the MAPS Disklavier upright close and far, its
+// Steingraeber, Bechstein, Boesendorfer and concert grand samples,
+// bitKlavier's grand, the Salamander and the Helsinki upright; medians of
+// eight or nine at A5, C6, D#6, F#6 and A6: 60, 116, 78, 106, 143). 3.5.2's
+// concert grand gave 27, 30, 52, 61 and 64 and its upright 31, 37, 55, 48
+// and 59; with the panel 45, 48, 85, 101 and 125, and 52, 69, 121, 171 and
+// 114, and the level they stand at after 150 ms, 4 and 2 dB over the real
+// pianos' from C4 to C8 before, is within 1 dB of it on average. From C7 up
+// the concert grand's first fall is steeper than the medians (138 to 265
+// dB/s against 58 to 134), the upright's scatters about them (70 to 222),
+// and C6's is still slower (48 and 69 against 116): README, Known gaps;
+// Tools/measure_decay_stages.py is the measure
+// (Docs/validation/final-release-scan-2026-12-19.md).
+constexpr double ribHertz=1300.,panelImpedance=200.;
 constexpr double hfLoss=.017;           // HF FDN loss factor at Soundboard = .5
 // Modal levelling envelope (Hz). At 3 kHz (2.0.0) the
 // middle of the keyboard held 5 to 9 dB less in the 4 kHz octave than the
@@ -511,6 +544,13 @@ constexpr double lowCrossTop=250,lowCrossShare=.8;
 // (matching Salamander's 16 layers, Helsinki, MAESTRO and Piano V3) while a
 // smooth u^4 high-velocity flare replaces the sharp u^8 surge so intermediate
 // velocity steps stay even across the entire compass.
+// What the code below does today, which the figures above (2.21.0 and
+// 2.22.0) no longer give: 5.25 m/s at full velocity before the rise; the
+// rise by the fourth power of the velocity, 0.22 at middle C; under middle
+// C it keeps 82 % of that at A0 (the upright 70 %) instead of fading to
+// none, and from D#6 it fades to none at B7 (KeyData::topRise). At velocity
+// 127 that is 6.2 m/s at A0, 6.3 at C2, 6.4 from middle C to D#6 and 5.25
+// from B7 up.
 constexpr double softest=.04,topRise=.22;
 // The softest blow. The power above knows no slowest hammer: with the wider
 // exponents of 3.0.6 and after, the default Dynamics put velocity 1 at
@@ -658,6 +698,9 @@ struct KeyData {
   double young=0;              // E S of the core, N
   float ratio[maxK]{},shape[maxK]{};
   float couplingRe[maxK]{},couplingIm[maxK]{}; // 2 f0 Z0 Y(w), 1/s
+  // How many times what the ribbed plate alone would take of each partial
+  // the bridge takes on the panel (ribHertz): 1 below the ribs' frequency.
+  float panelTakes[maxK]{};
   float detune[3]{},polarisation[3]{},share[3]{},across[3]{},acrossDrive[3]{};
   float stray[3][maxKv]{};     // each string's partial against the ratio, wound strings only
   float polar[3][maxKh]{};     // and its partial along the bridge against the one down into it
@@ -843,7 +886,7 @@ void designStrings(Tables& t,int body) noexcept {
       +2.302585*(fromMiddle>0?-.0075:.0065)*fromMiddle)*math::Pow(kept,-(steeper+d.hammerExpDelta))
       *math::Pow(10.,trebleStiff*clamp((i-51)/36.,0,1)+topStiffLift+.45*tenorFocus)*math::Pow(xMatch,-(trebleExpDelta-.16*tenorFocus));
     // The grand's felt remembers its compression for 90 microseconds at
-    // middle C, less up the scale and tapering past C5 down to a 6 us floor
+    // middle C, less up the scale and tapering past C5 down to a 10 us floor
     // (cutting C6-C8 pp/mf 8-16 kHz glare while keeping velocity brightness
     // opening intact), and from C2 down what 2.28.0 gave it (0.42 ms at C2,
     // 0.57 ms at A0). The upright keeps 2.28.0's longer memory through C5
@@ -1049,8 +1092,11 @@ void designStrings(Tables& t,int body) noexcept {
   // above tuned 4:2 (the upper note's second partial on the lower's fourth),
   // each on the strings' own partials (O. L. Railsback, "Scale temperament as
   // applied to piano tuning", JASA 9, 1938). Down a grand's bass the octave
-  // is heard on higher partials, as its tuner hears it: 6:3 at A2 and 8:4
-  // from A1 down, passing from one to the next key by key. On the Salamander
+  // is heard on higher partials, as its tuner hears it: 6:3 at C3 and 8:4
+  // from D#2 down (A2 and A1 through 2.27.0; 2.28.0 shortened the ladder to
+  // nine keys a step, which moves no key more than 1.2 cents), passing from
+  // one to the next key by key. The baby grand stops at 6:3
+  // (Design::bassOctave). On the Salamander
   // grand's own stiffness, 8:4 leaves its stretch from A0 to A2 within 1.4
   // cents rms and this ladder within 2.2, where 6:3 throughout, as through
   // 2.12.0, stood 3.6 cents sharp of it (7.6 at A0) and stepped a cent at
@@ -1363,6 +1409,9 @@ void calibrateMicNulls(Tables& t) noexcept {
 }
 
 
+// Where the bass bridge's low fill ends (designBoard sizes it, renderChunk
+// filters it).
+constexpr double lfFillTopHertz=122.;
 void designBoard(Tables& t,int body){
   const Design& d=t.design;
   const ribbed::BoardData& rb=ribbed::board(body);
@@ -1432,10 +1481,19 @@ void designBoard(Tables& t,int body){
   // The bridge's admittance at each key, computed directly from the 2D
   // ribbed-wing FEM eigenmodes (unit modal mass).
   struct Met {math::Complex plate,met;};
-  const auto meets=[&](int i,const KeyData& key,double hertz,math::Complex Y){
+  const auto meets=[&](int i,const KeyData& key,double hertz,math::Complex Y,bool panel=true){
     const double above=hertz*hertz/(hertz*hertz+t.crossover*t.crossover);
-    Y+=above/t.infinite;
-    const double unit=2*key.hertz*key.impedance/t.infinite;
+    // The plate under the bridge. Up to ribHertz the ribs and the panel
+    // move as one plate, the solver's (t.infinite); above it half a bending
+    // wave fits between two ribs, each bay moves on its own, and the bridge
+    // stands on the bare panel (panelImpedance), several times softer. Kept
+    // at the ribbed plate's impedance to the top, as through 3.5.2, the
+    // treble strings met about 3 000 kg/s at the bridge and gave it their
+    // fundamentals two to three times too slowly (ribHertz).
+    const double bays=math::Pow(hertz/ribHertz,4.);
+    const double plate=panel?1./mix(1./t.infinite,1./panelImpedance,bays/(1.+bays)):t.infinite;
+    Y+=above/plate;
+    const double unit=2*key.hertz*key.impedance/plate;
     const math::Complex c=2*key.hertz*key.impedance*Y;
     const bool under=hertz<t.modeHertz[0];
     // Bound reactive bridge pitch pull both before and after bridge-mass loading.
@@ -1478,15 +1536,6 @@ void designBoard(Tables& t,int body){
       const double phi=(t.modeIn[p0][k]+pmix*(t.modeIn[p0+1][k]-t.modeIn[p0][k]))*(2*pi*t.modeHertz[k]);
       shape2[k]=phi*phi;
     }
-    // From C6 to F#6 the grands' strings give the bridge more than the board
-    // model's conductance takes: 1.85 times at the fundamental and 2.85
-    // above it at F#6, none from C7 (a calibration of the real part alone,
-    // which leaves the tuning where it is). With it D#6 stands 20.6 dB under
-    // its attack after 550 ms and F#6's second partial 16.4 dB under its
-    // fundamental (Salamander: 24 and 16.9; without it 29 and 13.2). Held on
-    // through A7, as it was on the way to 3.1.0, it took the partials from
-    // F#6 up 1.6 dB and their decays 1.4 dB/s further from the recordings.
-    const double prompt=d.upright?0.:cosineRamp((i-56.)/14.)*mix(1.,0.,cosineRamp((i-69.)/6.));
     for(int n=0;n<key.partials;++n){
       const double hertz=key.hertz*key.ratio[n],w=2*pi*hertz,w2=w*w;
       double yRe=0,yIm=0;
@@ -1496,7 +1545,9 @@ void designBoard(Tables& t,int body){
       }
       const Met m=meets(i,key,hertz,math::Complex(w*yRe,w*yIm));
       const double stiff=1+key.inharmonicity*(n+1)*(n+1);
-      key.couplingRe[n]=static_cast<float>(stiff*(1.+(n==0?.85:1.85)*prompt)*m.met.Real());key.couplingIm[n]=static_cast<float>(stiff*m.met.Imag());
+      key.couplingRe[n]=static_cast<float>(stiff*m.met.Real());key.couplingIm[n]=static_cast<float>(stiff*m.met.Imag());
+      const double ribbed=meets(i,key,hertz,math::Complex(w*yRe,w*yIm),false).met.Real();
+      key.panelTakes[n]=static_cast<float>(ribbed>0?std::max(1.,m.met.Real()/ribbed):1.);
     }
     const double unit=2*key.hertz*key.impedance/t.infinite;
     for(int step=0;step<restSteps;++step){
@@ -1865,12 +1916,20 @@ void designBoard(Tables& t,int body){
         if(p>=ribbed::kTreblePoints){
           // [estimate] 1.5-point cosine taper avoids a hard LF bypass step at the bass bridge break.
           const double bassBlend=cosineRamp((p-(ribbed::kTreblePoints-.5))/1.5);
+          // Each mode counts by what the fill's band (renderChunk's lfHp and
+          // lfLp, second-order Butterworth at lfLo and lfHiHz) passes at its
+          // frequency. Through 3.5.2 a mode counted whole inside [lfLo, 122)
+          // Hz and not at all outside, which left the upright (modes at 80.5,
+          // 124.2 and 126.9 Hz around its 90 to 122 Hz band) with no fill and
+          // the parlor and baby grands with one mode each.
           for(int k=0;k<t.modes;++k){
-            if(t.modeHertz[k]<lfLo||t.modeHertz[k]>=122.)continue;
-            const double fk=t.modeHertz[k],gk=math::Exp(-pi*fk*t.modeLoss[k]/refSr);
+            const double fk=t.modeHertz[k];
+            const double up=math::Pow(fk/lfLo,4.),down=math::Pow(fk/lfFillTopHertz,4.);
+            const double band=up/(1.+up)/(1.+down);
+            const double gk=math::Exp(-pi*fk*t.modeLoss[k]/refSr);
             const double in=t.modeIn[p][k]/refSr;
             const double h2=static_cast<double>(heard[ch][0][k])*heard[ch][0][k]+static_cast<double>(heard[ch][1][k])*heard[ch][1][k];
-            e+=.5*(in*in)*h2/std::max(1.-gk*gk,1e-9);
+            e+=band*.5*(in*in)*h2/std::max(1.-gk*gk,1e-9);
           }
           e*=lfBodyEnergy*bassBlend;
         }
@@ -2365,7 +2424,7 @@ struct Piano::Impl {
   };
   // Direct LF piston/dipole bass-bridge onset bypass (<= 122 Hz, above dipole,
   // focused on bass bridge points p >= kTreblePoints across bodies.
-  static constexpr double lfHiHz=122.,lfBypassGain=.18;
+  static constexpr double lfHiHz=lfFillTopHertz,lfBypassGain=.18;
   double lfBpEnergy=1.,boardHfA1=0.,boardExtra4kPower=1.;
   float lfPointNow[outs][points]{},lfPointGoal[outs][points]{};
   float pluckMuteGain=0.f;
@@ -2786,7 +2845,23 @@ struct Piano::Impl {
     const double det=6*controls.detune*controls.detune;
     const double scale=table->design.upright?1:clamp(250/key.hertz,.5,1);
     const double trebleShimmer=table->design.upright?1.:mix(1.,2.0,cosineRamp((key.hertz-520.)/2000.));
-    return det*scale*trebleShimmer+.15*scale;
+    // Strings tuned closer than the bridge couples them lock to one pitch and
+    // give it their sound together (Weinreich 1977), and the panel couples a
+    // treble unison up to three times as strongly as the ribbed plate did
+    // (ribHertz, panelTakes): at the same cents the upright's treble unisons
+    // locked. Its spread was set on the Helsinki upright on the ribbed plate
+    // (above), so it keeps its width against what the bridge couples and
+    // grows as the panel takes the first partial faster. With the cents kept
+    // (3.6.0 before this) the Helsinki's notes outside the fitted ones stood
+    // 5.98 dB/s from the recorded decay, 10.03 dB in sustain and 6.02 in
+    // envelope (3.5.2: 5.03, 9.32, 5.03); with this 4.08, 9.31 and 4.86, the
+    // fitted notes within 0.1 of where they were but for the treble's decay
+    // (4.79 to 5.34 dB/s; 3.5.2 5.08) and tuning (1.90 to 1.54 cents). The
+    // grands keep their cents: with the same growth the Salamander's treble
+    // stood 6.85 dB/s from the recorded decay where it stands 5.19, and
+    // 13.39 dB in sustain for 12.19.
+    const double locked=table->design.upright?std::max(1.f,key.panelTakes[0]):1.;
+    return (det*scale*trebleShimmer+.15*scale)*locked;
   }
   // The strings' own loss for a partial at w rad/s, 1/s. Old strings lose
   // their upper partials, wound ones most: at full Age the loss that grows
@@ -3248,7 +3323,27 @@ struct Piano::Impl {
       // seven bass notes' noise between the partials is 0.5 to 3.4 dB
       // worse, their hammers and losses being fitted without it (README,
       // Known gaps).
-      v.bridge[k]=static_cast<float>(bridgeC*(k+1)*(1+key.inharmonicity*(k+1)*(k+1))*((k&1)?-1:1)*toneGain(key.tone,k+1));
+      // What the panel takes of a partial it radiates. The paths from the
+      // bridge to the microphones were set, and the hammers and the strings'
+      // losses fitted on the recordings, with the bridge on the ribbed plate
+      // at every frequency. Above the ribs' frequency the panel takes a
+      // partial several times as fast (ribHertz, panelTakes), and a board
+      // that takes a string's energy faster sounds it louder for a shorter
+      // time: left at the ribbed plate's level, every key from C6 up played
+      // 3 to 8 dB quieter beside the middle of the keyboard (50 to 750 ms
+      // after the blow) than 3.5.2 and than three reference grands and three
+      // reference uprights, which 3.5.2 stood within 2 dB of. So a partial
+      // pulls on the bridge by the square root of how much faster it dies
+      // with its strings together, the bridge's part and the string's own:
+      // the energy it gives the microphones over its life stays what it was
+      // on the ribbed plate. Where the string's own loss is most of a
+      // partial's, nothing changes. On the plate alone the gain would be the
+      // square root of panelTakes whatever the string loses, up to 11.8 dB
+      // above 3 kHz on every key, with every hammer voiced again on the
+      // recordings; that is not done (README, Known gaps).
+      const double taken=key.strings*key.couplingRe[k];
+      const double panelGain=math::Sqrt((taken+loss)/(taken/std::max(1.f,key.panelTakes[k])+loss));
+      v.bridge[k]=static_cast<float>(panelGain*bridgeC*(k+1)*(1+key.inharmonicity*(k+1)*(k+1))*((k&1)?-1:1)*toneGain(key.tone,k+1));
       // The longitudinal force: stretching raises the tension by
       // E S pi^2 / (4 L^2) * sum of k^2 y_k^2, whose part at twice each
       // partial pulls the bridge along the string (H. A. Conklin, "Generation
@@ -6167,15 +6262,27 @@ struct Piano::Impl {
         const double capoW=cosineRamp((i-capoFrom+3)/6.),agraffeW=1-capoW;
         const double capoTaper=mix(1.,.82,cosineRamp((i-77.)/10.));
         const double woodKeyW=cosineRamp((i-54.)/12.);
-        // The top keys' share is set on the Salamander's C8: with .25 what
-        // its first 20 ms hold from 180 to 1200 Hz against the fundamental's
-        // stands within 2 dB of the recording's at layers 4, 8 and 12 and
-        // 7 dB over at the sixteenth (the A7's 4 to 14 dB over: the recorded
-        // knock grows less with the blow than this one). 3.1.0's 1.00 stood
-        // 6 to 13 dB over on C8 and 18 to 26 on A7, and single notes from
-        // A7 up reached the output's ceiling at velocity 127 where every
-        // other key peaks 3 dB and more under it.
-        const double capoWoodKeyW=.18*cosineRamp((i-67.)/8.)+.25*cosineRamp((i-81.)/6.);
+        // The capo bar's knock belongs to the last keys, and its share is
+        // set on the Salamander's C8: with .37 what its first 20 ms hold
+        // from 180 to 1200 Hz against the fundamental's stands +1.5, -3.0
+        // and -0.4 dB off the recording's at layers 4, 8 and 12 and 4 dB
+        // over at the sixteenth (the A7's +1.6, -1.6, -0.3 and +4.2: the
+        // recorded knock grows less with the blow than this one). Through
+        // 3.5.2 the law was .18 rising from E6 to C7 plus .25 rising from
+        // F#7 to C8. The lower ramp had no recording behind it: by the same
+        // measure 3.5.2's A6 to A7 held up to 10 dB more than the
+        // Salamander's at layers 4 to 12 (C7 8 to 10, A7 6 to 8) and stand
+        // -8 to +3 dB off without it (F#7 5 to 8 under, the others within
+        // 3), on the blow's own wood and frame. The .25 was set on the
+        // stiff board. On the panel board (ribHertz) C8's fundamental falls
+        // inside those 20 ms and pulls on the bridge by as much more as the
+        // panel takes it faster (panelGain), so the share is set again by
+        // the same measure: .215 stood 1.1, 6.1 and 4.0 dB under at layers
+        // 4, 8 and 12 and .30 0.4 over, 4.3 and 1.9 under. 3.1.0's 1.00
+        // stood 6 to 13 dB over on C8 and 18 to 26 on A7, and single notes
+        // from A7 up reached the output's ceiling at velocity 127 where
+        // every other key peaks 3 dB and more under it.
+        const double capoWoodKeyW=.37*cosineRamp((i-83.)/4.);
         const double sv=clamp(static_cast<double>(v.strikeVel),0.,1.);
         const double woodVelW=.04+.10*sv+1.06*sv*sv;
         const double capoWoodVelW=.18+.67*sv*sv;
@@ -9425,9 +9532,17 @@ struct Piano::Impl {
 // smoothly without register corners or cliffs:
 // - Bass boost (+2.5 dB from A0 smoothly down to 0 by D#2, keys 4..18) moderates
 //   sub-bass fundamental excess while keeping bass warmth across all bodies.
-// - Treble trim (-1.4 dB cosine-ramped over D#5..B6 on grands, -1.2 dB over
-//   F6..G7 on upright) eliminates Upright's 3-semitone C7..D#7 cliff and keeps
-//   C6-C8 tonal H1 balanced against both Salamander/Helsinki and capo knock.
+// - Treble trim (-1.4 dB cosine-ramped over D#5..B6 on the grands) keeps
+//   C6-C8 tonal H1 balanced against the Salamander and the capo knock. The
+//   upright's (-1.2 dB over F6..G7, through 3.5.2) is gone: it answered a top
+//   octave that stood high on the board that kept its ribs' stiffness to the
+//   top (ribHertz). On the panel board, with the trim, the Helsinki
+//   upright's C7 to G7 stood 3.3 dB over the model's beside C3 to B4 on
+//   average (3.5.2: 0.3) and three reference uprights' C7 to C8 3.8 to 5.3 dB
+//   over; without it 2.4 and 1.9 to 3.3
+//   (Docs/validation/final-release-scan-2026-12-19.md). The grands keep
+//   theirs: the Salamander's C7 to C8 stand 1.2 dB under the concert grand's
+//   on average with it (3.5.2: 5.6), three reference grands' 1.5 to 4.7 over.
 void evenScale(const double* level,double* curve) noexcept {
   double weight[keyCount],calm[keyCount];
   for(int x=0;x<keyCount;++x)weight[x]=math::Exp(-x*x/(2*evenSpread*evenSpread));
@@ -9450,7 +9565,7 @@ void evenScale(const double* level,double* curve) noexcept {
 }
 double scaleTrimDb(int key,bool upright) noexcept {
   const double bass=2.5*cosineRamp((18.-key)/14.);
-  if(upright)return bass-1.2*cosineRamp((key-68.)/14.);
+  if(upright)return bass;
   return bass-1.4*cosineRamp((key-54.)/20.);
 }
 double roomScale(float room) noexcept {return HallC::DecayScale(room);}
