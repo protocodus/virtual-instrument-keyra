@@ -7533,10 +7533,17 @@ octave: worse on the recorded partials, or no help. The proposal's
 estimates for the first and the fourth were wrong and are corrected in the
 note.
 
-**Left for the owner's ear.** A set is rendered, the same notes for each
+**Left for the owner's ear.** A set was rendered, the same notes for each
 letter: **A** 3.6.0; **B** 3.7.0; **C** 3.7.0 without the hammer's term;
 **D** 3.7.0 with 3.6.0's panel radiation. A against B is the release. B
 against C is whether the top octave is better with the derived give, which
 leaves it quieter and its soft blows thinner. B against D is the brighter
-middle and bass the panel gives. B ships unless the owner says otherwise;
-no choice is recorded here until one is made.
+middle and bass the panel gives.
+
+**The owner chose B**, by ear, on 2026-12-19: the candidate with every
+improvement in it. The measurements licensed the comparison, not the
+choice: each term is derived and scores better on the recorded partials,
+but nothing measured says that a quieter top octave or a brighter middle
+sounds better. The choice keeps the hammer's give and the panel's full
+radiation in 3.7.0 as built; C and D are not kept, and the top hammers are
+not refitted to make up the level the give takes.

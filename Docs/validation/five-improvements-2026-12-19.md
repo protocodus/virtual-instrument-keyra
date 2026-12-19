@@ -5,7 +5,8 @@ with the shared DSP library, and five improvements were proposed. The owner
 asked for all five. Each was built on 3.6.0 and measured before it was kept.
 Three are in 3.7.0, one half of the fifth is in, and one and a half were
 measured and left out. Nothing here is a listening verdict; a listening set
-was rendered and no choice is recorded.
+was rendered, and the owner's choice of it is in
+[the decision log](../decisions.md).
 
 Measured on an Apple M1 Max at 48 kHz unless a rate is named. "The
 recordings" are the Salamander grand (276 fitted-split and 156 other notes)
@@ -341,5 +342,5 @@ without the hammer's term of section 2; **D** 3.7.0 with 3.6.0's panel
 radiation. Three phrases on the concert grand and the upright (the top
 octave soft, medium and loud; chords with the treble above them; a middle
 passage with the pedal) and one line through the XY pair at 44.1 and 48 kHz
-for A and B. C and D play on B's key table and level scale. B ships unless
-the owner says otherwise; no choice is recorded.
+for A and B. C and D play on B's key table and level scale. The owner
+chose B by ear on 2026-12-19.

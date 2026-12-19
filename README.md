@@ -56,7 +56,9 @@ Five improvements proposed after 3.6.0's scan, each built and measured
 before it was kept ([every figure, and what was left out](Docs/validation/five-improvements-2026-12-19.md)).
 Sessions load as they were and the playing level is unchanged (−9 VU). At
 48 kHz the sound changes by the first two items only. Everything below is
-measured; no listening verdict is recorded.
+measured. The owner then chose it by ear over 3.6.0, and over the same
+engine without the hammer's term and without the panel's
+([the choice](Docs/decisions.md)).
 
 - **The panel radiates all it takes.** Above the ribs' frequency the panel
   takes a partial several times as fast as the ribbed plate (3.6.0), and
